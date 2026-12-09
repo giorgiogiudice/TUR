@@ -52,6 +52,16 @@ it, the lead troubleshoots on that machine.
 | Signed updates published and received | main | release path **proven** in rehearsal; first real publication never happened (main never green at the right moment) |
 | One commit, everything green; the installer built from it; known-limits page; trial procedure | — | not started |
 
+## Asked for, not started
+
+Features the owner asked for on 9 December 2026. Not part of Alpha 1 unless
+he says so.
+
+| Feature | Where it is designed | State |
+|---|---|---|
+| Ubuntu and Debian packages: opening a `.deb` installs it into a small copy of that system (a container), and the application appears on the desktop like any other | [desktop-experience.md](architecture/desktop-experience.md), section 8.7 | designed; no code. The catalogue recognises `.deb`; the installer has only the Flatpak and Windows routes. Toolbx is in the image but was never tried on TUR (report TUR-008: it may not accept TUR's system name) |
+| The full Ubuntu ecosystem as one of TUR's ecosystems, beside Linux, Windows, macOS and Android | not designed | not started. First step: a design note that fixes the scope. The lead's reading, to be confirmed by the owner: `apt` repositories and PPAs, Snap and the Snap Store, software and install scripts that expect Ubuntu, kept up to date and removable without a trace, and offered in the application centre |
+
 ## Breakthroughs
 
 Confirmed (details in [breakthroughs.md](breakthroughs.md)):

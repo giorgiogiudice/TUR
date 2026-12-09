@@ -57,20 +57,23 @@ defaults:
 
 env:
   EXP: tests/experiments/android
+  # The three images below are pulled by docker from Docker Hub, by digest,
+  # and are not mirrored: this experiment is started by hand, and a run that
+  # cannot pull them says so. Each line tells the pin check to leave it.
   # Alpine edge (tag edge on 14 November 2026, index sha256:020dfcba...),
   # by the digest of each architecture's own manifest: docker refuses to
   # hold one index digest for two platforms ("cannot overwrite digest",
   # run 43537684872). Edge is a rolling repository: the package versions
   # installed are recorded in each run's evidence.
-  ALPINE_AMD64: alpine@sha256:266f29255458134745f2bf588cb23ed1ed1768b96ff2580a05d70a8aba59e145
-  ALPINE_ARM64: alpine@sha256:42d86a3173522de4786cfba0b5d631dbadb3d03a86d218dafb070dafd9809c7e
+  ALPINE_AMD64: alpine@sha256:266f29255458134745f2bf588cb23ed1ed1768b96ff2580a05d70a8aba59e145  # pins.py: ignore
+  ALPINE_ARM64: alpine@sha256:42d86a3173522de4786cfba0b5d631dbadb3d03a86d218dafb070dafd9809c7e  # pins.py: ignore
   # The F-Droid index the report's numbers come from (11 November 2026).
   # The job uses its cached copy while the cache lives, so that a re-run
   # counts the same index; without the cache it counts today's and says so.
   FDROID_INDEX_PIN: a504cce496d4b288a1f18a39a376014ae1e9cd539309457189712b9aeaac0b72
   # QEMU 10.2.3 user-mode emulators and their binfmt_misc registration (tag
   # qemu-v10.2.3 on 14 November 2026). GPL-2.0.
-  BINFMT_IMAGE: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+  BINFMT_IMAGE: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0  # pins.py: ignore
   FEDORA_CLOUD_URL: https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2
   FEDORA_CLOUD_SHA256: 50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0
 
