@@ -24,6 +24,8 @@ near-continuous executions"; the restriction may be reinstated.
   the lead.
 - Every item below that is "built, not proven" or "never run" still needs
   its run. They will be run one at a time.
+- Used on 9 December 2026, the first day back: about 2.5 runner-hours in
+  about 45 runs, most of them the short `gate` and `base-mirror` runs.
 
 ## Alpha 1: the build the owner installs (issue #134)
 
@@ -76,9 +78,9 @@ Still open (hypotheses on [frontier.md](frontier.md)):
 | Idea | Where | State |
 |---|---|---|
 | Your own Windows inside TUR (F7/F8) | #131, #132 | in progress; see Alpha 1 |
-| A Windows terminal judged by real Windows (F2) | #125 | run of 14 November: TUR's own shell passed 66.9 % (partly supported); the two Wine candidates produced nothing; fixes prepared, one run owed |
-| A compatibility layer that repairs itself (F3) | #124 | run of 14 November: the Linux side measured; both Windows jobs failed at checkout, so nothing was compared; fix prepared, one run owed |
-| Layered Windows (one shared base, a layer per app) | #133 | run of 14 November: the container job passed (126 checks); the job on Fedora's own kernel, which decides the kill criterion, crashed at the start; fix prepared, one run owed |
+| A Windows terminal judged by real Windows (F2) | #125 | measured on 9 December (run 48331062472): TUR's own shell passes 73.4 % (cmd 82.4 %, tools 60.0 %, PowerShell 75.4 %): **partly supported** (80 % needed); the kill clause does not fire. The bridge from Windows commands to Linux programs works (output and exit codes; 26 of 27 commands recovered). Open: 28 more passes to 80 % (Wine's own tools, PowerShell paths), `2>nul` on a TUR command, PowerShell for Windows under Wine does not start |
+| A compatibility layer that repairs itself (F3) | #124 | first comparison on 9 December (run 48320467667): Windows and Wine 11.23 agree on 2,689 of 3,427 checks; the 738 differences are 50 causes: 11 new, 12 known, 20 irrelevant, 5 artifacts of the harness, 2 undecided. Kill criterion not met (11 of 45; the strictest reading would meet it). Open: the fix loop is unmeasured (no fix written yet); 284 console checks need the check program renamed; Wine master not run |
+| Layered Windows (one shared base, a layer per app) | #133 | both kill criteria did not fire: the registry rebase on 14 November, and on 9 December (run 48337217039) layers without privilege on Fedora 45's kernel 7.3.8, sandbox unchanged, case-folded drive C: included; a layer costs 1 to 3 ms and 320 bytes against 12 to 15 s and 1,653 MB. Open: SELinux enforcing, the image's own kernel, rebase and groups on that kernel; six decisions for the owner in the report's section 10 |
 | An AI-built Mac compatibility layer on Darling (F9) | merged plan (#143) | planned; nothing run; odds ~35% for a simple AppKit form app |
 | Driver synthesis, harder round (stage C) | merged (#122) | proposed |
 | Android by translation (ATL) | merged (#120) | measured: 13 of 60; kept as an optional route |
