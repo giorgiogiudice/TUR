@@ -10,6 +10,9 @@
 #
 # No real model is called and no API key exists: the provider is a script
 # that runs on the runner. This runs on Ubuntu, not on the TUR image.
+#
+# The accessibility job, under KWin, runs only when the workflow is started
+# by hand.
 name: pax
 
 on:
@@ -26,13 +29,9 @@ on:
       - "schemas/pax-*.json"
       - "rust-toolchain.toml"
       - ".github/workflows/pax.yml"
-      # The accessibility job runs these desktop programs and builds them in
-      # the desktop builder image.
-      - "desktop/apps/tur-settings/**"
-      - "desktop/apps/tur-pax-overlay/**"
-      - "desktop/kit/**"
-      - "desktop/ci/builder/**"
-      - "desktop/ci/builder.lock"
+      # The accessibility job is started by hand only, so the desktop
+      # programs it runs are not listed: a change to them alone starts
+      # nothing here.
   pull_request:
     paths:
       # tur-pax, its providers and memory, and every component: which of
@@ -45,13 +44,9 @@ on:
       - "schemas/pax-*.json"
       - "rust-toolchain.toml"
       - ".github/workflows/pax.yml"
-      # The accessibility job runs these desktop programs and builds them in
-      # the desktop builder image.
-      - "desktop/apps/tur-settings/**"
-      - "desktop/apps/tur-pax-overlay/**"
-      - "desktop/kit/**"
-      - "desktop/ci/builder/**"
-      - "desktop/ci/builder.lock"
+      # The accessibility job is started by hand only, so the desktop
+      # programs it runs are not listed: a change to them alone starts
+      # nothing here.
   workflow_dispatch:
 
 permissions:
@@ -281,9 +276,11 @@ jobs:
   # (tur-pax-overlay). Wine's notepad is measured. Runs in the desktop
   # builder image (Fedora 45, the KWin the TUR image ships) with the
   # accessibility stack and the applications added (tests/pax/a11y/
-  # Containerfile). No model is called.
+  # Containerfile). No model is called. Heavy: it runs only when the
+  # workflow is started by hand.
   accessibility:
     name: Operate applications through the accessibility tree, under KWin
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:

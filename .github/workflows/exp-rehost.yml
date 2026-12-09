@@ -20,17 +20,16 @@
 # downloaded or run; nothing downloaded is committed or published, only
 # screenshots, logs and tables are kept as artifacts.
 #
-# Runners are scarce: six light jobs, cancelled when superseded. Downloads
+# Runners are scarce: one shard by default; all six, each a light job,
+# only when `shards` names them. Cancelled when superseded. Downloads
 # from third-party hosts (npm, NuGet, Maven Central, nwjs.io, renpy.org) are
 # cached; GitHub release assets are fetched from GitHub each time (same
 # network, and they would fill the repository's cache).
 name: exp-rehost
 
 on:
-  pull_request:
-    paths:
-      - "tests/experiments/rehost/**"
-      - ".github/workflows/exp-rehost.yml"
+  # Started by hand only, by the lead, one run at a time (AGENTS.md,
+  # "Never overload GitHub"). No push or pull request starts it.
   workflow_dispatch:
     inputs:
       only:
@@ -40,7 +39,7 @@ on:
       shards:
         description: "JSON list of shards"
         required: false
-        default: '["e1","e2","e3","e4","n1","g1"]'
+        default: '["e1"]'
 
 permissions:
   contents: read
@@ -68,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.event.inputs.shards || '["e1","e2","e3","e4","n1","g1"]') }}
+        shard: ${{ fromJSON(github.event.inputs.shards || '["e1"]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 

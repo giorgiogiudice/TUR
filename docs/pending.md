@@ -1,29 +1,29 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # What is left to do
 
-The single list of everything TUR still has to finish, as of 16 November 2026.
+The single list of everything TUR still has to finish, as of 9 December 2026.
 It is kept up to date as work lands: when an item is done, it moves to the
 "Done" log at the end with the pull request that did it.
 
 How to read it: **built** means the code is written; **proven** means it ran
 and passed in CI or on hardware. Most items below are built but not yet
-proven, because CI stopped (see "The blocker").
+proven, because CI was stopped from 16 November to 9 December 2026 (see
+"CI budget").
 
-## The blocker
+## CI budget
 
-**GitHub Actions is disabled for the owner's account** since 16 November
-2026, 01:38 UTC ("Actions has been disabled for this user", HTTP 422), most
-likely an automated flag after the project ran very heavy CI (dozens of
-parallel runs, long VM jobs, large downloads) in three days. Nothing can be
-built or tested in CI until it is restored.
+GitHub restored Actions on 9 December 2026, after an analyst review of the
+restriction of 16 November. GitHub's warning: "avoid bulk automated
+near-continuous executions"; the restriction may be reinstated.
 
-- [ ] Owner: get a human review at GitHub (reply to the closed ticket; the
-      appeal form; a Community Discussions post; or one month of GitHub Pro,
-      about $4, for real ticket support).
-- [ ] When restored: run CI at a safe pace (one or two agents at a time,
-      heavy jobs only on manual start, no long background experiments).
-- Not chosen for cost: a rented build server (about €90–260/month) or a new
-  laptop. ARM (Oracle's free tier) considered and deferred.
+- The limits are in [AGENTS.md](../AGENTS.md), "Never overload GitHub": at
+  most two agents pushing, about five runs queued or running, no pushes to
+  retrigger CI.
+- A pull request starts only cheap checks. Image builds, boot and VM tests,
+  Windows suites, experiments and model downloads are started by hand, by
+  the lead.
+- Every item below that is "built, not proven" or "never run" still needs
+  its run. They will be run one at a time.
 
 ## Alpha 1: the build the owner installs (issue #134)
 
@@ -66,9 +66,9 @@ Still open (hypotheses on [frontier.md](frontier.md)):
 | Idea | Where | State |
 |---|---|---|
 | Your own Windows inside TUR (F7/F8) | #131, #132 | in progress; see Alpha 1 |
-| A Windows terminal judged by real Windows (F2) | #125 | harness fixed; scorecard never produced |
-| A compatibility layer that repairs itself (F3) | #124 | first run failed in setup; never measured |
-| Layered Windows (one shared base, a layer per app) | #133 | first run failed in setup; never measured |
+| A Windows terminal judged by real Windows (F2) | #125 | run of 14 November: TUR's own shell passed 66.9 % (partly supported); the two Wine candidates produced nothing; fixes prepared, one run owed |
+| A compatibility layer that repairs itself (F3) | #124 | run of 14 November: the Linux side measured; both Windows jobs failed at checkout, so nothing was compared; fix prepared, one run owed |
+| Layered Windows (one shared base, a layer per app) | #133 | run of 14 November: the container job passed (126 checks); the job on Fedora's own kernel, which decides the kill criterion, crashed at the start; fix prepared, one run owed |
 | An AI-built Mac compatibility layer on Darling (F9) | merged plan (#143) | planned; nothing run; odds ~35% for a simple AppKit form app |
 | Driver synthesis, harder round (stage C) | merged (#122) | proposed |
 | Android by translation (ATL) | merged (#120) | measured: 13 of 60; kept as an optional route |
@@ -76,7 +76,7 @@ Still open (hypotheses on [frontier.md](frontier.md)):
 
 ## Decisions and actions waiting for the owner
 
-- [ ] GitHub Actions (above).
+- [x] GitHub Actions: restored on 9 December 2026 (see "CI budget").
 - [ ] Problem-report receiver: a small server (Nanode, about $5/month), a subdomain, a private repo, a fine-grained token — only after CI is green and a privacy review (#144, #75).
 - [ ] Make the update package `ghcr.io/giorgiogiudice/tur` public after the first publication; later the Darling package too.
 - [ ] A code-signing identity for TUR's Windows helper (needed to operate elevated windows inside Windows).

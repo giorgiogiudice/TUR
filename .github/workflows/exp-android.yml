@@ -35,10 +35,8 @@
 name: exp-android
 
 on:
-  pull_request:
-    paths:
-      - "tests/experiments/android/**"
-      - ".github/workflows/exp-android.yml"
+  # Started by hand only, by the lead, one run at a time (AGENTS.md,
+  # "Never overload GitHub"). No push or pull request starts it.
   workflow_dispatch:
     inputs:
       jobs:
