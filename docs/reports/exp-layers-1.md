@@ -1,16 +1,21 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-layers-1 — Layered Windows prefixes: a shared base, thin application layers, a registry rebase (experiment)
 
-> **Status: half measured.** The hypotheses and kill criteria were committed
-> before any run (`tests/experiments/layers/README.md`, commit `10f6a64`).
-> Run 43551944434 (commit `07ffc99`, 14 November 2026) measured the
-> container job on the runner's kernel (Ubuntu's 7.0.0-1017-azure): 126
-> stages passed, none failed, no phase had a harness error. Its virtual
-> machine job, the one on Fedora 45's kernel that carries kill criterion 1,
-> died 38 seconds into its main step, before Fedora's kernel was even
-> downloaded, on a bug in the harness (section 8.0). So kill criterion 1 is
-> **still open**; kill criterion 2 did not fire. Section 8 holds the
-> numbers; everything about Fedora 45's kernel is **NOT RUN**.
+> **Status: measured on both kernels; neither kill criterion fired. SELinux
+> enforcing is not measured.** The hypotheses and kill criteria were
+> committed before any run (`tests/experiments/layers/README.md`, commit
+> `10f6a64`). Run 43551944434 (commit `07ffc99`, 14 November 2026) measured
+> the container job on the runner's kernel (Ubuntu's 7.0.0-1017-azure): 126
+> stages passed, none failed. Run 48337217039 (commit `96d3e49`,
+> 9 December 2026, scope "kernel") measured the virtual machine job on
+> Fedora 45's kernel 7.3.8-300.fc45: preflight, file-system matrix, H1, two
+> applications on layers on each of three file systems, and H5. Every stage
+> passed, no phase had a harness error, and the machine powered itself off
+> 477 seconds after boot. Kill criterion 1 did not fire on that kernel, and
+> nothing in the sandbox was weakened. Kill criterion 2 did not fire in
+> November. **Not measured:** anything with SELinux enforcing (the virtual
+> machine boots with `selinux=0`), the image and its kernel 7.3.3, and H3,
+> H4 and the ten-application comparison on Fedora 45's kernel (section 11).
 
 ```text
 TUR DEVELOPMENT REPORT
@@ -19,7 +24,7 @@ Task ID:          exp-layers-1 (time-boxed research spike "layers")
 Subsystem:        Windows compatibility (Universal Runtime Manager); no TUR
                   service is changed
 Build ID:         not applicable: this task builds no image
-Source revision:  exp/layers (pull request 133)
+Source revision:  exp/layers (pull request 133); runs at 07ffc99 and 96d3e49
 
 SUMMARY
 - What changed: an experiment, not a feature. A prototype in Python under
@@ -53,12 +58,15 @@ TESTS
   stage. On the development machine only the Python modules' own logic was
   exercised, on scratch files, with Wine and bubblewrap replaced by
   stand-ins: that finds mistakes in the harness and measures nothing
-- Integration tests: workflow exp-layers, run 43551944434: job layers
+- Integration tests: workflow exp-layers. Run 43551944434: job layers
   passed (126 stages passed, 0 failed); job kernel failed in the harness
-  before it measured anything (section 8.0)
+  before it measured anything (fixed in 7ac9b42). Run 48337217039 (scope
+  kernel): job kernel passed, phases preflight, h1, mini and safety, no
+  harness error (section 8.0)
 - Boot tests: NOT RUN (nothing here can affect boot)
-- Hardware tests: NOT RUN (a hosted runner; a virtual machine for the kernel)
-- Performance tests: run 43551944434, runner's kernel only (section 8)
+- Hardware tests: NOT RUN (hosted runners; a virtual machine for the kernel)
+- Performance tests: run 43551944434 on the runner's kernel, run
+  48337217039 on Fedora 45's kernel in a virtual machine (section 8)
 
 DIAGNOSTICS
 - Log paths: CI artifacts exp-layers-evidence and exp-layers-kernel-evidence
@@ -72,27 +80,34 @@ RECOVERY
 - Recovery tested: not applicable
 
 KNOWN LIMITATIONS
-- See section 11. The first of them: nothing measured on Fedora 45's
-  kernel yet.
+- See section 11. The first of them: SELinux was disabled in the virtual
+  machine; layers under TUR's enforcing policy are not measured.
 
 NEXT SAFE ACTION
-- Start workflow exp-layers by hand with scope "kernel" (the default):
-  only the virtual machine job runs. Read exp-layers-kernel-evidence and
-  settle kill criterion 1. Until then nothing in this report is a reason
-  to change tur-runtime.
+- The owner's decisions in section 10. Before tur-runtime changes, measure
+  the layered sandbox with SELinux enforcing on Fedora 45's kernel. That
+  needs a harness change: vm.sh boots the kernel with selinux=0.
 ```
 
 ## The answer
 
-**Not yet: the deciding measurement is missing.** On the runner's kernel
-(Ubuntu's, not TUR's) the idea worked: an application layer is made in
-1.5 to 1.9 ms and holds 320 bytes on ext4; all eight installers installed,
-started and passed their checks on layers; five applications moved from
-Fedora 43's Wine to Fedora 45's by the registry rebase and passed again;
-the base hashed the same throughout. A case-folded drive C: did not work
-on layers there (section 8.2). Whether bubblewrap's unprivileged overlay
-works on Fedora 45's kernel (kill criterion 1) was not measured: the job
-that boots that kernel died on a harness bug (section 8.0).
+**Yes on Fedora 45's kernel, as far as it was measured. SELinux is the
+gap.** In a virtual machine on Fedora 45's kernel 7.3.8-300.fc45 (run
+48337217039), an unprivileged user inside TUR's sandbox, with
+`--disable-userns` kept, had bubblewrap mount the two overlays. A layer was
+made in 1.1 to 3.3 ms and held about 320 bytes. Wine started in it as fast
+as in a plain prefix. 7-Zip and Notepad++ installed, started, passed their checks
+and uninstalled on layers on ext4, on ext4 with a case-folded drive C:, and
+on btrfs. All seventeen safety attempts went the expected way. On the
+runner's kernel (Ubuntu's 7.0, run 43551944434) the idea had already worked
+for all eight installers, and five applications moved from Fedora 43's Wine
+to Fedora 45's by the registry rebase and passed again; the base hashed the
+same throughout. The case-folded drive C: that failed on the runner's
+kernel works on 7.3.8. It works only where every layer of drive C: is
+folded, which the two-overlay arrangement provides (sections 8.1, 8.2).
+Not measured: any of it with SELinux enforcing (the virtual
+machine boots with `selinux=0`), on the image or its kernel 7.3.3, and the
+rebase, groups and ten applications on 7.3 (section 11).
 
 Two things are known from reading, that the measurements cannot overturn
 and that shaped the design:
@@ -115,8 +130,8 @@ and that shaped the design:
    `EREMOTE` "child wrong casefold", `fs/overlayfs/namei.c`). A prefix has an
    ordinary root (the registry files, `dosdevices`) and, with `--casefold`,
    a folded `drive_c`. The prototype therefore mounts **two** overlays: one
-   for the prefix's root, one for drive C: on top of it. Whether that works
-   without privilege on 7.3 is measured, not assumed (section 8.1).
+   for the prefix's root, one for drive C: on top of it. Measured on 7.3.8:
+   it works without privilege (sections 8.1, 8.2).
 
 ## 1. The idea, and what was built
 
@@ -243,7 +258,8 @@ Wine update. The rebase's rule for files is the same (section 4.4).
   `user.overlay.opaque`, in a layer that is later used as a lower layer;
   the groups test exercises that.
 
-**bubblewrap** (`bubblewrap.c` at `v0.11.0`; Fedora 45 has 0.12.0):
+**bubblewrap** (`bubblewrap.c` at `v0.11.0`; Fedora 45 had 0.13.1 in both
+runs):
 
 - `--overlay-src SRC` (repeatable, bottom layer first) followed by
   `--overlay RWSRC WORKDIR DEST` mounts
@@ -334,10 +350,12 @@ rebase: the old base may be gone by then.
 
 ## 5. The sandbox, side by side
 
-The prototype's command lines are written to the evidence
-(`sandbox-plain.txt`, `sandbox-layered.txt`) by the run; until it has run,
-this is what the code builds. Everything but the last block is
-`tur-runtime`'s, option for option:
+The prototype's command lines, as both runs wrote them to the evidence
+(`sandbox-plain.txt`, `sandbox-layered.txt`). Everything but the last block
+is `tur-runtime`'s, option for option, in the form for an application that
+may use the network: `tur-runtime` adds `--unshare-net` when it may not, and
+neither run used that form. In each run the two lines differ only in the
+prefix's mounts:
 
 ```
 bwrap --unshare-user --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup-try
@@ -361,7 +379,7 @@ bwrap --unshare-user --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup-
       --remount-ro / --chdir DIR -- <supervisor> wine PROGRAM …
 ```
 
-What the boundary rests on, to be confirmed by the run (section 8.6): the
+What the boundary rests on, confirmed on both kernels (section 8.6): the
 base and other applications' layers have no path in the sandbox; the
 program has no capability with which to mount, remount or unmount; a write
 to a base file through the view lands in the application's own layer.
@@ -381,86 +399,150 @@ to a base file through the view lands in the application's own layer.
 Environment. **Not the TUR image.** Job `layers`: a hosted Ubuntu 24.04
 runner; Fedora 43's and Fedora 45's containers with their own Wine; the
 runner's kernel. Job `kernel`: Fedora 45's kernel packages unpacked and
-booted in QEMU with KVM, root file system a copy of the Fedora 45 container,
-no network. No GPU, no sound, no SELinux, Xvfb with Openbox.
+booted in QEMU with KVM (4 processors, 10 GiB), root file system a copy of
+the Fedora 45 container, no network, the test file systems on loop devices.
+No GPU, no sound, no SELinux (the virtual machine's kernel is booted with
+`selinux=0`), Xvfb with Openbox.
 
 ## 7. Kill criteria
 
 From the README, unchanged:
 
 1. Overlay composition cannot be done without root inside TUR's sandbox on
-   the image's kernel. **NOT RUN** on Fedora 45's kernel (section 8.0). On
-   the runner's kernel it worked, with `--disable-userns` kept (8.1).
+   the image's kernel. **Did not fire on Fedora 45's kernel
+   7.3.8-300.fc45** (run 48337217039, section 8.0). As uid 1001 with no
+   capabilities, bubblewrap 0.13.1 (not setuid) mounted both overlays, and
+   Wine and two applications ran on them on three file systems (8.2, 8.4).
+   Nothing was weakened. The layered command line is the plain one option
+   for option: every namespace, `--disable-userns`, `--die-with-parent`,
+   `--new-session` and `--remount-ro /` are kept. Only the prefix's
+   `--bind` is replaced by `--overlay-src`/`--overlay`, twice
+   (`sandbox-layered.txt` against `sandbox-plain.txt`). A new user
+   namespace was refused from inside (8.6). Three reservations: SELinux was
+   disabled in the virtual machine, so TUR's enforcing policy is
+   untested; the image's kernel is 7.3.3, not 7.3.8; and both command lines
+   are the form for an application with network access (no
+   `--unshare-net`, section 5). On the runner's kernel it worked too (8.1).
 2. The registry rebase cannot be made reliable on the five applications
    across a real Wine version change. **Did not fire** in run 43551944434:
    all five started and passed their checks after the rebase onto both new
-   bases (8.3). One run, one version change.
+   bases (8.3). One run, one version change, on the runner's kernel; not
+   run on Fedora 45's kernel.
 
 ## 8. Results
 
-Run 43551944434, commit `07ffc99`, 14 November 2026. Evidence: artifact
-exp-layers-evidence of job `layers` (30 minutes on a hosted Ubuntu 24.04
-runner, 4 processors, 15 GB of memory as `free -g` reports it). The tables are `report.py`'s, shortened.
-Everything below is on the **runner's kernel, 7.0.0-1017-azure**, in
-Fedora containers: Fedora 43's Wine 11.0 and Fedora 45's Wine 11.20, both
-Staging builds; bubblewrap 0.13.1. None of it is Fedora 45's kernel.
+Two runs of one job each, on hosted Ubuntu 24.04 runners (4 processors,
+15 GB of memory as `free -g` reports it). The tables are `report.py`'s,
+shortened; where both kernels have a number, both are given and labelled.
 
-### 8.0 The virtual machine job: what failed
+- **Runner's kernel, 7.0.0-1017-azure**: job `layers`, run 43551944434,
+  commit `07ffc99`, 14 November 2026, artifact exp-layers-evidence, 30
+  minutes. Fedora containers: Fedora 43's Wine 11.0 and Fedora 45's Wine
+  11.20, both Staging builds; bubblewrap 0.13.1. Sections 8.3, 8.5 and 8.7
+  are this run only.
+- **Fedora 45's kernel, 7.3.8-300.fc45**: job `kernel`, run 48337217039,
+  commit `96d3e49`, 9 December 2026, artifact exp-layers-kernel-evidence,
+  about 9 minutes. A virtual machine as in section 6, with Fedora 45's Wine
+  of the day, **11.23** (Staging), bubblewrap 0.13.1, SELinux disabled.
 
-Job `kernel` stopped 38 seconds into its main step. `container.sh` printed
-its versions, then `disk:`, then nothing: the line after it was
-`df -h /work /work/fs/*` under `set -euo pipefail`. `/work/fs` is made only
-in the other job, so the pattern stayed literal, `df` failed, and the
-script ended. QEMU, the kernel packages and the virtual machine were never
-reached. Fixed for the next run: the disk report lists only what exists.
-The rest of the virtual machine's path, which has never run, was read
-through and hardened in the commit that follows `07ffc99`.
+### 8.0 The virtual machine job
 
-What the next run answers: on Fedora 45's kernel of the day (its exact
-version is written to `vm/kernel.txt` and `vm/vm-versions.txt`), can
-bubblewrap mount the overlay without privilege inside TUR's sandbox
-(`preflight`, `overlay_works_unprivileged`), and what does the file-system
-matrix, H1, two applications per file system and H5 show there.
+In November the job died 38 seconds into its main step, before QEMU
+started, on a `df` of a directory that only the other job makes. Fixed in
+`7ac9b42`.
+
+On 9 December it ran to the end on its first attempt. The kernel booted,
+the experiment ran its four phases (preflight; h1, 285 s; mini, 172 s;
+safety, 11 s) with no harness error, and the machine powered itself off
+477 seconds after boot ("tur-vm: finished (status 0)", then "QEMU ended
+with status 0"). That is far inside its limits of 50 minutes inside the
+machine and 55 minutes for QEMU. Preflight: `overlay_works_unprivileged`
+true, with the sandbox's settings `disable_userns` and `ntsync` on;
+`/dev/ntsync` present; bubblewrap not setuid; user `tur`, uid 1001;
+`getenforce` "Disabled".
+
+What the tables do not show:
+
+- No out-of-memory kill, hung task, or ext4 or btrfs error, on the console
+  or in `vm-dmesg.txt`. That file covers only what came after the matrix,
+  because `fsmatrix.py` reads the kernel log with `dmesg --read-clear`. The
+  matrix's own kernel lines are on the console and in its table. Harmless
+  on the console: the initramfs's `insmod` of an empty module list (the
+  three modules it would load are built into Fedora's kernel; inferred from
+  `vm.sh`, which skips built-in modules, and the empty "modules in the
+  initramfs" line), and "hostname: command not found". The 76 sandbox
+  logs all end with exit 0. They hold Wine's usual complaints
+  (winemenubuilder, winebth, setupapi) and nothing about the overlay: no
+  `Object is remote`, `Invalid argument` or `could not load`.
+- overlayfs warned "upperdir is in-use as upperdir/workdir of another
+  mount, accessing files from both mounts will result in undefined
+  behavior" (and the same for workdir). It did so in every matrix row,
+  because of the matrix's deliberate second mount of one upper layer. It
+  did so twice at 472 s, for the safety test's deliberate second sandbox on
+  one layer (both of its overlays). And it did so once each at 156 s and
+  424 s, which no test asked for. Lining up the kernel's clock with the
+  logs' timestamps is an estimate, good to a second or two. Its best fit
+  puts those two at a sandbox that mounted a layer just after the previous
+  sandbox on the same layer had ended: the look into the layer after Wine's
+  first start on case-folded ext4, and the second of three 7-Zip check
+  runs on btrfs. Both of those sandboxes did
+  their work, and the stage passed. A likely explanation, **not
+  established**: the previous sandbox's overlay had not yet been released.
+  If so, a `tur-runtime` that allows one sandbox per layer would have to
+  wait for the mount to go, not only for the process to exit.
 
 ### 8.1 overlayfs without privilege, by file system and case folding
 
-Runner's kernel. In a user namespace, with `userxattr`:
+In a user namespace, with `userxattr`; then through bubblewrap:
 
-| Arrangement | Mounted | bubblewrap `--overlay` | What failed |
-|---|---|---|---|
-| ext4; ext4 with three lower layers; btrfs; lower ext4 and upper btrfs; ext4 with the casefold feature, nothing folded | yes | works | renaming a directory of a lower layer (`EXDEV`, as documented without `redirect_dir`); deleting a name given in another case (`ENOENT`) |
-| lower, upper and work all folded (one or three lower layers) | yes | fails: `Object is remote` | almost every operation on a lower file (`EREMOTE`) |
-| lower and upper folded, work not; lower folded, upper not; upper folded, lower not; folded lower on ext4 with upper on btrfs | refused ("case-sensitive/case-insensitive directory … is inconsistent") | refused | everything |
-| a folded directory inside ordinary layers | yes | fails | every operation inside that directory (`EREMOTE`) |
+| Arrangement | Runner's kernel 7.0 | Fedora 45's kernel 7.3.8 |
+|---|---|---|
+| ext4; ext4 with three lower layers; btrfs; lower ext4 and upper btrfs; ext4 with the casefold feature, nothing folded | mounted; bubblewrap works. Fails: renaming a directory of a lower layer (`EXDEV`, as documented without `redirect_dir`); deleting a name given in another case (`ENOENT`) | the same |
+| lower, upper and work all folded (one or three lower layers) | mounted; bubblewrap fails, `Object is remote`; almost every operation on a lower file fails (`EREMOTE`) | mounted; **bubblewrap works**. A lower file and directory are found under another case, writing `FILE.TXT` changes `File.txt`, deleting under another case works. Only renaming a directory of a lower layer fails (`EXDEV`) |
+| lower and upper folded, work not; lower folded, upper not; upper folded, lower not; folded lower on ext4 with upper on btrfs | refused at mount ("case-sensitive/case-insensitive directory … is inconsistent"), by bubblewrap too | the same |
+| a folded directory inside ordinary layers | mounted; every operation inside that directory fails (`EREMOTE`) | the same |
 
-So on this kernel overlayfs and case folding do not mix in any arrangement
-tried; the two-overlay design (section 1) does not rescue it here. Copy-up
-of a 64 MiB file: 109 to 160 ms on ext4, 0 ms on btrfs (reflink). A `stat`
-through the overlay: 12.3 µs on the first pass, 8.0 µs on the second,
-7.7 µs on the lower layer itself.
+So on the runner's kernel overlayfs and case folding do not mix in any
+arrangement tried. On 7.3.8 they mix exactly when every directory of every
+layer is folded, which is what the two-overlay design (section 1) gives
+drive C:. Section 8.2 shows Wine using it. Copy-up of a 64 MiB file on ext4:
+109 to 160 ms on the runner's kernel, 42 to 54 ms on 7.3.8 (different
+storage: loop devices in a virtual machine, so not a kernel comparison);
+0 ms on btrfs (reflink) on both. A `stat` through the overlay on ext4:
+12.3 µs on the first pass, 8.0 µs on the second, 7.7 µs on the lower layer
+itself (runner's kernel); 7.9, 5.6 and 4.8 µs (7.3.8). A name that is not
+there costs 162 to 166 µs on the folded stack against about 10 µs unfolded
+(7.3.8). The runner's kernel showed 222 to 223 µs against 16 to 17 µs. The
+startup times in 8.2 do not show it.
 
 ### 8.2 H1: prefix against layer
 
-Fedora 45's Wine 11.20:
+Fedora 45's Wine: 11.20 on the runner's kernel (7.0), 11.23 on Fedora 45's
+(7.3.8).
 
-| File system | Plain prefix: create (two) | Plain prefix bytes | Layer: create (five) | Layer bytes | Wine's first start in a layer | Layer after it | Copy of a plain prefix | Base unchanged |
-|---|---|---|---|---|---|---|---|---|
-| ext4 | 13.80 s, 13.66 s | 1646.2 MB | 1.5 to 1.9 ms | 320 B (69 632 allocated) | exit 0, 3.61 s | 3.4 MB | 0.64 s, 1653.0 MB | yes |
-| ext4, drive C: case-folded | 18.43 s, 14.37 s | 1646.2 MB | 3.1 to 3.4 ms | 319 B | **exit 1**: bubblewrap could not mount the overlay (`Invalid argument`); with an unfolded work directory Wine started and failed (`could not load kernel32.dll`, `Object is remote`) | 0 | 0.64 s | yes |
-| btrfs | 14.42 s, 14.50 s | 1646.2 MB | 1.4 to 1.7 ms | 320 B (8 192 allocated) | exit 0, 3.60 s | 3.4 MB | 0.11 s, 1652.2 MB | yes |
+| File system | Kernel | Plain prefix: create (two) | Plain prefix bytes | Layer: create (five) | Layer bytes | Wine's first start in a layer | Layer after it | Copy of a plain prefix | Base unchanged |
+|---|---|---|---|---|---|---|---|---|---|
+| ext4 | 7.0 | 13.80 s, 13.66 s | 1646.2 MB | 1.5 to 1.9 ms | 320 B (69 632 allocated) | exit 0, 3.61 s | 3.4 MB | 0.64 s, 1653.0 MB | yes |
+| ext4 | 7.3.8 | 13.78 s, 13.37 s | 1653.4 MB | 1.2 to 1.4 ms | 320 B (69 632 allocated) | exit 0, 3.49 s | 3.4 MB | 0.63 s, 1660.3 MB | yes |
+| ext4, drive C: case-folded | 7.0 | 18.43 s, 14.37 s | 1646.2 MB | 3.1 to 3.4 ms | 319 B | **exit 1**: bubblewrap could not mount the overlay (`Invalid argument`); with an unfolded work directory Wine started and failed (`could not load kernel32.dll`, `Object is remote`) | 0 | 0.64 s | yes |
+| ext4, drive C: case-folded | 7.3.8 | 14.74 s, 13.40 s | 1653.4 MB | 2.8 to 3.3 ms | 319 B | exit 0, 3.51 s; inside the sandbox `drive_c` carries the folding attribute and `C:\WINDOWS\SYSTEM32\KERNEL32.DLL` is found | 3.4 MB | 1.50 s, 1660.3 MB | yes |
+| btrfs | 7.0 | 14.42 s, 14.50 s | 1646.2 MB | 1.4 to 1.7 ms | 320 B (8 192 allocated) | exit 0, 3.60 s | 3.4 MB | 0.11 s, 1652.2 MB | yes |
+| btrfs | 7.3.8 | 12.26 s, 12.23 s | 1653.4 MB | 1.1 to 1.3 ms | 320 B (8 192 allocated) | exit 0, 3.49 s | 3.4 MB | 0.08 s, 1659.5 MB | yes |
 
-`wine cmd /c exit`, six times each, alternating, median: plain 0.52 s to
-the program's end, 3.58 s with the Wine server's exit; layered 0.53 s and
-3.60 s. On ext4 and btrfs.
+`wine cmd /c exit`, six times each, alternating, median. Runner's kernel,
+ext4 and btrfs: plain 0.52 s to the program's end, 3.58 s with the Wine
+server's exit; layered 0.53 s and 3.60 s. 7.3.8, ext4, case-folded ext4 and
+btrfs: plain 0.40 to 0.45 s and 3.46 to 3.50 s; layered 0.41 to 0.44 s and
+3.47 to 3.50 s.
 
-**H1 passes on the runner's kernel** (layer under 2 s and under 10 MB, and
-under 10 MB after Wine's first start, on ext4). **It fails for a
-case-folded drive C:.** NOT RUN on Fedora 45's kernel.
+**H1 passes on both kernels** (layer under 2 s and under 10 MB, and under
+10 MB after Wine's first start, on ext4). **For a case-folded drive C: it
+fails on the runner's kernel and passes on 7.3.8.**
 
 ### 8.3 H3: registry rebase across a Wine version change
 
-Five applications installed on layers over a base of Wine 11.0, then
-rebased onto a base of Wine 11.20 made two ways:
+Runner's kernel only. Five applications installed on layers over a base of
+Wine 11.0, then rebased onto a base of Wine 11.20 made two ways:
 
 | Onto | Conflicts per application | Stale files dropped | Rebase time | Launch / check after | Wine's complaints |
 |---|---|---|---|---|---|
@@ -484,11 +566,20 @@ that ran passed. Own bytes on layers: 5.1 MB (PuTTY) to 201.4 MB (VLC);
 plain prefixes 1648 MB to 1844 MB each. The base hashed the same after
 every pass (`remove-layered`: old, updated and fresh bases unchanged).
 The portable Notepad++ has no uninstaller and is dropped with its layer.
-**H2 passes on the runner's kernel.**
+
+On 7.3.8 (Wine 11.23), only 7-Zip (its own installer) and Notepad++ (NSIS)
+ran, on layers over a fresh base, on ext4, case-folded ext4 and btrfs.
+Install, first window, functional check and uninstall passed all six
+times. Own bytes after installing were 9.3 MB and 25.6 MB on every file
+system, as on the runner's kernel. Each file system's base hashed the same
+afterwards. Plain prefixes and the other six installers were not run there.
+**H2 passes on the runner's kernel, and on 7.3.8 for the two applications
+tried.**
 
 ### 8.5 H4: groups and a runtime layer
 
-From Notepad++'s layer, 7-Zip was absent (program and registry key);
+Runner's kernel only. From Notepad++'s layer, 7-Zip was absent (program and
+registry key);
 joined (0.68 s, 0 conflicts) 7-Zip ran and its key was there; a value
 written while joined survived the separation (0.67 s, 0 conflicts);
 separated, 7-Zip was absent again; 7-Zip's layer hashed the same, and both
@@ -505,12 +596,20 @@ namespace was refused (`--disable-userns`); `/usr` and `/` were read-only.
 Changing, deleting and creating files in the prefix's view was allowed and
 landed in the application's own layer (two whiteouts, three new files, the
 registry). The base and the other layer hashed the same afterwards. A
-second sandbox on the same layer started while the first ran. **H5 passes
-on the runner's kernel.**
+second sandbox on the same layer started while the first ran.
+
+On 7.3.8 all seventeen attempts went the same way: fourteen refused, the
+three changes in the view allowed and landing in the own layer (the same
+nine entries as on the runner's kernel). The base (1 822 files) and the
+other layer hashed the same, and nothing appeared on the host. The second
+sandbox on the same layer started there too. The kernel logged that
+accessing the layer from both mounts "will result in undefined behavior"
+(8.0). **H5 passes on both kernels**, with SELinux off.
 
 ### 8.7 Ten applications, identical files, snapshots, reset, trial layers
 
-Ten applications (eight installers and second copies of two) on layers:
+Runner's kernel only. Ten applications (eight installers and second copies
+of two) on layers:
 2 020 MB in all, base included (1 646 MB). The same as plain prefixes:
 16 805 MB. Identical files across the layers: one content-addressed store
 would save 34.5 MB of 373 MB. A snapshot took 0.02 s and a rollback
@@ -615,12 +714,26 @@ Order of adoption proposed, each step useful alone and each reversible:
 
 ## 11. Limits
 
-- **Nothing measured on Fedora 45's kernel yet.** Section 8 is the
-  runner's kernel (Ubuntu's 7.0), one run.
-- Not the TUR image: no SELinux (overlayfs in a user namespace under
-  Fedora's policy is untested), no Plasma, no real disk, no fscrypt.
-- The kernel of the virtual machine is Fedora 45's package of the day; the
-  image's is 7.3.3-300.fc45. The exact version is in the evidence.
+- **SELinux was off in both runs.** The virtual machine boots its kernel
+  with `selinux=0` (`vm.sh`), and the preflight read "Disabled"; the
+  containers had none. TUR ships SELinux enforcing. Whether its policy lets
+  bubblewrap mount overlayfs in a user namespace, and Wine run on it, is
+  **not measured**.
+- Not the TUR image: no Plasma, no real disk (loop devices in the virtual
+  machine), no fscrypt.
+- Fedora 45's kernel was measured at 7.3.8-300.fc45, the package of the
+  day. The image's is 7.3.3-300.fc45, which was not measured.
+- What ran on Fedora 45's kernel was the virtual machine job's scope only:
+  preflight, the file-system matrix, H1, 7-Zip and Notepad++ on layers on
+  three file systems (no plain prefixes), and H5. The registry rebase (H3),
+  groups (H4), the other six installers, `wineboot --update` and the
+  ten-application comparison ran only on the runner's kernel, in November,
+  with Wine 11.20. The virtual machine had Wine 11.23. `vm-inner.sh` runs
+  only those four phases, so running H3 or H4 on 7.3 needs a harness
+  change.
+- Both runs' sandboxes are the form for an application with network
+  access. The layered sandbox with `--unshare-net` was not run.
+- One run per kernel.
 - The old Wine is Fedora 43's (11.0 on the day), the new one Fedora 45's.
   One version change, one direction. A rebase back (an image rollback) is
   exercised only in the registry module's own test.
@@ -628,7 +741,8 @@ Order of adoption proposed, each step useful alone and each reversible:
   .NET, no Microsoft redistributable, no game, no launcher, no GPU.
 - Applications are not running while their base changes; a rebase is not
   interrupted on purpose (no crash-consistency test); two sandboxes on one
-  layer are probed once, not explored.
+  layer are probed once, not explored (the kernel warns of undefined
+  behaviour, 8.0).
 - Value comparison is textual. A value Wine would write differently in
   another version (it has not changed its format in years) would read as
   changed. Case-insensitive comparison of names uses Python's lower-casing,
