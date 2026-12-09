@@ -40,6 +40,19 @@ import sys
 import time
 
 
+def helper(cmd: list[str], timeout: int = 60) -> None:
+    """Runs a housekeeping command that must never hang the run.
+
+    Its output goes nowhere: a program it starts in the background (a
+    persistent wineserver) would otherwise hold our pipe open for ever.
+    """
+    try:
+        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def remove_tree(path: pathlib.Path) -> None:
     if not path.exists():
         return
@@ -54,9 +67,9 @@ def remove_tree(path: pathlib.Path) -> None:
 
     shutil.rmtree(target, onerror=on_error)
     if path.exists() and os.name == "nt":
-        subprocess.run(["cmd", "/c", "rd", "/s", "/q", target], capture_output=True)
+        helper(["cmd", "/c", "rd", "/s", "/q", target], 300)
     elif path.exists():
-        subprocess.run(["chmod", "-R", "u+rwx", str(path)], capture_output=True)
+        helper(["chmod", "-R", "u+rwx", str(path)], 300)
         shutil.rmtree(str(path), ignore_errors=True)
 
 
@@ -93,14 +106,14 @@ class Runner:
         except subprocess.TimeoutExpired:
             proc.kill()
             if self.args.wine:
-                subprocess.run([self.server, "-k"], capture_output=True)
+                helper([self.server, "-k"])
             try:
                 out, err = proc.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 out, err = b"", b""
             status = "timeout"
             if self.args.wine:
-                subprocess.run([self.server, "-p"], capture_output=True)
+                helper([self.server, "-p"])
         return status, proc.returncode, out, err, time.time() - started
 
     def groups(self, prog: str) -> list[str]:
@@ -160,11 +173,30 @@ def main() -> int:
                            "machine": platform.machine(), "python": platform.python_version(),
                            "wine": args.wine or ""},
               "groups": {}, "checks": {}}
+    out = pathlib.Path(args.out)
+
+    def save() -> None:
+        # After every group, so that a job stopped by its time limit still
+        # leaves what was measured until then.
+        # On Windows the virus scanner may hold a new file for a moment, so a
+        # rename that fails is tried again and then replaced by a plain write.
+        text = json.dumps(result, indent=1, sort_keys=True, ensure_ascii=False)
+        partial = out.with_name(out.name + ".part")
+        for _attempt in range(5):
+            try:
+                partial.write_text(text, encoding="utf-8")
+                os.replace(partial, out)
+                return
+            except OSError:
+                time.sleep(0.5)
+        out.write_text(text, encoding="utf-8")
+
     for prog in programs:
         names = runner.groups(prog)
         if not names:
             result["groups"][prog[:-4] + ".(list)"] = {"status": "crash", "rc": None, "seconds": 0}
             print(f"{prog}: could not list its groups", flush=True)
+            save()
             continue
         for group in names:
             full = f"{prog[:-4]}.{group}"
@@ -192,7 +224,8 @@ def main() -> int:
             result["groups"][full] = info
             print(f"{full}: {info['status']} rc={info['rc']} checks={len(checks)} unstable={unstable} "
                   f"{info['seconds']}s", flush=True)
-    pathlib.Path(args.out).write_text(json.dumps(result, indent=1, sort_keys=True, ensure_ascii=False), encoding="utf-8")
+            save()
+    save()
     total = len(result["checks"])
     bad = sum(1 for g in result["groups"].values() if g["status"] != "ok")
     print(f"{args.label}: {total} checks in {len(result['groups'])} groups; {bad} groups did not finish")

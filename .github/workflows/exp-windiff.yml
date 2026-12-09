@@ -23,17 +23,22 @@
 # Windows is a finding in the report, not a failed job.
 name: exp-windiff
 
+# Started by hand only (AGENTS.md: heavy jobs run by manual dispatch, one
+# at a time).
 on:
-  pull_request:
-    paths:
-      - "tests/experiments/windiff/**"
-      - ".github/workflows/exp-windiff.yml"
   workflow_dispatch:
     inputs:
       only:
         description: "Comma-separated programs or program.group names (empty: all)"
         required: false
         default: ""
+      scope:
+        description: "reduced: Windows, Fedora's Wine and the harvest; full: also Wine master, the fix queue and its tests on Windows"
+        type: choice
+        options:
+          - reduced
+          - full
+        default: reduced
 
 permissions:
   contents: read
@@ -82,7 +87,25 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      # Only this experiment's directory, and by hand: the repository holds
+      # a file name Windows cannot create (a device-manager fixture with ':'
+      # in it, issue 130), and git on Windows refuses the whole checkout
+      # over it, sparse or not, unless core.protectNTFS is off. The file is
+      # never written: it is outside the sparse set. Same as exp-wincli.yml.
+      - name: Check out this experiment's directory only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git config core.protectNTFS false
+          git config core.autocrlf false
+          git sparse-checkout set tests/experiments/windiff
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${auth}" fetch -q --depth=1 --filter=blob:none origin "${GITHUB_SHA}"
+          git -c "http.https://github.com/.extraheader=${auth}" checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+          ls tests/experiments/windiff
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -119,8 +142,11 @@ jobs:
           $lines >> $env:GITHUB_STEP_SUMMARY
           '```' >> $env:GITHUB_STEP_SUMMARY
 
+      # Below the job's limit, so that a hang still leaves time to upload
+      # what was measured (run.py rewrites its results after every group).
       - name: Run the checks on Windows
         shell: pwsh
+        timeout-minutes: 35
         run: |
           $only = @()
           if ($env:WINDIFF_ONLY) { $only = @('--only', $env:WINDIFF_ONLY) }
@@ -149,6 +175,7 @@ jobs:
           path: ${{ runner.temp }}/wf/bin
 
       - name: Run the checks under Fedora 45's Wine
+        timeout-minutes: 35
         run: |
           docker run --rm -e WINDIFF_ONLY -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/wf:/work" \
             "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/wine-fedora.sh
@@ -166,6 +193,7 @@ jobs:
   # nothing.
   wine-tree:
     name: Wine master's build tree (cached)
+    if: inputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -198,6 +226,7 @@ jobs:
   wine-master:
     name: Wine master, before and after the fix queue
     needs: [build, wine-tree]
+    if: inputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -243,10 +272,29 @@ jobs:
   winetests-windows:
     name: The queue's conformance tests on Windows
     needs: wine-master
+    if: inputs.scope == 'full'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      # Only this experiment's directory, and by hand: the repository holds
+      # a file name Windows cannot create (a device-manager fixture with ':'
+      # in it, issue 130), and git on Windows refuses the whole checkout
+      # over it, sparse or not, unless core.protectNTFS is off. The file is
+      # never written: it is outside the sparse set. Same as exp-wincli.yml.
+      - name: Check out this experiment's directory only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git config core.protectNTFS false
+          git config core.autocrlf false
+          git sparse-checkout set tests/experiments/windiff
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${auth}" fetch -q --depth=1 --filter=blob:none origin "${GITHUB_SHA}"
+          git -c "http.https://github.com/.extraheader=${auth}" checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+          ls tests/experiments/windiff
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         continue-on-error: true
@@ -317,8 +365,10 @@ jobs:
 
   report:
     name: Differences from Windows
+    # Runs whatever the others did; jobs the scope skipped simply have no
+    # results, and the comparison leaves their column out.
     needs: [windows, wine-fedora, wine-master, winetests-windows]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -336,7 +386,10 @@ jobs:
           ref="$art/windiff-windows/results-windows.json"
           [ -s "$ref" ] || { echo "No Windows results: nothing to compare." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
           args=(--ref "windows=$ref")
-          [ -s "$art/windiff-wine-fedora/results-fedora.json" ] && args+=(--target "fedora-11.20=$art/windiff-wine-fedora/results-fedora.json")
+          # Fedora's Wine is whatever dnf installed that day; name it by the
+          # version the job recorded.
+          fv="$(sed -n 's/^wine: wine-\([0-9.]*\).*/\1/p' "$art/windiff-wine-fedora/versions-fedora.txt" 2>/dev/null | head -n 1)" || true
+          [ -s "$art/windiff-wine-fedora/results-fedora.json" ] && args+=(--target "fedora-${fv:-unknown}=$art/windiff-wine-fedora/results-fedora.json")
           [ -s "$art/windiff-wine-master/results-master.json" ] && args+=(--target "master=$art/windiff-wine-master/results-master.json")
           [ -s "$art/windiff-wine-master/results-patched.json" ] &&
             args+=(--target "master+queue=$art/windiff-wine-master/results-patched.json" --base master --fixed "master+queue")

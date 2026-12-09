@@ -1,16 +1,18 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-windiff-1 — a machine that closes Windows-compatibility gaps by itself (experiment)
 
-> **Status: first slice built, NOT YET MEASURED.** Pull request 124, branch
-> `exp/windiff`. The harness, the check programs, the differ, the Wine build
-> and the harvest job are written. The first workflow run (43537479583,
-> commit `81fe016`, pushed 14 November 2026 00:56 UTC) had not been given a
-> runner half an hour later: 61 runs were queued in the repository, the
-> oldest for 150 minutes. The commit that adds this report starts the
-> workflow again (it also changes the workflow), so the run to read is the
-> one on the pull request's head. Every number that has to come from CI is
-> marked **NOT RUN**. Sections 1, 2, 8, 9, 10 and 12 do not
-> depend on the measurements.
+> **Status: first slice built; nothing compared yet.** Pull request 124,
+> branch `exp/windiff`. Run 43540505208 (commit `32f2839`, 14 November
+> 2026) ran every Linux job: the check programs built, Fedora 45's Wine and
+> Wine master ran them, the fix queue was empty, the harvest ran. Both
+> Windows jobs died in their first step: `actions/checkout` could not write
+> `services/tur-device-manager/tests/fixtures/laptop/sys/bus/pci/devices/0000:00:00.0`,
+> a file name with `:` that Windows does not allow. Without the oracle the
+> report job had nothing to compare ("No Windows results: nothing to
+> compare"). The Linux results exist only as that run's artifacts and were
+> not read for this report. Every number that needs Windows is marked
+> **NOT RUN**. Sections 1, 2, 8, 9, 10 and 12 do not depend on the
+> measurements.
 
 ```text
 TUR DEVELOPMENT REPORT
@@ -45,14 +47,20 @@ BUILD
 - Command: tests/experiments/windiff/checks/build.sh (mingw-w64) and
   ci/wine-build.sh (Wine master), in Fedora 45 containers in CI only;
   nothing was built on a development machine
-- Result: NOT RUN (the run is queued)
-- Warnings: NOT RUN
+- Result: run 43540505208: the build job passed (22 s in a Fedora 45
+  container); the Wine build tree job passed (16 min); the programs and
+  the warning count are in artifact windiff-bin, which was kept 7 days and
+  has expired
+- Warnings: not read
 
 TESTS
 - Unit tests: diff.py on hand-made results and harvest.py's parser of
   Wine's .spec files against a checkout of Wine master, on the development
   machine (Python only, nothing compiled)
-- Integration tests: workflow exp-windiff: NOT RUN (queued)
+- Integration tests: workflow exp-windiff, run 43540505208: build,
+  wine-tree, wine-fedora, wine-master and harvest passed; windows and
+  winetests-windows failed in `actions/checkout` (the `:` file name);
+  report failed for want of Windows results
 - Boot tests: NOT RUN (nothing here can affect boot)
 - Hardware tests: NOT RUN (not applicable)
 - Performance tests: NOT RUN
@@ -74,17 +82,19 @@ KNOWN LIMITATIONS
 - See section 11.
 
 NEXT SAFE ACTION
-- Let the workflow run on the pull request's head finish (or start it
-  again with workflow_dispatch), read windiff-report, fill sections 4 to
-  7, then the fix loop.
+- Start workflow exp-windiff by hand with scope "reduced" (the default):
+  build, Windows, Fedora 45's Wine, harvest and report. Read windiff-report,
+  fill sections 4, 5 and 7, triage, apply the kill criterion. Wine master
+  and the fix queue (scope "full") wait until the queue has a patch.
 - The owner's decision in section 8.3: Wine does not take code a language
   model wrote, which changes what "every fix goes upstream" can mean.
 ```
 
 ## The answer
 
-**Not known yet.** Nothing has been measured: the first run was queued behind
-other work. What can be said now:
+**Not known yet.** The Linux side ran, but nothing was compared: the
+Windows jobs could not check out the repository (status note above). What
+can be said now:
 
 - The engine exists and is small: about 4,200 lines of C in seven programs and a header,
   800 lines of Python and 420 lines of shell. It is designed to report about
@@ -221,12 +231,34 @@ harvest decides the next area.
 
 ## 4. What was measured
 
-**NOT RUN.** The tables below are what `diff.py` writes; they are filled
-from the `windiff-report` artifact.
+**NOT RUN** as a comparison. Run 43540505208 left three Linux artifacts
+that were not read for this report: windiff-wine-fedora (artifact
+14097919598: results-fedora.json, the Fedora Wine run's log and fixme
+lines), windiff-wine-master (14099437090: results-master.json; the queue
+was empty, so there is no patched run) and windiff-harvest (14094418166:
+summary.md, fixmes.tsv, imports.tsv). Without Windows they are
+observations, not differences. The Fedora Wine job took 6 minutes, Wine
+master 17 minutes, the harvest 3 minutes.
+
+What failed, and the fix: both Windows jobs used `actions/checkout`, which
+checks out the whole tree. Git on Windows refuses a tree with a path it
+cannot create (a device-manager fixture named after a PCI address,
+`0000:00:00.0`), sparse or not. The Windows jobs now check out only
+`tests/experiments/windiff` by hand with `core.protectNTFS` off, as
+exp-wincli does; the fixture is outside that set and is never written.
+
+What the next run (scope "reduced") answers: for every check, does Fedora
+45's Wine of the day (its version names the column) do what Windows does;
+how many differences and causes; how many are known, new, irrelevant; and
+so whether the kill criterion fires (fewer than one new, relevant cause in
+ten findings).
+
+The tables below are what `diff.py` writes; they are filled from the
+`windiff-report` artifact.
 
 | Target | same | different | missing-export | crash | timeout | not-emitted | unstable | compared | differing |
 |---|---|---|---|---|---|---|---|---|---|
-| Fedora 45 Wine 11.20 | NOT RUN | | | | | | | | |
+| Fedora 45 Wine (version of the day) | NOT RUN | | | | | | | | |
 | Wine master 9f8c4ae4 | NOT RUN | | | | | | | | |
 
 ## 5. Found, already known, new
@@ -444,7 +476,7 @@ do not stand in the way of: a bug report naming the commit.
 
 ## 11. Limits
 
-- Nothing was measured yet.
+- Nothing was compared yet: the Windows jobs never ran a check.
 - One Windows version is the oracle (section 2).
 - Console checks run in a pseudoconsole; a console in a window is not
   covered.
@@ -513,7 +545,8 @@ For the lead to number and place; not an ADR.
 
 ## 14. Follow-ups
 
-1. Let the first run finish; fill sections 4 to 7; triage.
+1. One hand-started run with scope "reduced"; fill sections 4, 5 and 7;
+   triage.
 2. The fix loop on the first new, relevant causes; effort per fix.
 3. The owner's answers to section 12, question 1 first.
 4. `tur-runtime`: keep Wine's `fixme:` and `err:` lines of a failing run
