@@ -394,13 +394,17 @@ jobs:
           [ -s "$art/windiff-wine-master/results-patched.json" ] &&
             args+=(--target "master+queue=$art/windiff-wine-master/results-patched.json" --base master --fixed "master+queue")
           python3 -I tests/experiments/windiff/diff.py "${args[@]}" --triage tests/experiments/windiff/triage.tsv --out "$out" > /dev/null
+          # The step runs with -e -o pipefail: a job the scope skipped has no
+          # files, and a failing cat would fail the step after the report was
+          # written (run 48320467667). Only a missing Windows result above, or
+          # diff.py itself failing, may fail it.
           {
             cat "$out/summary.md"
             echo '### Machines'; echo '```'
-            cat "$art/windiff-windows/windows-version.txt" "$art/windiff-wine-fedora/versions-fedora.txt" 2>/dev/null
-            cat "$art/windiff-wine-master/wine-version-build.txt" 2>/dev/null
+            cat "$art/windiff-windows/windows-version.txt" "$art/windiff-wine-fedora/versions-fedora.txt" 2>/dev/null || true
+            cat "$art/windiff-wine-master/wine-version-build.txt" 2>/dev/null || true
             echo '```'
-            cat "$art/windiff-wine-master/wine-master.md" 2>/dev/null
+            cat "$art/windiff-wine-master/wine-master.md" 2>/dev/null || true
           } | tee "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
           head -c 400000 "$out/differences.md" >> "$GITHUB_STEP_SUMMARY"
 
