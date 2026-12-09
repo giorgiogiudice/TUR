@@ -1,22 +1,25 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-windiff-1 — a machine that closes Windows-compatibility gaps by itself (experiment)
 
-> **Status: first comparison done and triaged; the fix loop is prepared
-> (three patches, section 16) but not measured.**
-> Pull request 124, branch `exp/windiff`. Run 48320467667 (9 December 2026,
-> started by hand, scope "reduced") ran the build, the Windows oracle
-> (Windows Server 2025, about 1 minute), Fedora 45's Wine 11.23 Staging
-> (6 minutes), the harvest (3 minutes) and the report: about 11
-> runner-minutes in all. Windows reported 3,666 checks, Wine 3,405; 738
-> checks differ. The triage (section 5) puts them into 50 causes: 11 new, 12
-> known to Wine, 20 irrelevant, 5 made by the test set-up, 2 undecided. The
-> kill criterion is **not met** as triaged (11 new causes in 45 findings
-> about Wine), with the sensitivity stated in section 5.3. Not run: Wine
-> master, the fix queue, the conformance tests on Windows. The report job's
-> Compare step ended with exit code 1 although it had written the report; that
-> was a harness defect and is fixed (section 4.4). The earlier run 43540505208
-> (14 November) failed in the Windows checkout; its account is kept in
-> section 4.5.
+> **Status: the fix loop ran once, end to end, and every step held for all
+> three fixes (section 16). Triage of the larger comparison done (section
+> 17). Prior art searched (section 18).**
+> Pull request 124, branch `exp/windiff`. Run 48367695435 (9 December 2026,
+> started by hand on `9491d63`, scope "full", queue "all"), every job green,
+> about 37 runner-minutes (Wine master's cold build 819 s): Windows Server
+> 2025 reported 3,734 checks in 39 groups; Fedora 45's Wine 11.23 Staging and
+> Wine master (`9f8c4ae4`, wine-11.22) differ from it in 503 checks each,
+> master with the three queued patches in 493. 11 checks turned from
+> different to same by `diff.py`'s count (15 by raw value), none from same to
+> different; each patch's new conformance test failed on unpatched master,
+> passed on patched master and passed on Windows. Triaged: 65 causes, of them
+> **18 new** in 60 findings about Wine (30%): the kill criterion is not met;
+> it fires only if a strict reading of "new" and a split of the two parameter
+> buckets are applied together (section 17.4). The second half of the
+> hypothesis, "fixes a useful share at low cost", is **not shown**: three
+> fixes, the three smallest, of 18 new causes, kept in TUR's queue (section
+> 1.1). The morning's reduced run 48320467667 (sections 4 to 7) and the
+> failed run 43540505208 (section 4.5) are kept as they were measured.
 
 ```text
 TUR DEVELOPMENT REPORT
@@ -44,7 +47,8 @@ FILES
   diff.py, harvest.py, winetest_report.py, test_windiff.py; ci/*.sh;
   triage.tsv; wine-patches/ under LGPL-2.1-or-later, with three patches
   since section 16), .github/workflows/exp-windiff.yml,
-  docs/reports/exp-windiff-1.md
+  docs/reports/exp-windiff-1.md, docs/reports/exp-windiff-breakthrough-draft.md
+  (a proposal for the owner, not a page of the site)
 - Modified: none
 - Removed: none
 
@@ -52,22 +56,25 @@ BUILD
 - Command: tests/experiments/windiff/checks/build.sh (mingw-w64) and
   ci/wine-build.sh (Wine master), in Fedora 45 containers in CI only;
   nothing was built on a development machine
-- Result: run 48320467667: the build job passed; its artifact
-  (windiff-bin, build log and toolchain) was not downloaded for this report.
-  Run 43540505208: build passed (22 s), Wine build tree passed (16 min)
+- Result: run 48367695435: build passed; Wine master built cold in 819 s,
+  the three patches applied to master (and apply to wine-11.23) and the
+  patched tree rebuilt in 2 s (five files recompiled, wineserver,
+  kernelbase.dll and kernel32_test.exe relinked, `wine-make-patched.log`).
+  Run 48320467667: build passed. Run 43540505208: build passed (22 s), Wine
+  build tree passed (16 min)
 - Warnings: not read
 
 TESTS
 - Unit tests: diff.py on hand-made results and harvest.py's parser of
   Wine's .spec files against a checkout of Wine master, on the development
-  machine (Python only, nothing compiled); diff.py re-run on run
-  48320467667's results with the new triage.tsv (section 5.4); the Compare
-  step's shell run locally with -e -o pipefail on those results, before and
-  after the fix (section 4.4)
-- Integration tests: workflow exp-windiff, run 48320467667 (scope
-  "reduced"): build, windows, wine-fedora and harvest produced results;
-  report produced its artifact but the Compare step exited 1 (fixed);
-  wine-tree, wine-master and winetests-windows were skipped by the scope
+  machine (Python only, nothing compiled; `test_windiff.py`: 5 of 5 pass);
+  diff.py re-run locally exactly as the Compare step does on run
+  48367695435's results with the new triage.tsv (section 17.4) and on run
+  48320467667's (section 17.4)
+- Integration tests: workflow exp-windiff, run 48367695435 (scope "full",
+  queue "all"): every job green; the queue's conformance tests run under
+  unpatched and patched Wine master and on Windows (section 16). Run
+  48320467667 (scope "reduced"): Compare exited 1 (fixed since)
 - Boot tests: NOT RUN (nothing here can affect boot)
 - Hardware tests: NOT RUN (not applicable)
 - Performance tests: NOT RUN
@@ -89,53 +96,63 @@ KNOWN LIMITATIONS
 - See section 11.
 
 NEXT SAFE ACTION
-- One run with scope "full" and queue "all" (section 16.4): it measures the
-  harness fixes of section 16.2 and the fix loop of section 16.1 at once;
-  then the triage of what the fixes let run (section 16.3).
+- No new run is needed for this report. The next fixes (section 19) and the
+  two harness defects this run found (A6, A7 in section 17) go into one
+  branch commit; one more hand-started run measures them together.
 - The owner's decision in section 8.3: Wine does not take code a language
   model wrote, which changes what "every fix goes upstream" can mean.
+- The owner's decision on the breakthroughs entry
+  (docs/reports/exp-windiff-breakthrough-draft.md).
 ```
 
 ## The answer
 
-**The finding half works; the fixing half is not measured yet.** One run
-compared Windows Server 2025 with Fedora 45's Wine 11.23 Staging on 3,427
-checks. 738 differ. After triage, 11 of the 45 causes that are about Wine
-are new and relevant, 12 are already recorded by Wine (a `todo_wine` or
-`broken()` in its tests, or a bug), 20 are real but irrelevant, 2 are
-undecided; 5 more causes (376 checks, half of all differences) were made by
-the test set-up. The registered kill criterion (fewer than one new, relevant
-cause in ten) is not met: 11 in 45, and it would fire only if a stricter
-reading of "new" and a finer cut of the irrelevant causes were applied
-together (section 5.3). The best new causes are file-system semantics that
-data-handling applications meet: byte-range locks that do not stop reads and
-writes, `MoveFile` with no target deleting the file, `SetEndOfFile` through a
-handle without write access truncating it, a stale name after a rename
-(section 5). The fix loop could not be measured: the queue is empty and Wine
-master did not run. What else can be said:
+**The loop closes, for small causes; whether it is worth it is not shown.**
+One hand-started run (48367695435, about 37 runner-minutes) did every step
+the task asked for, for each of three fixes: the fix's new conformance test
+failed on unpatched Wine master, the patch applied (to master and to
+wine-11.23), Wine rebuilt, the checks that showed the cause turned to
+"same" with no check turning from "same" to "different", and the test
+passed on patched Wine and on Windows Server 2025 (section 16). What that
+does and does not establish:
 
-- The engine exists and is small: about 4,200 lines of C in seven programs and a header,
-  800 lines of Python and 420 lines of shell. It reported 3,666 observations
-  on Windows in 39 groups.
-- Half the differences (376) come from the test set-up, and 344 of them
-  from two harness defects that are cheap to remove: the console program is called `con.exe`, which Wine (by the pre-Windows-11
-  rule) treats as the CON device, so none of the 284 console checks ran; one
-  crash in a process group hid 60 checks (section 4.2).
-- **Wine's maintainers do not accept code written by a language model**
-  (section 8.2: the maintainer's own words on the mailing list in April
-  2026, repeated by reviewers in May 2026). The loop this spike was asked to
-  test ends with "queue for upstream". For fixes written by P@x or any other
-  model that step is closed today. What stays open is narrower and still
-  useful: the *finding* (a black-box observation of Windows, a minimal test
-  program, a bug report) can go upstream, and a person can write the fix.
-  Section 8.3 puts the decision to the owner.
-- The harvest idea in the task (read `fixme:` lines from the Windows
-  runtime's CI runs) does not work as stated: `tur-runtime` runs every
-  application with `WINEDEBUG=fixme-all`, so the applications' logs in runs
-  43435958928 and 43458998606 hold no `fixme:` line from an application at
-  all (all 218 are from the driver experiment and from prefix creation).
-  The spike therefore runs the five applications itself with Wine's default
-  diagnostics and reads their import tables (section 3).
+- **Finding works, and the larger comparison confirms it.** 3,734 checks;
+  503 differ under both Fedora's Wine 11.23 and Wine master. Triaged into 65
+  causes: 18 new, 13 known to Wine, 27 irrelevant, 5 made by the set-up, 2
+  undecided. New causes are 18 of 60 findings about Wine (30%), above the
+  kill criterion's one in ten unless two conservative readings are combined
+  (section 17.4). The console checks and the environment group, compared for
+  the first time, added seven new causes (among them `ReadFile` ignoring Ctrl+Z, full-width
+  characters taking one cell, `ExpandEnvironmentStrings` not expanding a
+  variable after an undefined one, a missing export that kills a console
+  program) and one known one (no virtual-terminal processing, bug 49780).
+- **Fixing works for the three smallest causes.** `MoveFile` with no target
+  deleting the file (N1), `SetEndOfFile` through a handle without write
+  access (N3), an unterminated quote in `CreateProcess` (N11): 15 lines
+  added and 4 removed in Wine's code, 102 lines of tests. 11 checks now match Windows
+  (`diff.py`'s count; 15 by raw value), 0 regress. Of 29 checks that changed
+  but still differ, 1 is run-to-run noise and 28 are steps of generated
+  sequences that moved closer to Windows (23) or stayed as far (5); none
+  moved away (section 16.3).
+- **"A useful share at low cost" is not met as registered.** Three causes of
+  18 new ones, chosen because they were small; the two most valuable new
+  causes (locks, priority classes) were skipped as too large; nothing reaches
+  a user: Wine's maintainers do not accept code a language model wrote
+  (section 8.2) and TUR's image installs Fedora's Wine, not Wine with a
+  queue (section 10). The CI cost is small (37 runner-minutes for the run,
+  about 12 per fix if divided evenly; 2 s of rebuild); the agent's own time was not measured.
+- **Prior art (section 18).** Windows as the oracle for the same binary is
+  Wine's own method; random operation sequences against a reference are a
+  known technique; AI-written Wine patches with fail-before, pass-after
+  tests, kept out of upstream, appeared in at least three public projects in
+  2026. Not found: generated file-operation sequences with real Windows as
+  the step-by-step oracle, and a measured loop over an independent check
+  corpus that reports regressions as well as fixes. That is a combination,
+  not a first.
+- **The harvest does not point at these areas yet.** The five catalogue
+  applications hit none of the checked functions except `GetTempPath2W`
+  (section 3.2). The fixes are real differences from Windows, not fixes an
+  application in TUR's catalogue was shown to need.
 
 ## 1. Hypothesis and kill criterion
 
@@ -163,6 +180,18 @@ when it is real but nothing an application could depend on, an *artifact*
 when the test set-up produced it, *new* otherwise. "Nearly everything" is
 taken to mean: fewer than one new, relevant cause in ten.
 
+### 1.1 Where each part stands (run 48367695435)
+
+| Registered part | Status | Evidence |
+|---|---|---|
+| (1)-(3) generate, run on both, diff | done | 3,734 checks on Windows, all 39 groups finished; 503 differ under Wine 11.23 and under master (section 17) |
+| (4) write a fix to Wine | done for 3 causes | patches 0001-0003, each with a Wine-style conformance test (section 16.1) |
+| (5) verify on both | done | each test fails on unpatched master, passes on patched master and on Windows; the checks: 11 fixed, 0 regressed (section 16.2) |
+| (6) queue for upstream | closed | Wine does not accept model-written code (section 8.2); the queue stays TUR's |
+| "finds real, previously unrecorded differences" | supported | 18 new causes in 60 findings (30%); 7 of the 18 came from groups compared for the first time (5 console, 2 environment) |
+| kill criterion (fewer than one new, relevant cause in ten) | not met | fires only if the strict reading of "new" and the split of I6/I7 are applied together: 9 of 101 (section 17.4), as in the first run (6 of 72) |
+| "fixes a useful share of them at low cost per fix" | not shown | the registration gives no number for "useful share" or "low cost", so it is read by its words. Low cost: shown for the three smallest causes in CI (one 37-minute run, 2 s rebuild), not for the agent's time (not measured). Useful share: 3 of the 11 new causes of the first run, 3 of 18 now, 11 of 503 differing checks; picked for being small, while the two judged most valuable (N2, N6) were skipped as too large; and the fixes reach no user (not upstream, not in TUR's image). Three small fixes in one run are a proof that the loop works, not that it fixes a useful share |
+
 ## 2. The harness
 
 | Piece | What it does |
@@ -185,7 +214,12 @@ Machines:
 |---|---|---|
 | Windows | GitHub's `windows-latest` hosted runner | run 48320467667: image win25-vs2026 20261207.335.1, Windows Server 2025 Datacenter 24H2, build 26100.33828; C: is NTFS with 8.3 names enabled; LongPathsEnabled=1; ACP 65001, OEM 437 |
 | Fedora 45 Wine | `dnf install wine` in `fedora:45@sha256:fa773d10…` | run 48320467667: wine-11.23 (Staging), packages wine-11.23-1.fc45 and wine-core-11.23-1.fc45; runner kernel 7.0.0-1020-azure; `/work` reports "ext2/ext3" (the statfs magic of the ext2/3/4 family); Wine runs as the user `tur` |
-| Wine master | built in CI from `9f8c4ae4d35c7ff4153267aba9618c026f5f5583` | `git ls-remote` on 14 November 2026: `master` and the tag `wine-11.22` are this commit; run 48320467667: NOT RUN (scope "reduced") |
+| Wine master | built in CI from `9f8c4ae4d35c7ff4153267aba9618c026f5f5583` | `git ls-remote` on 14 November 2026: `master` and the tag `wine-11.22` are this commit; run 48320467667: NOT RUN (scope "reduced"); run 48367695435: built (`wine-version-build.txt`: wine-11.22), 64-bit, runner kernel 7.0.0-1020-azure |
+
+Run 48367695435 used the Windows image win25-vs2026 20261129.326.1 (Windows
+Server 2025 Datacenter 24H2, build 26100.33828, 8.3 names on,
+LongPathsEnabled=1) and the same Fedora packages (wine-11.23-1.fc45, Staging;
+runner kernel 7.0.0-1018-aws).
 
 Choices that matter for reading the results:
 
@@ -263,6 +297,8 @@ slice as asked (section 2). They were written before the harvest ran; the
 harvest decides the next area.
 
 ## 4. What was measured
+
+This section is the first run, 48320467667. Run 48367695435 is section 16.
 
 Run 48320467667, 9 December 2026, started by hand with scope "reduced":
 build, the Windows oracle (about 1 minute), Fedora 45's Wine (6 minutes),
@@ -377,6 +413,9 @@ named `0000:00:00.0`. The Windows jobs now check out only
 exp-wincli does. That run's Linux artifacts expired unread.
 
 ## 5. Found, already known, new
+
+The triage of the first run, 48320467667. The triage of run 48367695435,
+with the console and environment groups, is section 17.
 
 ### 5.1 Method and what limited it
 
@@ -544,20 +583,14 @@ No difference falls through to the per-group "untriaged" default.
 
 ## 6. The fix loop
 
-**NOT RUN.** The queue (`tests/experiments/windiff/wine-patches/series`) is
-empty and the scope "reduced" does not build Wine master, so run 48320467667
-measured no fix. The loop is built: `ci/wine-master.sh` applies each patch to
-master (and reports whether it also applies to the Fedora release), rebuilds,
-runs every check again, and `diff.py` lists the checks that now match Windows
-and any that stopped matching. A patch that adds to Wine's conformance tests
-has its test program run under the patched Wine and, by the
-`winetests-windows` job, on real Windows, which is how Wine itself validates
-a test. That job did not run either.
-
-Effort per fix: NOT RUN. Of the three predictions in the previous version of
-this report, one is confirmed (`MoveFile` with a NULL target deletes the
-file: N1), one could not be checked (console modes: no console check ran),
-one was wrong (`GetTempFileName` with 0x10000: Windows treats it as 0 too).
+Run 48320467667 measured no fix (empty queue, no Wine master). The loop was
+measured in run 48367695435: section 16. Of the three predictions in the
+first version of this report, one was confirmed (`MoveFile` with a NULL
+target deletes the file: N1, fixed since), one was wrong (`GetTempFileName`
+with 0x10000: Windows treats it as 0 too), and the third (console modes)
+holds in part: Windows refuses undefined mode bits and Wine accepts them
+(I6), and Windows' pseudoconsole starts with virtual-terminal processing on
+(K13).
 
 ## 7. The wild variant: generated sequences
 
@@ -601,6 +634,12 @@ the ordering defect in section 4.3, diff.py counted these ten sequences'
 final listings instead of the steps above; the triage files each listing
 under its step's cause.)
 
+Run 48367695435: the same twelve first divergences under Fedora's Wine and
+Wine master. With the queue, sequence 9 gets past step 35 (patch 0002) and
+next diverges at step 54, `link(d/x, d)` with `d` an open file shared only
+for deletion: Windows 32, Wine 3, an error-code difference (I7). Patch 0002
+also changed 33 chunks, in all twelve sequences (section 16.3).
+
 Coverage-guided generation (instrumenting Wine and steering the walk toward
 unexecuted code) was not attempted: NOT RUN.
 
@@ -642,6 +681,10 @@ browser.** What follows is marked as read directly or as quoted by others.
 | Who may not contribute, wiki | "Some people cannot contribute to Wine because of potential copyright violation. This would be anyone who has seen Microsoft Windows source code (stolen, under an NDA, disassembled, or otherwise)." | Developer FAQ, from a search index of a mirror | **not verified at the wiki** |
 | Clean room, wiki | "Don't look at any Microsoft source code, even if it's made "public" under some license" | Clean Room Guidelines, same kind of source | **not verified at the wiki** |
 | Tests on real Windows | Merge requests run `test-win10-21h2-32` and `test-win10-21h2-64` on runners tagged `win10-21h2`, executing `winetest.exe` | `tools/gitlab/test.yml` in Wine's source tree | directly |
+
+Checked again on 9 December 2026 (section 18): nothing newer from Wine;
+the Developer FAQ is quoted by a news site in October 2026 as answering
+"No.".
 
 Not found: any statement about help from a model that stops short of
 writing code (finding a difference, writing a bug report, reviewing).
@@ -694,10 +737,9 @@ A design, not built. Names are proposals.
 
 **Nightly.** One workflow on a schedule: the corpus against the pinned
 Windows image, the Wine in TUR's image, Wine master at that night's commit
-(recorded), and TUR's queue on master. About 25 runner-minutes when Wine's
-tree is cached (an estimate: the "reduced" run 48320467667 took about 11
-runner-minutes without Wine master; a run with Wine master has not been timed
-since run 43540505208's 17 minutes).
+(recorded), and TUR's queue on master. Run 48367695435 took about 37
+runner-minutes with a cold Wine build (819 s); with the tree cached, about
+25 is an estimate, not measured.
 Results are appended to a small history (one JSON line per check per night
 is too much; one line per *change* of a check's class is enough).
 
@@ -764,17 +806,21 @@ do not stand in the way of: a bug report naming the commit.
 
 ## 11. Limits
 
-- One comparison, one Wine (Fedora 45's 11.23 Staging), one run: the fix
-  loop, Wine master and the conformance tests on Windows did not run.
+- The fix loop ran once (run 48367695435), on three small fixes. One run
+  says the steps work; it says nothing about how often they work.
 - One Windows version is the oracle (section 2).
-- No console check has run under Wine yet (artifact A1); console checks
-  run in a pseudoconsole, a console in a window is not covered.
+- Console checks run in a pseudoconsole, which Wine always hosts headless;
+  a console in a window is not covered. 26 con.misc checks (control events,
+  `FreeConsole`, aliases) have not run under Wine yet (A6), and 7 con.screen
+  checks have no Windows value (A7).
 - The triage is one reviewer's reading. Bugs.winehq.org could not be
   searched directly (bot check); "new" means not found in Wine's tests at
   wine-11.23 nor in the wine-bugs archive by the listed terms. Wine
   Staging's patches were not read, though Fedora ships Staging. Relevance
   and the cut between causes are judgements, and the kill criterion is
-  sensitive to them (section 5.3).
+  sensitive to them (sections 5.3, 17.4).
+- The checks cover files, paths, processes, the environment and the
+  console only.
 - Wine's scratch directories live on ext4 under `/work`; time stamps and
   anything file-system specific are those of ext4, which need not be the
   file system of a TUR user's disk.
@@ -843,166 +889,337 @@ For the lead to number and place; not an ADR.
 
 ## 14. Follow-ups
 
-1. Done: one hand-started run with scope "reduced" (48320467667),
-   sections 4, 5 and 7 filled, triage in `triage.tsv`.
-2. The next run, in the order of section 15.
-3. The fix loop on the first new, relevant causes; effort per fix.
-4. The owner's answers to section 12, question 1 first; the new causes
-   (N1 to N11) are candidates for bug reports sent by a person.
+1. Done: run 48320467667 (scope "reduced", sections 4 to 7) and run
+   48367695435 (scope "full", queue "all", sections 16 and 17).
+2. Harness: guard `GetConsoleHistoryInfo` and `GetConsoleSelectionInfo` so
+   the 26 con.misc checks after them run under Wine (A6); guard
+   `CreateConsoleScreenBuffer(..., 2, NULL)`, which crashes Windows (A7);
+   `create-stream-on-directory` is still "ok" then e=80 on Windows although
+   the new diagnostic checks show a fresh directory with no streams both
+   times (unexplained); `differences.md` lists sequence chunks after the
+   first divergence under "untriaged: fuzz.seq-N" (section 17.1: not counted,
+   but misleading; `diff.py` should label them).
+3. The next fixes: section 19.
+4. The owner's answers to section 12, question 1 first; the new causes are
+   candidates for bug reports sent by a person.
 5. `tur-runtime`: keep Wine's `fixme:` and `err:` lines of a failing run
    (section 3.1).
-6. Rank the next areas from the harvest once its import census works.
+6. Rank the next areas from the harvest: its import census works since this
+   run (33,471 imported functions of the five applications, none absent in
+   Wine; it also counted an Inno Setup test package and the harness's
+   `work/` folder, to be left out).
 
 ## 15. What the next run should be
 
-Recommendations in order of value per runner-minute, written after run
-48320467667. Items 1 to 6 are implemented since (section 16, not run),
-except the shorter TRUNCATE_EXISTING walks of item 3, which would change
-every generated sequence and the triage of all twelve.
+The list written after run 48320467667 (rename the console program, guard
+the crashing checks, fix the unstable checks and `diff.py`'s order, put a
+first fix in the queue, repair the import census, name the commit) was
+implemented and measured in run 48367695435 (section 16.4), except shorter
+TRUNCATE_EXISTING walks. Next, in one branch commit and one run: the fixes
+of section 19 with their tests, the guards of A6 and A7, and twelve more
+seeds whose walks open with TRUNCATE_EXISTING only with write access (new
+seeds rather than changed walks, so that the twelve existing sequences stay
+comparable with this run).
 
-1. **Make the console groups run under Wine.** Rename `con.exe` (for
-   example `wdcon.exe`; the check ids can keep the prefix `con`), and let
-   `run.py` keep the exit code and standard error of `--list` so a program
-   that cannot be listed says why. 284 checks, a third of what this run
-   lost.
-2. **Stop one crash from hiding a group.** Move the parameter-error checks
-   (`CreateProcessW` with NULL arguments, `SetEnvironmentVariableW(NULL)`)
-   into a child process or to the end of their group, so that proc.resolve,
-   proc.startup (60 checks) and proc.env on Windows (74 checks) are
-   compared.
-3. **Fix the reference's two unstable checks and diff.py's order.** Print
-   only the form of the temporary name in `GetTempFileName.unique-0x10000`;
-   list the directory's streams before `create-stream-on-directory`; have
-   `diff.py` walk `steps-NNN` in order and `listing-at-end` last. Make the
-   generated walks open with TRUNCATE_EXISTING only with write access, so
-   they get past step 33.
-4. **Write the first fix for the best new cause and put it in the queue**,
-   so that a run with scope "full" measures the loop (apply, rebuild,
-   re-run, effort per fix). N1 (`MoveFileWithProgressW` with a NULL target,
-   one line in `dlls/kernelbase/file.c`) is the smallest; N2 (locks against
-   reads and writes) the most valuable and much larger. Whoever writes it,
-   section 8.3 decides what may go upstream.
-5. **Repair the harvest's import census** (no rows at all in this run)
-   before ranking the next areas by it.
-6. Take the run's commit into the report artifact, so a report can name the
-   commit its numbers come from.
+## 16. The fix loop, measured (run 48367695435)
 
-## 16. The fix loop, prepared for one run with scope "full"
-
-**NOT RUN.** Everything in this section is written and checked by reading
-and by local tests that compile nothing (section 16.5); none of it has run
-in CI. Patches, check programs and workflow changed after run 48320467667.
+Run 48367695435, 9 December 2026, started by hand on `9491d63` with scope
+"full" and queue "all". Every job green. The prediction written before the
+run (section 16.1 of the previous version: "11 checks of 4 causes (N1, N3,
+N11 and one I7) are expected to match Windows under Wine master with the
+queue") is exactly what `diff.py` reported.
 
 ### 16.1 The fix queue
 
 Three patches in `tests/experiments/windiff/wine-patches` (LGPL-2.1-or-later,
-`series` in this order), each against Wine master `9f8c4ae4` (`wine-11.22`,
-the pin of `ci/wine-pin.sh`), made with `git format-patch` from the files
-downloaded at that commit, and checked with `patch -p1 --dry-run` and
-`git apply --check` in order on a tree of those files. They also apply to
-`wine-11.23` (what Fedora 45 ships, without Staging's patches). Each was
-written from the checks' output on Windows, Microsoft's documentation and
-Wine's source only (section 8); the author line is a placeholder and none is
-for Wine (section 8.3).
+`series` in this order), against Wine master `9f8c4ae4` (`wine-11.22`).
+Each was written from the checks' output on Windows, Microsoft's
+documentation and Wine's source only (section 8); the author line is a
+placeholder and none is for Wine (section 8.3).
 
-| Patch | Cause | Change | Conformance test (Wine style, `ok()`) | Checks it should turn from different to same |
+| Patch | Cause | Change | Conformance test (Wine style, `ok()`) | Checks it was to turn from different to same (all did) |
 |---|---|---|---|---|
 | 0001 | N1 | `MoveFileWithProgressW` (behind `MoveFileW`, `MoveFileExW`, `MoveFileA`, `MoveFileExA`): a NULL target without `MOVEFILE_DELAY_UNTIL_REBOOT` fails with `ERROR_PATH_NOT_FOUND`; it used to call `DeleteFileW` | `test_move_file_null_target` (`dlls/kernel32/tests/file.c`): `MoveFileW(src, NULL)` and `MoveFileExW(src, NULL, 0)` fail with error 3 and the file is still there | `fsbasic.rename.MoveFile-null-target`, `MoveFileEx-null-target-no-flags` (Wine's e=2 there was the file already deleted by the call before: with the fix both give 3), `listing-after-null-target`: 3 |
 | 0002 | N3 | the server's access check for `set_file_info` asks for `FILE_WRITE_DATA` when the class is `FileEndOfFileInformation`, as `NtSetInformationFile`'s documentation requires ("The caller must have opened the file with the FILE_WRITE_DATA flag set"); one line in `server/fd.c`, `get_set_info_class_access` | `test_eof_access` (`file.c`): `SetEndOfFile` through handles opened with `GENERIC_READ`, `FILE_APPEND_DATA` and `DELETE` fails with `ERROR_ACCESS_DENIED`, the size stays 10 | `fsbasic.io.append-handle-SetEndOfFile`, `content-after-append`, `overlapped-read-at-2`, `overlapped-read-short` (they read the file the call truncated), `SetEndOfFile-read-handle` (Wine's e=87 came from `ftruncate` on a read-only descriptor; triaged I7), and sequence 9's first divergent chunk `fuzz.seq-9.steps-020`: 6 |
 | 0003 | N11 | `get_file_name` in `dlls/kernelbase/process.c`: a command line that opens a quote and never closes it names the program up to its end; before, the word-by-word search kept the quote in the name and never found the program | `test_unterminated_quote` (`dlls/kernel32/tests/process.c`): `CreateProcessW(NULL, "\"<own path>", ..., CREATE_SUSPENDED)` succeeds; the child is terminated at once | `proc.resolve.unterminated-quote.start`, `.ran`: 2 |
 
-In all, 11 checks of 4 causes (N1, N3, N11 and one I7) are expected to
-match Windows under Wine master with the queue, if master behaves for them
-as Fedora's 11.23 did (an inference: master was not measured). What could
-regress, from reading the code: 0001, a Wine component that relies on
-`MoveFileExW(x, NULL, 0)` deleting `x` (none found in `kernel32`,
-`kernelbase`, `ntdll`, `msvcrt`, `server`; the rest of Wine was not
-searched; msvcrt's `_wrename(old, NULL)` now fails instead of deleting);
-0002, anything that sets the end of a file through a handle without
-`FILE_WRITE_DATA`, in Wine itself or in an application that works only
-because Wine allowed it (of Wine's tests at `wine-11.23` that call
-`SetEndOfFile`, one, in `kernel32/tests/loader.c`, uses a read-only handle;
-it ignores the result, and the call already failed under Wine with
-`ftruncate`'s EINVAL); 0003, only command lines
-that start with an unclosed quote, which failed in every case before.
-Skipped: N6 (priority classes). A correct fix is not small: Windows lets
-children inherit IDLE and BELOW_NORMAL (artifact A3), resolves two classes
-given at once (the check saw IDLE win over HIGH), and Wine's server ties
-priority classes to thread scheduling; the checks do not pin down enough of
-that to write it from observation.
+What could regress, from reading the code before the run: 0001, a Wine
+component that relies on `MoveFileExW(x, NULL, 0)` deleting `x` (none found
+in `kernel32`, `kernelbase`, `ntdll`, `msvcrt`, `server`; msvcrt's
+`_wrename(old, NULL)` now fails instead of deleting); 0002, anything that
+sets the end of a file through a handle without `FILE_WRITE_DATA`; 0003,
+only command lines that start with an unclosed quote. Skipped: N6 (priority
+classes) and N2 (locks), section 19.
 
-### 16.2 Harness fixes
+### 16.2 The five facts, per fix
 
-| Defect (run 48320467667) | Fix |
-|---|---|
-| A1: the console program `con.exe` is the CON device under Wine; 284 checks never ran | the program is `checks/wdcon.c` → `wdcon.exe`; its checks, groups, logs and scratch directories keep the name `con` (`run.py` maps the file name). `run.py` now keeps the exit code and standard error of `--list` |
-| `proc.env` crashed Windows at `SetEnvironmentVariableW(NULL, ...)`: 74 checks without a reference | `wd.h` can run one check in a child copy of the program (`prog --guard GROUP NAME`, `wd_guarded`); a crash of the child becomes the check's value `crash=0x<code>` and the group goes on |
-| A5: `proc.resolve` (`CreateProcessW(NULL, NULL, ...)`) and `proc.startup` (a NULL `lpProcessInformation`) crashed Wine; 63 checks never ran | the same guard for `both-null`, `null-process-information`, `null-startupinfo`. Any other crash in a group is still the end of that group (each group is one process), but the program now prints the last check before the exception and `run.py` records it (`crash_after`) |
-| `GetTempFileName.unique-0x10000` printed a name made from the clock | it prints the name's form (directory, prefix, suffix, whether the middle is the returned number in hexadecimal, whether the file exists) |
-| `create-stream-on-directory` was "ok", then e=80 | not explained by reading `fsname.c`: the scratch directory is new for every run and `d` did not exist. Two diagnostic checks before it (`mkdir-for-stream`, `streams-of-new-directory`) say whether `d` was made there and which streams it has |
-| `diff.py` walked `listing-at-end` before `steps-000` | sequences are walked in the order they ran, the listing last; `test_windiff.py` tests it. On run 48320467667's results: same 2,700, after-divergence 225, differing 738 as before |
-| `harvest`: `imports.tsv` had only its header | the parser expected an older `objdump -p` format; binutils now prints `VMA  <none>  HINT  NAME` (`bfd/peXXigen.c`). Both forms are parsed (tested), and Wine's own folders under Program Files are left out |
-| `winetest_report.py` did not recognise the summary line of Wine's tests (it has had an "as flaky" count since Wine 7) | fixed and tested |
-| the Windows job's test loop ran with `-e`: the first test program with a failure (its exit code is the number of failures) would have stopped the loop; Windows' `timeout.exe` could shadow Git's; the test programs read the loop's standard input | the status is kept per program, Git's `/usr/bin/timeout` is named, standard input is `/dev/null`. The same `"cmd; status=$?"` defect, under `-e`, was in the `harvest` and Wine steps and is fixed |
+Sources: `windiff-wine-master/wine-master.md`, `apply-*.log` (empty: clean),
+`wine-make-patched.log`, `patched-diffstat-built.txt`,
+`windiff-winetests-windows/*.txt` and `added.diff` (which lines belong to
+which test function), `windiff-report/summary.md`.
 
-`triage.tsv` was changed only where the harness fixes require it: the ten
-sequences are filed by their first divergent step chunk instead of their
-listing; A1 and A5 apply only to the classes they explain (`not-emitted`,
-`crash`; `diff.py` reads an optional fifth field), so that what those checks
-report once they run is not swallowed; one new line, I21, for
-`proc.env.set-null-name` (Windows crashes, Wine returns 203). `diff.py`
-re-run on run 48320467667's results with the new triage: the same 738
-differences in the same 50 causes (27 / 11 new, 142 / 12 known, 190 / 20
-irrelevant, 376 / 5 artifacts, 3 / 2 untriaged); only the ten sequence ids
-changed.
+| Fix | 1. Test fails before (unpatched master) | 2. Applies | 3. Builds | 4. Checks fixed, regressions | 5a. Test passes after (patched master) | 5b. Passes on Windows |
+|---|---|---|---|---|---|---|
+| 0001 N1 `MoveFile` NULL target | 6 failures, all in `test_move_file_null_target` (file.c 6594-6622): lines 6609, 6610, 6611, 6616, 6617, 6620 ("MoveFileW succeeded", "source was removed", ...) | master and wine-11.23 | yes (`kernelbase/file.c` recompiled, `kernelbase.dll` relinked) | 3: `MoveFile-null-target`, `MoveFileEx-null-target-no-flags`, `listing-after-null-target` | 0 failures in the function | 0 failures in the function |
+| 0002 N3 `SetEndOfFile` access | 6 failures, all in `test_eof_access` (file.c 6826-6870): 6856, 6857 three times, 6862 twice (GENERIC_READ: error 87; FILE_APPEND_DATA: succeeded, size 2; DELETE: error 6, size 2 left by the call before) | master and wine-11.23 | yes (`server/fd.c`, `wineserver` relinked) | 6 by `diff.py`: the 4 `fsbasic.io` checks of N3, `SetEndOfFile-read-handle` (triaged I7) and `fuzz.seq-9.steps-020`; 4 more sequence chunks by raw value (section 16.3) | 0 failures in the function; kernel32 `file` has 0 failures in all | 0 failures in the function |
+| 0003 N11 unterminated quote | 1 failure, in `test_unterminated_quote` (process.c 5713-5737): line 5730, "CreateProcessW(...) failed, error 2" | master and wine-11.23 | yes (`kernelbase/process.c`) | 2: `unterminated-quote.start`, `.ran` (`.ran` was not reported before) | 0 failures in the function | 0 failures in the function |
+| all three | 13 failures in added lines (12 file, 1 process) | 3 of 3 | 2 s with the compiler cache, after an 819 s cold build | 11 checks, 4 causes; **0** from same to different | 0 in added lines | kernel32 `file`: 35 failures, none in added lines (short-name temp paths, `*.` patterns, a trailing slash: the runner, not the queue); `process`: 0 failures |
 
-### 16.3 To triage again after the run
+Two qualifications. The kernel32 `process` test has 43 failures under both
+unpatched and patched master; the sets differ by two lines: 5730 (the fix)
+is gone, and 1741 "Wrong console mode" appears. That line is in
+`test_Console`, which compares console modes that are never initialised when
+the test runs without a console, as in this container (`modeIn` is set only
+if `GetConsoleMode` succeeds, `kernel32/tests/process.c` L1609 and L1649;
+the values at L1731 differ between the two runs too). It is outside the
+added lines and not caused by the queue (an inference from the code).
+Second, "passes on Windows" means no failure was reported in the added lines
+and no skip message names them; Wine's test output does not list passing
+`ok()` calls.
 
-The 284 console checks (now compared; untriaged unless they match), the 61
-`proc.resolve` checks after `both-null` and `proc.startup.null-startupinfo`
-(A5 no longer applies once they run), the 74 `proc.env` checks that gain a
-reference, `proc.env.set-null-name` (I21, filed from the two values seen),
-`fsname.volume.GetTempFileName.unique-0x10000` and the three stream checks
-(caught by K11's `fsname.streams.*`), the `_env.self` canary of the console
-groups, and for the target master with the queue, sequence 9 from its new
-first divergent chunk on.
+### 16.3 What else changed: the 29
 
-### 16.4 The run
+Compared check by check against Windows, master and master with the queue
+differ in 15 checks that turned from different to same (the 11 above and 4
+sequence chunks after their sequence's first divergence, which `diff.py`
+does not count), **0 that turned from same to different**, and 29 that
+differ from Windows in both but changed. For each of the 29, three
+references: Fedora's Wine 11.23 (another Wine, run in another job: it agrees
+with master in every one of the 3,734 values except the one below), the two
+passes inside each run (`run.py` marks a check unstable when they disagree),
+and, for the sequences, each of the 20 steps of a chunk against Windows.
 
-Scope "full", queue "all". The jobs and their expected runner-minutes:
-
-| Job | What | Realistic | Worst case (limit) |
+| Kind | Checks | What changed | Verdict |
 |---|---|---|---|
-| build | check programs, mingw-w64 | 1 | 10 |
-| windows | the checks on Windows | 2 | 20 |
-| wine-fedora | the checks under Fedora's Wine (the console groups and the 61 resolve checks now run) | 8 | 30 |
-| harvest | its cache key changes with `harvest.py`: runs again | 4 | 25 |
-| wine-master | cold build (16 min in run 43540505208), checks, the queue's tests alone under the unpatched Wine, the queue, the checks and tests again, cache save | 45 | 100 |
-| winetests-windows | the two test programs on Windows | 3 | 20 |
-| report | comparison of four targets | 1 | 10 |
+| (a) noise | 1: `fsbasic.rename.ReplaceFile-listing-at-end` | unstable in all three Wine runs (two passes disagree); the leftover temporary file has a random name each time (`rf8095.tmp`, `rfB78A.tmp`, `rf3488.tmp`, ...) | run-to-run noise; not compared by `diff.py` |
+| (b) closer to Windows | 23 sequence chunks in 12 sequences (22 after the first divergence, and `fuzz.seq-8.steps-040`, sequence 8's first divergent chunk) | in each, one or two steps now match Windows that did not; in 22 of them it is a `trunc` whose `SetEndOfFile` now fails with 5 as on Windows; in `seq-5.steps-180` it is the size and a read of a file that is no longer truncated | patch 0002 moved the walks onto Windows' path; mismatching steps in these chunks 163 on master, 137 with the queue |
+| (b') changed, as far | 5 chunks (`seq-10.steps-180`, `seq-5.steps-360`, `seq-7.steps-160`, `seq-7.steps-200`, `seq-8.steps-160`) | a `trunc` (or a size) on a handle slot that on Windows is already closed (Windows `6/6`, invalid handle): the walks had diverged earlier; master `0/0`, with the queue `0/5` | the same number of mismatching steps; neither closer nor further |
+| (c) further from Windows | 0 | no step that matched Windows on master stops matching with the queue | none |
 
-About 64 runner-minutes in all (Windows minutes are 5 of them) and about 50
-minutes from start to report; a run that hits every limit would cost 215.
-`wine-tree` is gone: in run 43540505208 it built the tree, the cache save
-took 6 s and `wine-master` built everything again (an inference from the
-step times; the logs expired). One job now builds once and rebuilds only
-what the queue touches; the tree is still saved for later runs
-(`actions/cache/save`, allowed to fail). The input `queue: none` measures
-master without the queue.
+All 28 sequence chunks are identical in Fedora's run and master's, and
+stable within each run, so they are deterministic effects of patch 0002,
+not noise. Defensible statement: **zero regressions by the strict measure
+(same to different), and none by the step-level measure either**; the 29
+are one known-unstable listing and 28 sequence chunks of which 23 moved
+toward Windows and 5 changed without moving.
 
-### 16.5 How this was checked
+### 16.4 What changed in the harness results
 
-By reading, and on the development machine without compiling anything:
+| Defect (run 48320467667) | Fix | Result in run 48367695435 |
+|---|---|---|
+| A1: `con.exe` is the CON device under Wine; 284 checks never ran | the program is `wdcon.exe`; `run.py` keeps `--list`'s exit code and standard error | the five console groups ran under both Wines: 257 of the 284 checks reported, 83 differ (56 by value, 27 not reported); con.misc's child stops at `GetConsoleHistoryInfo`, which Wine does not export (N12; the 27 unreported checks are A6) |
+| `proc.env` crashed Windows: 74 checks without a reference | one check runs in a child copy (`wd_guarded`) | Windows reports 82 proc.env checks, `set-null-name` = `crash=0xc0000005` (I21); 15 differ |
+| A5: two crashes ended proc.resolve and proc.startup under Wine; 63 checks never ran | the same guard | 272 checks of the two groups compared, none in class crash; the guarded calls report `crash=0xc0000005` under Wine (I1) |
+| `GetTempFileName.unique-0x10000` printed a clock-made name | prints the name's form | stable, same on both |
+| `create-stream-on-directory`: "ok", then e=80 on Windows | two diagnostic checks before it | still "ok", then e=80; the diagnostics show a fresh directory with no streams both times: unexplained |
+| `diff.py` walked the listing first | sequences walked in run order | every sequence filed by its first divergent step chunk; the same twelve as in the first run |
+| the import census had no rows | both `objdump` formats parsed | 33,471 imported functions; none absent in Wine |
+| the Windows test loop stopped at the first failing program | statuses kept per program | both test programs ran (exit 35 and 0) |
+
+### 16.5 Runner-minutes
+
+About 37 runner-minutes for the whole run (the lead's sum of the job
+times; not re-read here). Of these, the wine-master job's own log accounts
+for 819 s of cold build (the compiler cache had 1.5% hits), 342 s of checks
+under master, 4 s for the queue's tests alone, 2 s for the patched rebuild
+and 342 s of checks again. Predicted beforehand: about 64 realistic, 215 in
+the worst case. The fix loop's marginal cost per fix in CI is small; the
+cost that matters, the agent's time to write a patch and its test, was not
+measured.
+
+### 16.6 How the queue was checked before the run
+
 `patch --dry-run` and `git apply --check` of the series on files downloaded
-from `gitlab.winehq.org` at `9f8c4ae4` (two compared with the GitHub mirror:
-identical blobs) and at `wine-11.23`; the test-only and fix-only selections
-of `ci/wine-master.sh` (`git apply --include`/`--exclude`) on the same
-tree; `gcc -fsyntax-only` of the three new Wine tests, of the changed
-`get_file_name` and of `wd.h` with the new guard, against small stand-in
-headers (not Wine's or mingw-w64's); `run.py` driven by a fake `wine` that
-lists, crashes and hangs; `diff.py`, `harvest.py`'s parser and
-`winetest_report.py` by `test_windiff.py`; `bash -n` of every script; the
-workflow parsed with PyYAML. Not checked: that Wine builds with the patches,
-that the tests pass on Windows and under the patched Wine and fail under the
-unpatched one (the run does that), and that the check programs compile
-with mingw-w64 (only the new code was syntax-checked, against stand-ins).
+from `gitlab.winehq.org` at `9f8c4ae4` and at `wine-11.23`; the test-only
+and fix-only selections of `ci/wine-master.sh`; `gcc -fsyntax-only` of the
+new code against stand-in headers; `run.py` with a fake `wine`; `diff.py`,
+the harvest parser and `winetest_report.py` by `test_windiff.py`; `bash -n`
+of every script; the workflow parsed with PyYAML. The run then checked what
+those could not: that Wine builds with the patches and that the tests fail
+and pass where they should.
+
+## 17. Triage of run 48367695435
+
+Same definitions and evidence standard as section 5.1: "known" needs a
+`todo_wine` (or a `broken()` that describes it) in Wine's tests at
+`wine-11.23` or a bug number, with the line or the bug's text; "new" needs
+the search, stated in the note; "artifact" needs proof from logs or source.
+The full evidence is in each cause's note in `triage.tsv`; bugs were read
+through the wine-bugs archive (`list.winehq.org/hyperkitty`, list wine-bugs).
+
+### 17.1 Why the sequences appeared as untriaged
+
+They were not re-keyed. All twelve sequences diverge first in the same chunk
+as in run 48320467667 (sequence 9 too, on both unpatched Wines), and those
+twelve chunks are triaged. What `differences.md` listed as "untriaged:
+fuzz.seq-N" (18 to 20 rows each) are the chunks **after** the first
+divergence: `differences.md` lists every row with a class
+"after-divergence", and `diff.py` calls the triage without a class for them,
+so no line limited by the fifth field can name them. They are not counted in
+any table (summary, triage, kill criterion). A catch-all pattern was not
+added: it would also swallow a sequence whose first divergence moves to an
+untriaged chunk, which is exactly what happened to sequence 9 with the queue
+(its new first divergence, step 54, is now triaged as I7). The right fix is
+in `diff.py` (label after-divergence rows instead of triaging them), which
+this report may not change.
+
+### 17.2 The console: the environment or Wine?
+
+The console checks run in a container without a display, in a pseudoconsole.
+That Wine hosts it with `conhost --headless` is not the container's doing:
+`CreatePseudoConsole` always starts conhost headless
+(`dlls/kernelbase/console.c` L2251), on any machine, and a console program
+started from a Unix terminal runs headless too (`--unix`). The missing display
+shows only in the logs of con.screen and con.vt (`nodrv_CreateWindow`, "The
+explorer process failed to start"); no compared check depends on a window
+(the window-dependent calls, the title and `GetConsoleWindow`, either have
+no Windows value (A7) or did not run (A6)). Of the 83 console differences:
+none is made by the missing display; 1 is the harness crashing Windows (A7);
+27 are unmeasured after Wine aborted at a missing export (N12 and A6); 1
+follows from the headless mode itself (an all-black colour table, I26); the
+rest are Wine's console implementation, chiefly the absence of
+virtual-terminal processing (K13, 25 checks).
+
+### 17.3 New causes, and lines added to old ones
+
+| Cause | Checks | Class | Evidence (short) |
+|---|---|---|---|
+| N12 `GetConsoleHistoryInfo` not exported: a program importing it aborts (EXCEPTION_WINE_STUB 0x80000100) | 1 | new (relevance low: excluded in the strict reading) | stderr "unimplemented function KERNEL32.dll.GetConsoleHistoryInfo, aborting"; `kernel32.spec` L613 `# @ stub GetConsoleHistoryInfo`; no test; wine-bugs: 0 |
+| N13 `ExpandEnvironmentStrings`: after an undefined `%name%` Windows rescans from the closing `%`, Wine copies `%name%` whole | 2 | new | `%%WD_A%%` gives `%one%` on Windows; `ntdll/env.c` L422-428; no such case in Wine's tests; wine-bugs: no match |
+| N14 `GetEnvironmentVariableW` with a buffer over 32,768 characters says "too small"; values over 32,766 are cut | 2 | new (relevance low: excluded) | `kernelbase/process.c` L1695 (USHORT wraps), `ntdll/rtlstr.c` L180; the 40,000-character half is past the documented limit |
+| N15 `ReadFile` on the console does not end input at Ctrl+Z | 2 | new | Windows n=0, Wine returns 0x1A; no test; wine-bugs: no match |
+| N16 full-width characters take one cell | 1 | new | Windows cursor 4,0 after two CJK characters, Wine 2,0; no width logic in conhost; wine-bugs: no match |
+| N17 wrapping off: text past the last column goes back to where the write started | 2 | new (relevance low: excluded) | `conhost.c` L2167, L2180; Wine's test writes only up to the edge |
+| N18 `ScrollConsoleScreenBuffer` refuses a rectangle past the buffer or a negative destination | 1 | new (excluded: the two conditions are not separated) | `conhost.c` L2447-2452; no negative destination in Wine's tests |
+| K13 no virtual-terminal processing (off by default; sequences stored as text when on) | 25 | known | bug 49780 "wineconsole mistakenly reports VT sequence support" (2020, still open in December 2025; bugs 57468 and 56597 duplicates); Wine's pseudoconsole test masks the bit (`console.c` L5359) |
+| I22 Wine appends WINE*, SystemDrive, SystemRoot to every process's environment, unsorted | 5 | irrelevant | `ntdll/unix/env.c` L1032-1063, deliberate |
+| I23 window rectangles in a pseudoconsole: Windows succeeds without effect, Wine follows the documentation | 2 | irrelevant (judgement) | the documentation says the call fails |
+| I24 a stack overflow ends with exit code 1 under Wine, 0xC00000FD on Windows | 1 | irrelevant (crashes on both) | `ntdll/unix/virtual.c` L4644-4650, `abort_thread(1)` |
+| I25 `GetConsoleMode` adds ENABLE_EXTENDED_FLAGS on Windows | 3 | irrelevant (judgement) | values only |
+| I26 an all-black colour table in Wine's headless console | 1 | irrelevant (judgement) | `window.c` L1812 fills it only with a window |
+| I27 `SetFilePointer` on a console succeeds on Windows | 1 | irrelevant (judgement) | documented as not for non-seeking devices |
+| A6 con.misc checks not reported after the abort of N12 | 27 | artifact | the child ends at the call; fix: guard it |
+| A7 con.screen crashes Windows at `CreateConsoleScreenBuffer` type 2 with no data | 1 (and 7 without a reference) | artifact | Windows child 0xC0000005 after `second-buffer.reactivate-first` |
+| added to K1 (device names in a directory) | 1 | known (by mechanism, judgement) | `C:\wd\CONOUT$` is the console under Wine; same function `RtlIsDosDeviceName_U` (`ntdll/path.c` L73-124) |
+| added to I1, I6, I7, I15 | 1, 17, 10, 2 | irrelevant | rules of section 5.1: refused arguments Wine accepts, error codes on calls that fail on both, letter case of names |
+
+The new causes most likely to matter: N13 (a defined variable after a
+literal `%` is not expanded: registry values, shortcuts, installers), N16
+(every CJK console program), N15 (programs that read standard input with
+`ReadFile` until end of input).
+
+### 17.4 Counts and the kill criterion
+
+`diff.py` re-run locally exactly as the workflow's Compare step does
+(labels `fedora-11.23`, `master`, `master+queue`, `--base master --fixed
+"master+queue"`):
+
+| Target | new | known | irrelevant | artifact | untriaged | sum |
+|---|---|---|---|---|---|---|
+| fedora-11.23 | 38 / 18 | 168 / 13 | 234 / 27 | 60 / 5 | 3 / 2 | 503 / 65 |
+| master | 38 / 18 | 168 / 13 | 234 / 27 | 60 / 5 | 3 / 2 | 503 / 65 |
+| master+queue | 28 / 15 | 168 / 13 | 234 / 27 | 60 / 5 | 3 / 2 | 493 / 62 |
+
+No difference falls through to a per-group "untriaged" entry; the only
+untriaged causes are U1 and U2 from the first run. Re-running run
+48320467667's results with the new file gives the first run's findings
+unchanged (27 / 11, 142 / 12, 190 / 20, 3 / 2); its 376 artifact checks are
+now 6 causes (A1 257, A6 27, A5 60, A3 24, A4 6, A2 2), because the 27
+con.misc checks of A6 were not-emitted in both runs and cannot be told apart.
+
+| Variant | new | findings | share |
+|---|---|---|---|
+| as triaged | 18 | 60 | 30% |
+| U1 and U2 counted as new | 20 | 60 | 33% |
+| artifacts counted as findings | 18 | 65 | 28% |
+| strict "new": the first run's six (N1, N2, N3, N4, N9, N11) plus N13, N15, N16 | 9 | 60 | 15% |
+| I6 and I7 split into one cause per mechanism (23 and 20) | 18 | 101 | 18% |
+| both at once | 9 | 101 | **9%** |
+| in checks rather than causes | 38 | 443 | 9% |
+
+As in the first run (6 of 72), the criterion fires only when the strict
+reading and the split are applied together; the registered measure is
+causes. Known causes are 13 of 60 (22%): the kill criterion's premise, that
+nearly everything is already in Wine's tests, is not what either run shows.
+
+## 18. Prior art
+
+Searched on 9 December 2026 (web search, the Wine source tree, the wine-devel
+and wine-gitlab archives; papers by abstract). "Read" means the page itself
+was fetched; "snippet" means only a search result. Not readable: Wine's wiki
+(Clean Room Guidelines, Developer FAQ) and bugs.winehq.org (bot checks, not
+bypassed), two paper PDFs.
+
+| Work | What it does | How it differs from this spike | Source | Read |
+|---|---|---|---|---|
+| Wine's conformance tests | every test must pass on Windows; `todo_wine` marks known Wine failures, `broken()` accepted Windows behaviour; cross-built with MinGW | the same oracle idea, hand-written assertions, not recorded output diffed and triaged | Wine Developer's Guide, testing chapter (old copy: goma.googlesource.com/wine/+/refs/tags/wine-20040121/documentation/testing.sgml); `include/wine/test.h` | read |
+| Wine's merge-request CI, WineTestBot, test.winehq.org | merge requests run winetest under Wine and on Windows 10 runners; the TestBot runs test patches on Windows VMs; test.winehq.org collects results from many Windows versions | long-established, multi-version; this spike adds nothing to the oracle idea | `tools/gitlab/test.yml` (raw.githubusercontent.com/wine-mirror/wine/master/tools/gitlab/test.yml); wine-devel thread KHYL4A27CIMWUVI4P2EXTPIYRKQH3EF4 | read; snippet |
+| qarmin/Win32Fuzzer | calls about 7,300 Win32 functions with random arguments under Wine, looking for crashes | crash-only, no Windows comparison, no fixes | github.com/qarmin/Win32Fuzzer | read |
+| SemperSupra WineBot PR 142, agent-dispatch PR 1010 (Oct-Nov 2026) | a plan for Windows/Wine differential qualification; one program on hosted Windows and Wine runners | 30 fixed cases, no generated sequences, no patches | github.com/SemperSupra/WineBot/pull/142, github.com/SemperSupra/agent-dispatch/pull/1010 | read |
+| vbscript.rs issue 94 (Sep 2026) | generated VBScript on vbscript.rs and Wine, Windows' cscript as tie-breaker | a proposal for one interpreter; fixes sent as human merge requests | github.com/francisdb/vbscript.rs/issues/94 | read |
+| gVisor's syscall tests | one suite runs under gVisor and under Linux, which is the reference | hand-written tests, not generated sequences; the closest structure | github.com/google/gvisor, test/syscalls/README.md | read |
+| syzkaller differential prototype (D. Vyukov, LKML, Aug 2021) | random syscall programs on two kernels, error codes compared; false positives "the major issue" | the technique of section 7, on kernels | lkml.iu.edu/hypermail/linux/kernel/2108.1/02504.html | read |
+| Groce, Holzmann, Joshi, ICSE 2007; MCFS (HotStorage 2021), Metis, DIFFuzzer, Hydra; SibylFS (SOSP 2015) | random or model-checked file-system operation sequences against a reference file system or a formal model, comparing return codes and state | the direct ancestors of the generated walks; Linux file systems, no Windows | cefns.nau.edu/~adg326/icse07.pdf; fsl.cs.sunysb.edu/docs/mcfs/mcfs-hotstorage21.pdf; 6826.csail.mit.edu/2019/papers/sibylfs.pdf | snippet |
+| WSL1 with the Linux Test Project; ReactOS rostests | an existing suite run on a re-implementation (`todo_ros` in ReactOS's copy of Wine's tests) | existing suites, no generation; no automated comparison with Windows results found for ReactOS | learn.microsoft.com/archive/blogs/wsl/testing-the-windows-subsystem-for-linux; doxygen.reactos.org (wine/test.h) | snippet |
+| PokeEMU, EmuFuzzer, "Testing CPU emulators" (ISSTA 2009) | generated instruction tests with real hardware as the oracle | the same oracle logic one layer down | people.eecs.berkeley.edu/~dawnsong (PokeEMU paper) | snippet |
+| livingstaccato/space-wine (April 2026) | Claude-written `NtLockFile`/`UnlockFileEx` patches in an "upstream-first Wine patch queue"; GitHub Actions compares patched and unpatched Wine; claims Windows ground truth from standalone tools | the closest precedent for the fix loop; narrow (locks, fonts, an edit control), no survey of differences, how Windows runs are automated is not stated | github.com/livingstaccato/space-wine; wine-devel thread RSJSNJF6VLLWWJQUV7QNOFAU72VNGCGY | read (opening post only) |
+| Grys73/wine (October 2026) | seven Claude-written Wine fixes with conformance tests said to pass on Windows 11 and Wine, kept out of upstream because of the rule | the same patch, test and policy stance; no systematic finding, no CI evidence stated | github.com/Grys73/wine | read |
+| unxed/fix-it-in-wine (November 2026) | an agent skill for fixing Wine bugs: a test that fails on stock Wine and passes with the change; "code the agent writes is never offered to Wine" | starts from an application's bug; no Windows run evident | github.com/unxed/fix-it-in-wine/pull/10 | read |
+| WineBench | a model re-implements a removed Wine function, judged by Wine's tests (14-20% pass) | Wine's tests as oracle, not Windows | github.com/banxiangao/winebench | snippet |
+| Google's AI-powered patching, CodeMender, OSS-Fuzz; Anthropic's C compiler project | model-written fixes checked by sanitizer reproduction and tests; the compiler project used GCC as a known-good oracle | not compatibility layers; the GCC case is the nearest reference-oracle analogue | research.google/pubs/ai-powered-patching-the-future-of-automated-vulnerability-fixes/; anthropic.com/engineering/building-c-compiler | snippet |
+
+**Wine's policy, current.** Alexandre Julliard on wine-devel, 9 April 2026
+(read): "The legal copyright/licensing status of LLM output is currently not
+well defined, so we can't accept such code." A wine-devel post of 27 April
+2026 says the Clean Room Guidelines page "has been updated to include a note
+about LLM code" (message IRNAUE5R6S43K4ZFYCHFK5Y6XLFN6WVE); the note's
+wording ("Don't use an LLM tool to generate code. ...") is known only as
+quoted by others (section 8.2). The Developer FAQ is quoted by a news site in
+October 2026 as answering "No." with "The copyright and licensing status of
+LLM-generated code is not well-defined" (mixed-news.com; not verified at the
+wiki). Reviewers enforce it (merge request 10813, May 2026). Nothing newer
+from Wine was found; nothing either way about bug reports or findings made
+with a model's help.
+
+**Assessment.** Known practice, with sources above: Windows as the oracle
+for the same test binary (Wine since the early 2000s, in its CI today);
+classing differences as known or new (`todo_wine`, `broken()`, the
+TestBot); random operation sequences against a reference, comparing error
+codes (Groce 2007 onwards, syzkaller's prototype, the file-system fuzzers);
+model-written Wine patches with fail-before, pass-after tests held outside
+upstream because of the rule (space-wine, Grys73/wine, fix-it-in-wine, all
+2026). Not found, as of 9 December 2026: generated file-operation sequences
+run on Wine with real Windows as the step-by-step oracle; a recorded-output
+differ over thousands of named checks whose differences are triaged against
+`todo_wine` lines and Wine's bugs; and one run that measures fixes and
+regressions of a patch queue against such an independent corpus, with each
+patch's own test also run on Windows. That is new in combination and in
+measurement, not in any part. How sure: moderately (the search agent put
+it at about 70% that no closer public system exists). It could miss
+paywalled or non-English work, private tools at CodeWeavers or Valve, Wine
+bug reports (unreadable here), and replies in the space-wine thread that
+were not visible; most neighbours are weeks old, so "not found" is the
+claim, never "first".
+
+## 19. The next fixes
+
+From the new causes still open. Size is the change in Wine plus its test;
+risk is what could break.
+
+| Cause | Change | Size | Risk | Verdict |
+|---|---|---|---|---|
+| N8 `CopyFile` drops HIDDEN/READONLY, copies the creation time | `copy_file()` (`kernelbase/file.c` L603): keep the source's attributes (`info.FileAttributes &= FILE_ATTRIBUTE_READONLY` today) and leave the creation time unset so the copy keeps its own | small: a few lines and a test | low on master; conflicts with Staging's kernel32-CopyFileEx patch (Fedora's package) | **next, 1** |
+| N4 `GetFinalPathNameByHandle` after a rename | the server updates the name only of the handle that renamed (`set_fd_name`, `server/fd.c` L2969-2972); update the other open handles of the same inode | small to medium: about 20-30 lines in the server and a test | medium: server bookkeeping; children of a renamed directory stay stale (a partial fix, to be said) | **next, 2** |
+| N13 `ExpandEnvironmentStrings` after an undefined name | on a name that is not a variable, copy the `%` and rescan from the closing `%` (`ntdll/env.c` L422-428) | small: a few lines, test rows in the existing tables | medium: every expansion in Wine goes through it (registry, wineboot); Windows' rule beyond the two checks is an inference to pin down with more rows on Windows first | **next, 3** |
+| N15 Ctrl+Z ends `ReadFile` input | conhost's cooked and raw read paths return 0 bytes for a leading 0x1A on the byte (not the Unicode) read | small to medium | medium: the C runtime handles 0x1A itself; must not change `ReadConsole` | the alternate |
+| N10 volume flags | add the flags to the fixed set (`ntdll/unix/file.c` L7398) | one line | wrong where the Unix file system lacks hard links (FAT, some FUSE mounts): needs a per-file-system answer | small but low value |
+| N5 msvcrt argv splitting | an `_MSVCR_VER == 0` branch in `cmdline_to_argv` | small | bug 46721 changed the rule deliberately; which CRT the checks used is an inference | decide first which CRT, then small |
+| N7 `OpenProcess` of an exited process | unknown: the mechanism in `server/process.c` is not established | unknown | unknown | diagnose before fixing |
+| N9 `SetFileTime(-1)` must freeze the write time | per-handle state in the server and restoring the time after each write through that handle | medium to large | writes are done by the client on the Unix descriptor, not the server | too large for this method |
+| N2 locks against reads and writes | every `ReadFile`/`WriteFile` would have to check the server's locks; reads and writes go straight to the Unix descriptor | large, architectural, with a performance cost | high | too large for this method |
+| N6 priority classes | inheritance, two classes at once, the server's scheduling | large | medium | too large (section 16.1) |
+| N16 full-width characters, K13 VT processing | cell widths and an escape-sequence parser in conhost | large | medium | too large; K13 is known upstream |
+
+"Too large for this method" means: not writable from the checks' output
+alone in one agent session with a test that pins the behaviour down, or
+needing a design decision in Wine's architecture.
