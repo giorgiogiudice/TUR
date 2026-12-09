@@ -5,8 +5,7 @@
 # container with Fedora 45's own Wine (the Wine TUR would ship). Started by
 # .github/workflows/exp-wincli.yml as
 #
-#   docker run --privileged --network host --pid host \
-#       -v /run/systemd:/run/systemd -v /run/dbus:/run/dbus \
+#   docker run --privileged --network host \
 #       -v CHECKOUT:/src:ro -v WORK:/work fedora:45@sha256:... \
 #       bash /src/tests/experiments/wincli/fedora-run.sh
 #
@@ -14,11 +13,15 @@
 # fetched and checked by the workflow; they are unpacked here, used and
 # thrown away with the runner. Nothing is committed or redistributed.
 #
-# The container is privileged for two cheap tests only: registering
-# binfmt_misc handlers and reading the runner's service manager (which also
-# needs the runner's process namespace: systemd refuses a caller whose
-# process it cannot see). The runner's network is shared so that ipconfig
-# and friends see a real one.
+# The container is privileged for two things: registering binfmt_misc
+# handlers (integration.py), and giving every candidate a process namespace
+# of its own (unshare), so that no command of the corpus (taskkill, kill by
+# name or by number, Stop-Process, ...) can signal anything outside its own
+# candidate. It does not share the runner's process namespace or its
+# systemd and D-Bus sockets any more: they were added for the service
+# manager, which run 43557334087 still found unreachable ("offline"), and
+# with them a command run as root here could have reached the runner. The
+# runner's network is shared so that ipconfig and friends see a real one.
 #
 # Windows environments live under /opt/wincli, which root owns: Wine
 # refuses to create one in a directory that belongs to somebody else, and
@@ -32,17 +35,53 @@ build="${work}/build"
 base=/opt/wincli
 mkdir -p "${ev}" "${build}" "${base}/p"
 export PYTHONDONTWRITEBYTECODE=1 WINEDEBUG=-all TZ=UTC
+# Wine's diagnostics for starting environments and for the bring-ups (into
+# log files, see run.py): errors, DLL loads, with time and process; no fixme.
+export WINCLI_DIAG_WINEDEBUG="+timestamp,+pid,+loaddll,fixme-all"
 # PowerShell reports usage to Microsoft and looks for updates unless told not
 # to; TUR never uploads anything silently, and neither does this test.
 export POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off
 only="${WINCLI_ONLY:-}"
 export WINCLI_FRESH="${WINCLI_FRESH:-0}"
 
-dnf -y --setopt=install_weak_deps=False install \
-    wine mingw64-gcc mingw64-binutils mingw64-headers mingw64-crt \
-    python3 iproute iputils traceroute bind-utils procps-ng findutils util-linux tar unzip curl \
-    systemd glibc-langpack-en libicu openssl-libs krb5-libs zlib coreutils \
-    >"${ev}/dnf.log" 2>&1 || { tail -n 60 "${ev}/dnf.log"; exit 1; }
+stamp() { echo "$(date -u +%H:%M:%S) $*" | tee -a "${ev}/timings.txt"; }
+mem_pid=""
+finish() {
+    local rc=$?
+    set +e
+    stamp "fedora-run.sh ends with ${rc}"
+    {
+        echo "== free -m"; free -m
+        echo "== processes still running"; ps -eo pid,ppid,stat,rss,etime,args --sort=-rss | head -n 40
+        echo "== dmesg, last 80 lines"; dmesg 2>&1 | tail -n 80
+        echo "== out-of-memory lines in dmesg"; dmesg 2>&1 | grep -i -E 'out of memory|oom-kill|oom_reaper|killed process' || echo none
+    } >"${ev}/system-after.txt" 2>&1
+    [ -n "${mem_pid}" ] && kill "${mem_pid}" 2>/dev/null
+    chmod -R a+rX "${ev}" 2>/dev/null
+    exit "${rc}"
+}
+trap finish EXIT
+
+stamp "packages"
+installed=0
+for attempt in 1 2 3; do
+    if dnf -y --setopt=install_weak_deps=False install \
+        wine mingw64-gcc mingw64-binutils mingw64-headers mingw64-crt \
+        python3 iproute iputils traceroute bind-utils procps-ng findutils util-linux tar unzip curl \
+        systemd glibc-langpack-en libicu openssl-libs krb5-libs zlib coreutils \
+        >>"${ev}/dnf.log" 2>&1; then
+        installed=1
+        break
+    fi
+    echo "dnf attempt ${attempt} failed" | tee -a "${ev}/dnf.log"
+    sleep 20
+done
+[ "${installed}" = 1 ] || { tail -n 60 "${ev}/dnf.log"; exit 1; }
+# Memory every ten seconds, for a candidate that dies (run 43557334087).
+( while sleep 10; do
+    echo "$(date -u +%H:%M:%S) $(free -m | awk '/^Mem:/ {printf "used=%sM avail=%sM ", $3, $7} /^Swap:/ {printf "swap_used=%sM", $3}')"
+  done ) >"${ev}/memory.log" 2>&1 &
+mem_pid=$!
 # The judge's language, now that the locale is installed.
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 
@@ -78,9 +117,17 @@ done
 ls -l "${build}" | tee -a "${ev}/build.log"
 
 echo "== a Windows environment to copy"
+stamp "template: wineboot -u"
 template="${base}/prefix-template"
-WINEPREFIX="${template}" WINEDLLOVERRIDES="mscoree=;mshtml=" wineboot -u >"${ev}/wineboot.log" 2>&1 || true
-WINEPREFIX="${template}" wineserver -w || true
+WINEPREFIX="${template}" WINEDEBUG="${WINCLI_DIAG_WINEDEBUG}" WINEDLLOVERRIDES="mscoree=;mshtml=" \
+    timeout -k 10 600 wineboot -u </dev/null >"${ev}/wineboot.log" 2>&1 \
+    || echo "wineboot -u ended with $?" | tee -a "${ev}/wineboot.log"
+stamp "template: wineserver -w"
+WINEPREFIX="${template}" timeout -k 10 300 wineserver -w </dev/null >>"${ev}/wineboot.log" 2>&1 \
+    || echo "wineserver -w ended with $?" | tee -a "${ev}/wineboot.log"
+# Nothing may still be writing to the template while it is copied.
+WINEPREFIX="${template}" timeout 60 wineserver -k </dev/null >>"${ev}/wineboot.log" 2>&1 || true
+stamp "template: done"
 if [ ! -d "${template}/drive_c/windows" ] || [ ! -d "${template}/dosdevices" ]; then
     echo "Wine did not create a Windows environment:"
     tail -n 40 "${ev}/wineboot.log"
@@ -96,12 +143,15 @@ for name in ${shim_names}; do
 done
 ls "${template}/drive_c" "${template}/dosdevices" | tee -a "${ev}/versions.txt"
 
+# A copy of the template per candidate. No wineserver is started here: the
+# candidate starts its environment itself, inside its own process namespace
+# (a wineserver must live in the namespace of its clients), with Wine's
+# output in a log file (run.py, warm_prefix).
 prefix_for() {
     local dir="${base}/p/$1"
-    cp -a "${template}" "${dir}"
+    rm -rf "${dir}"
+    cp -a "${template}" "${dir}" || return 1
     if [ "$2" = "plain" ]; then rm -rf "${dir}/drive_c/turshim"; fi
-    WINEPREFIX="${dir}" wineserver -p >/dev/null 2>&1 || true
-    echo "${dir}"
 }
 
 echo "== Windows command names for a Linux shell (candidate bash-shims)"
@@ -127,35 +177,66 @@ echo "names Linux already has: $(cut -d: -f1 "${ev}/bash-shim-collisions.txt" | 
 export WINCLI_WINE=wine WINCLI_PWSH="${work}/pwsh-linux/pwsh" WINCLI_PWSH_WIN='Z:\work\pwsh-win\pwsh.exe'
 export WINCLI_SHIMBIN="${work}/shimbin" WINCLI_BUILD="${build}"
 
+# One process namespace per candidate: a command of the corpus sees, and
+# can signal, only its own candidate's processes. bash is the namespace's
+# first process so that orphans (Wine starts every program through a double
+# fork) are reaped; --kill-child takes the whole namespace down when unshare
+# ends, whatever ends it.
+isolate=()
+if unshare --pid --fork --mount-proc --kill-child true >/dev/null 2>&1; then
+    isolate=(unshare --pid --fork --mount-proc --kill-child bash -c '"$@"; exit $?' candidate)
+    echo "candidates: each in its own process namespace (unshare --pid --mount-proc)" | tee -a "${ev}/versions.txt"
+else
+    echo "candidates: unshare failed; they share the container's process namespace" | tee -a "${ev}/versions.txt"
+fi
+
+# candidate NAME plain|shims BUDGET-SECONDS. The budget is run.py's (commands
+# not started by then are recorded as not run); timeout(1) is the backstop.
 candidate() {
-    local name="$1" kind="$2"
-    local prefix
-    prefix="$(prefix_for "${name}" "${kind}")"
-    WINCLI_PREFIX="${prefix}" python3 -I "${src}/run.py" --candidate "${name}" --out "${ev}" ${only:+--only "${only}"} \
+    local name="$1" kind="$2" budget="$3"
+    local prefix="${base}/p/${name}"
+    stamp "candidate ${name}: copy the environment"
+    if ! prefix_for "${name}" "${kind}"; then
+        echo "candidate ${name}: could not copy the Windows environment" | tee -a "${ev}/${name}.log"
+        return 0
+    fi
+    stamp "candidate ${name}: start (budget ${budget} s)"
+    WINCLI_PREFIX="${prefix}" timeout -k 30 $((budget + 600)) "${isolate[@]}" \
+        python3 -I "${src}/run.py" --candidate "${name}" --out "${ev}" --budget "${budget}" ${only:+--only "${only}"} \
         >"${ev}/${name}.log" 2>&1 || echo "candidate ${name} ended with $?" | tee -a "${ev}/${name}.log"
-    WINEPREFIX="${prefix}" wineserver -k >/dev/null 2>&1 || true
-    tail -n 3 "${ev}/${name}.log"
+    WINEPREFIX="${prefix}" timeout 60 wineserver -k </dev/null >/dev/null 2>&1 || true
+    rm -rf "${prefix}" || true  # 1.8 GB each; nothing reads it afterwards
+    stamp "candidate ${name}: end"
+    tail -n 3 "${ev}/${name}.log" || true
 }
 
 echo "== candidates"
-candidate wine-cmd plain &
-candidate wine-pwsh plain &
-( candidate pwsh-native plain; candidate pwsh-compat shims ) &
-candidate router shims &
-wait
-candidate bash-shims shims
+# Two streams. Plain Wine's two candidates one after the other (what hung in
+# run 43557334087 was each environment's first Wine command, not running
+# side by side, but they are the heaviest and nothing is lost by waiting);
+# the others, in their own environments, beside them.
+( candidate wine-cmd plain 900; candidate wine-pwsh plain 1200 ) &
+( candidate pwsh-native plain 300; candidate pwsh-compat shims 600; candidate router shims 600
+  candidate bash-shims shims 600 ) &
+wait || true
 
 echo "== integration and safety"
-prefix="$(prefix_for integration shims)"
-WINCLI_PREFIX="${prefix}" python3 -I "${src}/integration.py" --out "${ev}" >"${ev}/integration.log" 2>&1 \
-    || echo "integration ended with $?" | tee -a "${ev}/integration.log"
-WINEPREFIX="${prefix}" wineserver -k >/dev/null 2>&1 || true
-tail -n 5 "${ev}/integration.log"
+stamp "integration: copy the environment"
+prefix="${base}/p/integration"
+if prefix_for integration shims; then
+    stamp "integration: start"
+    WINCLI_PREFIX="${prefix}" WINCLI_EVIDENCE="${ev}" timeout -k 30 900 python3 -I "${src}/integration.py" --out "${ev}" \
+        >"${ev}/integration.log" 2>&1 || echo "integration ended with $?" | tee -a "${ev}/integration.log"
+    WINEPREFIX="${prefix}" timeout 60 wineserver -k </dev/null >/dev/null 2>&1 || true
+    stamp "integration: end"
+    tail -n 5 "${ev}/integration.log" || true
+else
+    echo "integration: could not copy the Windows environment" | tee -a "${ev}/integration.log"
+fi
 
 # What a Windows environment costs on disk, for the report.
 {
     echo "prefix template: $(du -sh "${template}" | cut -f1)"
     echo "PowerShell for Linux, unpacked: $(du -sh "${work}/pwsh-linux" | cut -f1)"
     echo "PowerShell for Windows, unpacked: $(du -sh "${work}/pwsh-win" | cut -f1)"
-} | tee -a "${ev}/versions.txt"
-chmod -R a+rX "${ev}"
+} | tee -a "${ev}/versions.txt" || true

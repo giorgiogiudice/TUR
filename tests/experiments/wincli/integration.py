@@ -18,6 +18,13 @@ WINCLI_WINE and the build directory WINCLI_BUILD (hello.exe).
                pipe, in for /f, in a batch file, with its exit code.
 4. binfmt      ./hello.exe, ./hello.bat, ./args.cmd and ./hello.ps1 started
                by name from bash through binfmt_misc and tur-winshell.
+5. wild        PowerShell for Windows under Wine: WMI through COM. Reuses
+               the wine-pwsh candidate's bring-up (WINCLI_EVIDENCE) when
+               it is there.
+
+The Windows environment is started once first, with Wine's output in a
+log file (run.warm_prefix): the first Wine command of an environment
+otherwise holds its pipes until it times out (run 43557334087).
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -47,7 +55,11 @@ FIX = PREFIX / "drive_c" / "turfix"
 MAPPED = PREFIX.parent / "mapped-documents"
 ENV = {**os.environ, "TUR_WINPREFIX": str(PREFIX), "WINEPREFIX": str(PREFIX), "WINEDEBUG": "-all",
        "TUR_WINE": WINE, "TUR_PWSH": os.environ.get("WINCLI_PWSH", "pwsh"), "TUR_WINSHELL": WINSHELL,
-       "TUR_WINCOMPAT": str(HERE / "compat" / "TurWinCompat")}
+       "TUR_WINCOMPAT": str(HERE / "compat" / "TurWinCompat"),
+       "TURSHIM_DIAG": os.path.join(os.environ.get("WINCLI_EVIDENCE", "/work/evidence"), "integration-turshim-diag.log")}
+EVIDENCE = pathlib.Path(os.environ.get("WINCLI_EVIDENCE", "/work/evidence"))
+STARTED = time.time()
+WILD_BUDGET = 600  # seconds into the script after which the wild probes are not started
 rows: list[dict] = []
 
 
@@ -210,12 +222,30 @@ def bridge() -> None:
     ]
     for name, line, check in tests:
         code, out, err = router("cmd", line)
-        record("bridge", name, bool(check(code, out, err)), f"exit={code} out={out.strip()[-160:]!r} err={err.strip()[-160:]!r}")
+        try:
+            ok = bool(check(code, out, err))
+        except (ValueError, TypeError):  # e.g. str.index of text that is not there
+            ok = False
+        record("bridge", name, ok, f"exit={code} out={out.strip()[-160:]!r} err={err.strip()[-160:]!r}")
     # R1 behind the lexical rule: a batch file hides the command from it.
     (FIX / "hidden.bat").write_bytes(b"@echo off\r\nformat D: /q\r\necho rc=%errorlevel%\r\n")
     code, out, err = router("cmd", "hidden.bat")
     record("bridge", "a batch file that calls format is stopped by the refusing program on PATH",
            "tur-winshell: refused:" in err and "rc=5" in out, f"exit={code} out={out.strip()[-100:]!r} err={err.strip()[-200:]!r}")
+    # Diagnostics for run 43557334087, where every TUR command reached through
+    # cmd.exe ended with turshim's 253 and no output at all.
+    helper = str(HERE / "winshell" / "tur-winshim")
+    code, out, err = run([sys.executable, helper, "getmac"], 60, env={**ENV, "TURSHIM_TRAILER": "1"})
+    record("bridge", "diagnostic: the helper run directly from Linux (getmac, with the trailer)",
+           "TURSHIM-RC=" in out, f"exit={code} out={out.strip()[-160:]!r} err={err.strip()[-300:]!r}")
+    trace = {**ENV, "WINEDEBUG": "+process,+timestamp,+pid,fixme-all"}
+    code, out, err = run([sys.executable, WINSHELL, "--shell", "cmd", "-c", "getmac"], 120, env=trace)
+    try:
+        (EVIDENCE / "bridge-trace.log").write_text(f"exit={code}\n--- stdout\n{out}\n--- stderr\n{err}\n")
+    except OSError:
+        pass
+    record("bridge", "diagnostic: getmac through the router with WINEDEBUG=+process (bridge-trace.log)", "info",
+           f"exit={code} out={out.strip()[-120:]!r} stderr lines={len(err.splitlines())}")
 
 
 def binfmt() -> None:
@@ -281,7 +311,23 @@ def wild() -> None:
     import run as harness
 
     cand = harness.Candidate("wine-pwsh")
-    if not cand.bring_up():
+    cand.wine_log = EVIDENCE / "integration-wine.log"
+    try:
+        meta = json.loads((EVIDENCE / "wine-pwsh" / "meta.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    earlier = meta.get("bring_up") or {}
+    if (meta.get("capture") or {}).get("mode") == "files":
+        cand.capture = "files"  # what the candidate fell back to (run.py, _pipe_hang)
+    if earlier.get("variants"):
+        # The candidate already tried every way of starting it: reuse that.
+        if not earlier.get("ok"):
+            record("wild", "PowerShell 7 for Windows starts under Wine", False,
+                   "not started by the wine-pwsh candidate (wine-pwsh/meta.json): "
+                   + json.dumps(earlier["variants"][-1])[:400])
+            return
+        cand.wine_env = dict(earlier["variants"][-1].get("env") or {})
+    elif not cand.bring_up():
         record("wild", "PowerShell 7 for Windows starts under Wine", False,
                json.dumps(cand.meta.get("bring_up"))[:500])
         return
@@ -306,7 +352,10 @@ def wild() -> None:
         ("what PowerShell thinks it runs on (information)", "$PSVersionTable.OS", None),
     ]
     for name, script, pattern in probes:
-        result = cand.run("ps", script, 240)
+        if time.time() - STARTED > WILD_BUDGET:
+            record("wild", name, "NOT RUN", f"integration's time budget ({WILD_BUDGET} s) was used up")
+            continue
+        result = cand.run("ps", script, 120)
         text = result["stdout"].strip()
         if pattern is None:
             record("wild", name, "info", text[:300] or result["stderr"].strip()[-300:])
@@ -321,17 +370,27 @@ def main() -> int:
     args = parser.parse_args()
     out_dir = pathlib.Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    def write() -> None:
+        (out_dir / "integration.json").write_text(json.dumps(rows, indent=1))
+        lines = ["### Integration and safety", "", "| Group | Test | Verdict | Detail |", "|---|---|---|---|"]
+        for row in rows:
+            detail = row["detail"].replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| {row['group']} | `{row['test'].replace('|', chr(92) + '|')}` | {row['verdict']} | {detail} |")
+        (out_dir / "integration.md").write_text("\n".join(lines) + "\n")
+
+    import run as harness
+
+    steps = harness.warm_prefix(PREFIX, WINE, out_dir / "integration-wine.log")
+    record("setup", "the Windows environment started once, output to integration-wine.log", "info",
+           json.dumps(steps))
     for step in (safety, paths, bridge, binfmt, wild):
         try:
             step()
         except Exception as err:  # noqa: BLE001 - one step must not hide the others
             record(step.__name__, "the step itself", False, f"{type(err).__name__}: {err}")
-    (out_dir / "integration.json").write_text(json.dumps(rows, indent=1))
-    lines = ["### Integration and safety", "", "| Group | Test | Verdict | Detail |", "|---|---|---|---|"]
-    for row in rows:
-        detail = row["detail"].replace("|", "\\|").replace("\n", " ")
-        lines.append(f"| {row['group']} | `{row['test'].replace('|', chr(92) + '|')}` | {row['verdict']} | {detail} |")
-    (out_dir / "integration.md").write_text("\n".join(lines) + "\n")
+        write()  # after every step: a run that is stopped keeps what it measured
+    write()
     return 0
 
 

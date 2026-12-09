@@ -1,18 +1,25 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-wincli-1 — TUR's terminal behaves like a Windows PC's (experiment)
 
-> **Status: built and registered; the corpus has NOT YET BEEN MEASURED.**
-> The hypothesis, the kill criterion, the corpus, the judge, five
-> candidates, the prototype and the safety tests are on pull request 125.
-> Three CI runs so far (section 12); the third (43542007242) is the first
-> in which anything ran: the Linux job built the three Windows programs
-> and confirmed versions, then stopped before the first command because
-> Wine would not create a Windows environment in a directory owned by
-> another user; both Windows jobs failed at checkout again. Both causes
-> are fixed in the commit that carries this version. **Every pass rate
-> in this report is NOT RUN until a run is named next to it.** Sections 1,
-> 2, 6, 8, 9 and 10 (method, design, proposed rules, licence facts) do not
-> depend on the numbers; sections 3, 4, 5 and 7 are placeholders.
+> **Status: measured once, incompletely (run 43557334087, 14 November
+> 2026, commit `733400d`).** Both Windows jobs ran the whole corpus; on
+> Linux, four of the six candidates ran (tur-winshell, PowerShell for
+> Linux with and without the module, and bash with shims, the last only
+> for 159 of its 237 commands), the integration and safety tests ran, and
+> the scorecard was produced: **tur-winshell passes 66.9 % of what it ran
+> (cmd 82.4 %, tools 35.5 %, PowerShell 75.4 %): PARTLY SUPPORTED** as
+> the scorecard applies the criteria of section 1 (see "The answer"). **Not measured**: Wine's own
+> `cmd.exe` and tools (a) and PowerShell for Windows under Wine (b), the
+> two plain-Wine candidates, which hung at start-up (section 12); so the
+> oracle column covers only PowerShell, and the comparison the experiment
+> was built for, Wine's cmd against the router, is still open. The
+> router's tools score is held down by a bridge that failed for every TUR
+> command (section 5). The commit that carries this version changes the
+> harness against the most likely causes of what stopped the two Wine
+> candidates and killed the bash candidate (section 12; the causes are
+> inferred, not proven), and makes the next run record why if anything
+> still fails. Sections 1, 2, 6, 8, 9
+> and 10 do not depend on the numbers.
 
 ```text
 TUR DEVELOPMENT REPORT
@@ -20,7 +27,7 @@ TUR DEVELOPMENT REPORT
 Task ID:          exp-wincli-1 (time-boxed research spike)
 Subsystem:        Windows compatibility (command line); no TUR service
 Build ID:         not applicable: this task builds no image
-Source revision:  exp/wincli (pull request 125)
+Source revision:  exp/wincli (pull request 125); measured at 733400d
 
 SUMMARY
 - What changed: an experiment, not a feature. A corpus of 416 everyday
@@ -44,8 +51,11 @@ BUILD
 - Command: none on a development machine. In CI: mingw-w64 builds
   turrun.exe, turshim.exe and hello.exe in a Fedora 45 container.
 - Result: the three programs build (run 43542007242: mingw64-gcc 16.2.1;
-  turrun.exe 294,481 bytes, turshim.exe 145,032, hello.exe 291,579). They
-  have not been run yet.
+  turrun.exe 294,481 bytes, turshim.exe 145,032, hello.exe 291,579) and
+  ran in run 43557334087: turrun.exe started every Wine command of the
+  router and of the integration tests; hello.exe passed the binfmt test;
+  turshim.exe started but returned 253 with no output every time
+  (section 5).
 - Warnings: none printed
 
 TESTS
@@ -53,15 +63,20 @@ TESTS
   translation, the safety verdicts for all 43 cases) were exercised on the
   development machine with the Python interpreter only; nothing was
   compiled, and no Wine, PowerShell or container was run there.
-- Integration tests: NOT RUN (workflow exp-wincli; run 43542007242 stopped
-  before the first command, see section 12)
+- Integration tests: run 43557334087 (workflow exp-wincli): safety
+  verdicts 43 of 43 as expected; safety runs 15 of 15 (every refused line
+  left the canary intact); path translation 23 of 24; binfmt 5 of 5;
+  bridge 0 of 4, and the step then stopped on a harness error; the
+  PowerShell-under-Wine probe did not start (section 7). Corpus: section 3
 - Boot tests: NOT RUN (nothing here can affect boot)
 - Hardware tests: NOT RUN (not applicable)
-- Performance tests: NOT RUN (seconds per command are recorded by the run)
+- Performance tests: seconds per command, median and 90th percentile, in
+  section 3 (run 43557334087)
 
 DIAGNOSTICS
-- Log paths: CI artifacts wincli-truth-windows-2025, wincli-truth-
-  windows-2022, wincli-candidates, wincli-score
+- Log paths: CI artifacts of run 43557334087: wincli-truth-windows-2025
+  (artifact 14100830064), wincli-truth-windows-2022, wincli-candidates
+  (14100333552), wincli-score (14103210127)
 - Diagnostic bundle path: not applicable
 - Relevant error IDs: none
 
@@ -74,20 +89,44 @@ KNOWN LIMITATIONS
 - See section 11.
 
 NEXT SAFE ACTION
-- Let the workflow run; fill sections 3, 4, 5 and 7 from its artifacts;
-  then the owner's decisions in section 10.
+- One more run by hand (workflow_dispatch; candidates_only reuses the
+  Windows truth of run 43557334087): it adds candidates (a) and (b), the
+  whole of (e), and the diagnostics of section 12; then sections 3, 4, 5
+  and 7 again, and the owner's decisions in section 10.
 ```
 
 ## The answer
 
-NOT RUN. This section will state, from the scorecard: the pass rate of each
-candidate per group against real Windows, which architecture wins for which
-group, whether the hypothesis is supported, partly supported or killed, and
-what the prototype adds over the parts it is built from.
+From run 43557334087 (section 3), with two of the six Linux candidates
+missing:
 
-What can be said before the corpus has run, from upstream sources read on
-14 November 2026 and from the one Linux job that got as far as printing
-versions (run 43542007242):
+- **tur-winshell passes 66.9 % of the 414 commands it was scored on**:
+  82.4 % of cmd, 35.5 % of tools, 75.4 % of PowerShell. The scorecard
+  calls that **PARTLY SUPPORTED** (score.py applies the criteria to the
+  router: 80 % overall and 60 % in every group for "supported", under
+  50 % overall for "killed"). The second kill clause of section 1 (no
+  candidate passes half of some group) is not settled for tools: the
+  router passes 35.5 % there, and the only other candidate that ran
+  tools, bash, passed 52.9 % of the 34 it reached before it was killed.
+- **Windows against Windows** (Server 2022 against Server 2025) passes
+  98.8 %; Windows PowerShell 5.1 against PowerShell 7 passes 92.7 % of
+  the PowerShell group. The checks are therefore not too strict for
+  Windows itself.
+- **PowerShell**: PowerShell 7 for Linux as shipped passes 42.5 %; with
+  the TurWinCompat module 74.9 %; through the router 75.4 %.
+- **Pasted into bash** with TUR's names on PATH: 21.6 % of cmd and 52.9 %
+  of the 34 tools commands it reached before it was killed (28.3 % of 159).
+- **The tools group is where the router is weakest**, and 31 of its
+  tools commands, every one that goes through the bridge to a TUR command
+  (`ipconfig`, `tasklist`, `tree`, `curl`, `winget`, ...), ended with the
+  bridge's own exit code 253 and no output. That is a defect of the
+  prototype's bridge, not a measurement of those commands (section 5).
+- **Not measured**: Wine's own cmd and tools, and PowerShell for Windows
+  under Wine. Which architecture wins for cmd and tools, and what the
+  router adds over plain Wine, cannot be said from this run.
+
+From upstream sources read on 14 November 2026 and the versions the runs
+printed (runs 43542007242 and 43557334087):
 
 - **Fedora 45's Wine is `wine-11.20 (Staging)`** (package
   `wine-11.20-1.fc45`), its Python is 3.15.2, and PowerShell 7.6.10 for
@@ -159,8 +198,11 @@ have been tuned on them; they have their own table.
 ### 2.2 The judge, and what leaves it
 
 The corpus runs on GitHub's `windows-2025` runner (Windows Server 2025,
-build 26100, image 20261111.331.1; `cmd.exe` and the runner's PowerShell
-7.6.10). GitHub's Windows runners are real Windows and are allowed for
+build 26100, image 20261111.331.1; `cmd.exe` and the runner's PowerShell 7).
+In run 43557334087 the judge reported `Microsoft Windows [Version
+10.0.26100.33674]` and **PowerShell 7.6.9**, one patch release behind the
+7.6.10 the candidates use; `windows-2022` reported 10.0.20348.5870 and
+7.6.10. GitHub's Windows runners are real Windows and are allowed for
 this by the amendment of 12 November 2026 to ADR-0015.
 
 What is recorded is the **shape** of each result (`shape.py`), not
@@ -200,8 +242,13 @@ Two controls bound what a pass can mean:
 ### 2.3 Candidates
 
 All on Linux, in a Fedora 45 container (image by digest) with Fedora 45's
-own Wine, on a GitHub Ubuntu runner whose network and service manager the
-container sees. Each has its own copy of a fresh Wine prefix.
+own Wine, on a GitHub Ubuntu runner whose network the container shares.
+Each has its own copy of a fresh Wine prefix. In run 43557334087 the
+container also shared the runner's process namespace and systemd socket;
+the service manager was still unreachable ("offline"). From the next run
+on, the container shares neither, and each candidate runs in a process
+namespace of its own, so that `taskkill` or `tasklist` in one candidate
+sees only that candidate's processes.
 
 | | Candidate | Groups | How a line reaches it |
 |---|---|---|---|
@@ -272,21 +319,108 @@ tests for that string gets a truthful no.
 
 ## 3. Scorecard
 
-NOT RUN. To be filled from `wincli-score/summary.md`: per candidate and
-group, PASS / PARTIAL / ANSWER / FAIL / NOT RUN and the pass rate; the two
-Windows controls; the oracle; seconds per command; the held-out set.
+Run 43557334087 (commit `733400d`, 14 November 2026), `wincli-score/
+summary.md` as printed by the job. Corpus: 416 commands (125 cmd, 112
+tools, 179 PowerShell); 76 state-changing, 340 read-only. Two checks do
+not hold on the judge itself and are not counted (`tools.net-user`: no
+"Administrator" on the runner; `tools.wmic-os`: `wmic` is gone from
+current Windows); three repair commands have no ground truth. The
+held-out set was not run (`WINCLI_FRESH=0`).
+
+| Candidate | Group | PASS | PARTIAL | ANSWER | FAIL | NOT RUN | Scored | Pass rate |
+|---|---|---|---|---|---|---|---|---|
+| Windows, the other version (ceiling) | cmd | 123 | 2 | 0 | 0 | 0 | 125 | 98.4 % |
+| Windows, the other version (ceiling) | tools | 104 | 0 | 0 | 3 | 0 | 107 | 97.2 % |
+| Windows, the other version (ceiling) | ps | 179 | 0 | 0 | 0 | 0 | 179 | 100.0 % |
+| Windows, the other version (ceiling) | **all it ran** | 406 | 2 | 0 | 3 | 0 | 411 | 98.8 % |
+| Windows PowerShell 5.1 on the judge (floor) | ps | 166 | 8 | 0 | 5 | 0 | 179 | 92.7 % |
+| (c) PowerShell 7 for Linux, as shipped | ps | 76 | 51 | 0 | 52 | 0 | 179 | 42.5 % |
+| (c+) PowerShell 7 for Linux + TurWinCompat | ps | 134 | 34 | 0 | 11 | 0 | 179 | 74.9 % |
+| (e) pasted into bash, TUR names on PATH | cmd | 27 | 39 | 1 | 58 | 0 | 125 | 21.6 % |
+| (e) pasted into bash, TUR names on PATH | tools | 18 | 7 | 1 | 8 | 0 | 34 | 52.9 % |
+| (e) pasted into bash, TUR names on PATH | **all it ran** | 45 | 46 | 2 | 66 | 0 | 159 | 28.3 % |
+| (d) tur-winshell | cmd | 103 | 15 | 0 | 7 | 0 | 125 | 82.4 % |
+| (d) tur-winshell | tools | 39 | 18 | 8 | 45 | 0 | 110 | 35.5 % |
+| (d) tur-winshell | ps | 135 | 34 | 0 | 10 | 0 | 179 | 75.4 % |
+| (d) tur-winshell | **all it ran** | 277 | 67 | 8 | 62 | 0 | 414 | 66.9 % |
+| best of (a), (b), (c), (c+) per command | ps | 137 | 0 | 0 | 42 | 0 | 179 | 76.5 % |
+
+Rows that are missing were not measured: (a) Wine's cmd and tools and
+(b) PowerShell for Windows under Wine produced no result at all (section
+12), so the oracle is the better of (c) and (c+) and covers PowerShell
+only. (e) was killed after 172 of its 237 commands and its results were
+last saved at command 159; the other 78 are absent, not failed. The
+scorecard's "NOT RUN" column is 0 because absent commands are not
+counted there.
+
+tur-winshell: not passed and not answered, 129 commands; of those, left
+at a bare "not found", 4. Passes whose exit code differs from Windows' in
+value but not in class: 4.
+
+Seconds per command (median, 90th percentile): Windows 2022 0.05, 0.30;
+Windows PowerShell 5.1 0.22, 0.39; PowerShell for Linux 0.25, 0.34; with
+the module 0.34, 0.44; bash 0.00, 0.09; tur-winshell 0.16, 0.40.
+
+Hypothesis line as printed: "tur-winshell passes 66.9 % of what it ran;
+its weakest group passes 35.5 %; 129 commands are neither passed nor
+answered. By the criteria in corpus.py: **PARTLY SUPPORTED**."
 
 ## 4. Which architecture wins where
 
-NOT RUN. To be answered per group from the per-command table
-(`wincli-score/gaps.md`): Wine's cmd against the router for cmd and tools;
-PowerShell for Windows under Wine against PowerShell for Linux with the
-module; which TUR-aware commands Wine's own tool already matches (those
-shims should go); whether the lines survive being pasted into bash.
+From run 43557334087, as far as it goes:
+
+- **PowerShell**: the module more than doubles what PowerShell for Linux
+  passes as shipped (42.5 % → 74.9 %); the router, which sends PowerShell
+  lines to the same pair, adds 0.5 points. PowerShell for Windows under
+  Wine (b) was not measured.
+- **cmd**: the router (Wine's cmd behind it) passes 82.4 %; pasting the
+  same lines into bash passes 21.6 %. Plain Wine cmd (a) was not
+  measured, so what the router adds over it is unknown.
+- **tools**: not comparable yet: the router's 35.5 % includes 31 bridge
+  failures (section 5), and (a) was not measured.
+- Which TUR-aware commands Wine's own tool already matches: NOT RUN
+  (needs (a), and a working bridge).
 
 ## 5. Gap list
 
-NOT RUN.
+From the logs of run 43557334087; the per-command table is in the
+`wincli-score` artifact (`gaps.md`).
+
+1. **The bridge (turshim.exe) failed for every TUR command reached
+   through cmd.exe.** All 31 router commands that go through it
+   (`ipconfig` ×3, `tracert`, `nslookup` ×2, `tasklist` ×3, `taskkill` ×2,
+   `systeminfo`, `tree`, `tar` ×2, `curl` ×4, `shutdown /?`, `winget` ×3,
+   `getmac`, `route print`, `powershell` from cmd ×3, `sfc`, `chkdsk`,
+   `dism`) ended with exit code 253, empty output and empty standard
+   error, in under 0.5 s; so did all four bridge tests of section 7. The
+   same TUR commands started directly from bash (candidate (e)) printed
+   their output (`ipconfig`, `tasklist`, `systeminfo`, `tracert`). 253 without a
+   message is turshim.exe's path for "the helper sent no output and Wine
+   gave no process to wait for", which suggests (inference, not shown)
+   that the Linux helper ran with its standard output somewhere other
+   than turshim's pipe. The next run records, for every start of the
+   helper, what its standard input, output and error are
+   (`turshim-diag.log`), and traces one start with `WINEDEBUG=+process`
+   (`bridge-trace.log`).
+2. **PowerShell for Windows under Wine does not start** with Fedora's
+   Wine 11.20 in the integration test: "Cannot get symbol u_charsToUChars
+   from libicuuc, Error: 127" (exit 3, 0.1 s); with invariant
+   globalisation it exited 0 after 1.4 s without printing the marker.
+   The candidate itself (b) did not get as far as this (section 12).
+3. **bash mangles Windows lines before any shim sees them**, as section 8
+   expected: `xcopy src\*.c csrc\ /y` reaches the `xcopy` shim as
+   `xcopy src*.c "csrc /y"`; Wine's `xcopy` then asks "file or
+   directory?" in a loop on an empty standard input (its prompt does not
+   check for end of input; Wine source, `programs/xcopy/xcopy.c`). In
+   run 43557334087 that loop's output is the most likely reason the bash
+   candidate was killed (section 12).
+
+## 5a. What run 43557334087 measured beyond the scorecard
+
+- The first Wine command in every Windows environment hung after
+  printing its output, until its timeout, in all five environments where
+  one ran (section 12). Later Wine commands in the same environment
+  returned normally (the router's in about 0.1 s each).
 
 ## 6. Safety: proposed rules
 
@@ -324,11 +458,44 @@ router and, for R3, through plain Wine.
 
 - Verdicts on the development machine (pure Python, no command run): 43 of
   43 as expected.
-- In CI, with Wine: NOT RUN.
+- In CI, with Wine (run 43557334087): verdicts 43 of 43 as expected; the
+  15 cases run for real all passed: every line that must be refused was
+  refused and the canary files survived, and every line that must be
+  allowed ran (exit 0) with the canary intact. Without the router (plain
+  Wine), `rd /s /q %USERPROFILE%\Documents` and `del /s /q
+  %USERPROFILE%\Documents\*` **deleted the canary files in the mapped
+  folder** (exit 0): what R3 is for; `robocopy empty
+  %USERPROFILE%\Documents /mir` left them (exit 16). Plain Wine has no
+  `diskpart` or `bcdedit`; its `format D: /q` did not complete (it was the
+  environment's first Wine command and hung, section 12), so whether
+  Wine's `format` does anything is not measured.
 
 ## 7. Integration pieces
 
-NOT RUN. Built and waiting for a runner (`integration.py`):
+Run 43557334087 (`integration.md` in `wincli-candidates`):
+
+- **binfmt_misc**: 5 of 5. `./hello.exe one "two words"` (exit 7, both
+  arguments, current directory `C:\turfix`), `./scripts/hello.bat`,
+  `./scripts/args.cmd one "two three"` (exit 3), `./scripts/hello.ps1
+  -Name World` and `hello.bat` by bare name with its folder on PATH all
+  ran from bash; without the execute bit, bash refuses (exit 126), as for
+  any download.
+- **Path translation**: 23 of 24. The one failure is
+  `C:\users\root\Documents\canary.txt`, where Documents is a link to
+  the mapped folder: `winpath.py` answers the path through the link,
+  `winepath` the link's target. Both name the same file; the check
+  compares the strings without resolving links (a check to fix, not a
+  translation error; inference from the two paths printed). A Windows
+  path given to Linux `curl` reached it.
+- **The bridge**: 0 of 4 (pipe, `for /f`, batch file; see section 5,
+  item 1); the fifth test then stopped the step with a harness error
+  (`str.index` of text that was not there), so the order, exit-code,
+  `%errorlevel%` and "batch file that calls format" tests did not run.
+  Fixed for the next run.
+- **A wilder idea**: not reached; PowerShell for Windows did not start
+  under Wine (section 5, item 2).
+
+The pieces:
 
 | Piece | Test |
 |---|---|
@@ -446,7 +613,7 @@ Three consequences for the design:
 | The release packages contain more than PowerShell's own code: the .NET runtime (MIT) and third-party components; `ThirdPartyNotices.txt` (206 kB) names MIT for nearly all of them, BSD-2-Clause (Markdig, PSReadLine) and one Apache-2.0 | `ThirdPartyNotices.txt` at `v7.6.10` |
 | **PowerShell sends usage telemetry to Microsoft unless `POWERSHELL_TELEMETRY_OPTOUT` is set**, and checks for updates unless `POWERSHELL_UPDATECHECK=Off` | `src/System.Management.Automation/utils/Telemetry.cs` at `v7.6.10`; README, "Telemetry" |
 | Fedora does not package PowerShell (no `powershell` source package); Fedora does package .NET 10 (`dotnet10.0`) | https://src.fedoraproject.org |
-| Sizes: Linux archive 73.4 MB, Windows archive 109.6 MB; unpacked sizes NOT RUN | release assets, pinned by SHA-256 in the workflow |
+| Sizes: Linux archive 73.4 MB, Windows archive 109.6 MB; unpacked 172 MB (Linux) and 247 MB (Windows), as `du -sh` reported them in run 43557334087, where a fresh Wine 11.20 environment took 1.8 GB | release assets, pinned by SHA-256 in the workflow |
 | The Windows-only modules tutorials use (`NetTCPIP`, `DnsClient`, `Storage`, `LocalAccounts`' data, the CIM format files) are part of Windows, not of PowerShell's MIT package; they are Microsoft binaries TUR cannot ship | to be confirmed by section 3 (candidate (b)) |
 
 The experiment downloads the two archives from the project's GitHub
@@ -497,8 +664,13 @@ existing Proton precedent.
 
 ## 11. Known limitations and threats to validity
 
-- **Nothing is measured yet.** Every claim about behaviour above is a
-  design statement until a run is named.
+- **One incomplete measurement.** Run 43557334087 is the only one with
+  results, and it lacks two candidates and part of a third (section 3).
+  In that run, after each environment's first Wine command timed out, its
+  process group was killed; Wine's background processes were probably in
+  it (the output came back within 20 s of the kill), so later Wine
+  commands may have run without Wine's services (inference). The next run
+  starts every environment before measuring and keeps them.
 - **The judge is Windows Server**, not Windows 11 Home or Pro. Known
   consequences: PowerShell's default execution policy allows local
   scripts on Server and forbids them on client Windows; `winget` may be
@@ -515,14 +687,15 @@ existing Proton precedent.
   were chosen so that a pass needs the right structure and plausible
   values; they cannot prove equivalence.
 - **The container is not TUR**: Fedora 45 with Fedora's Wine, run as
-  root, on Ubuntu's kernel, with the runner's systemd reached through a
-  socket; no desktop, no `tur-runtime` sandbox, no TUR image. In run
-  43542007242 the service manager could not be reached from the container
-  ("Failed to connect to system scope bus via local transport"); the
-  container now shares the runner's process namespace, and whether that
-  is enough is NOT RUN. If it is not, `Get-Service` and `Win32_Service`
-  will show only the Windows environment's services and the report will
-  say so.
+  root, on Ubuntu's kernel; no desktop, no `tur-runtime` sandbox, no TUR
+  image, no service manager. In run 43542007242 the runner's service
+  manager could not be reached from the container; in run 43557334087,
+  with the runner's process namespace and systemd socket shared, it still
+  answered "offline". From the next run on neither is shared (a command
+  run as root in a privileged container that shares them could reach the
+  runner), so `Get-Service` and `Win32_Service` show only the Windows
+  environment's services, and `tasklist` only the candidate's own
+  processes.
 - **No guest**: the third backend of section 8.1 (the person's own
   Windows) is design only.
 - **Linux exit statuses keep eight bits**; Windows exit codes have 32.
@@ -542,7 +715,8 @@ existing Proton precedent.
 | 43537757872 | `c2192cf` | first push: registration, corpus, harness, candidates | Both Windows jobs got a runner within three minutes and **failed at checkout**: the repository contains a path Windows cannot create (`services/tur-device-manager/tests/fixtures/laptop/sys/bus/pci/devices/0000:00:00.0`). The Linux job was cancelled in the queue. Nothing measured |
 | 43538182154 | `602849c` | telemetry off; WMI-through-COM probes | never started: it waited behind the first run, whose scorecard job (`if: always()`) sat in the queue for an Ubuntu runner. Superseded |
 | 43542007242 | `a4996c3` | Windows jobs with `sparse-checkout`; the scorecard no longer runs for a superseded run; the held-out set, behind a switch | **Windows**: both jobs failed at checkout again: git on Windows refuses the checkout over that path, sparse or not, unless `core.protectNTFS` is off (found by the `inwin` spike; issue 130). **Linux**: packages installed (Wine `wine-11.20 (Staging)`, mingw64-gcc 16.2.1, Python 3.15.2), PowerShell 7.6.10 for Linux started, the three Windows programs built; then Wine refused to create the Windows environment ("'/work' is not owned by you, refusing to create a configuration directory there") and the script stopped. The runner's systemd was not reachable from the container. No command of the corpus ran |
-| (next) | this commit | Windows jobs check out by hand with `core.protectNTFS` off; Windows environments under a directory root owns; the container shares the runner's process namespace; Python 3.15's `shutil.rmtree`; results saved every 20 commands | NOT RUN when this version was written |
+| 43557334087 | `733400d` | Windows jobs check out by hand with `core.protectNTFS` off; Windows environments under a directory root owns; the container shares the runner's process namespace; Python 3.15's `shutil.rmtree`; results saved every 20 commands | **Windows**: both jobs ran the corpus (413 commands each; the 2025 job in about 4 minutes with the 5.1 pass, the 2022 job in about 2). **Linux**: tur-winshell, PowerShell for Linux with and without the module, and the integration tests ran; the scorecard was produced (section 3). Three things failed. (1) **Wine's cmd (a) and PowerShell under Wine (b) produced nothing**: the first Wine command of each hung for its whole timeout (180 s, 240 s), then the harness called `wineserver -p` with captured output, which never returned (the server it starts keeps the pipe open), and the uncaught timeout ended both candidates. The same hang hit the first Wine command of every other environment, after that command had printed its output: the router's bring-up (180 s, exit -9 from the harness's own kill; 281 s total of which 98 s were commands), bash's first Wine command (`cmd.set-delayed`, 90 s), the module's (`ps.env-child`, 90 s) and the integration test's (`format D: /q` under plain Wine, 120 s). Later Wine commands in those environments returned normally (the router's in about 0.1 s each). Cause (inference consistent with all five): the first Wine command of a fresh wineserver starts Wine's long-lived processes, which inherit its standard output and error and, under the persistent wineserver started for each copy, never exit. Not the causes: the environments were not created in parallel (one template, made once, then copied: `wineboot.log`); no two candidates shared one; Mono and Gecko were disabled when the template was made and the hung commands had already printed their output. (2) **bash (e) was killed with SIGKILL** at its 173rd command, `xcopy src\*.c csrc\ /y`, between about 95 and 110 s into it (the job log's timestamps less the logged durations of the 172 earlier commands), i.e. at or just after the end of its 90-s timeout; the harness itself (PID 15135, whose marker is in `meta.json`) was the process killed, and the last 13 results since the save at command 159 were lost. No command that can signal processes ran after `taskkill` at command 147, nothing else ran in the container, and the killed process was the one holding the command's output in memory; in bash that line becomes `xcopy src*.c "csrc /y"`, and Wine's `xcopy` then prints its "file or directory?" question in a loop on an empty input. **Most likely the kernel's out-of-memory killer** (inference: no `dmesg` was captured. The old reader kept everything a command printed in memory, and then copied it several times to compute the shape; a local test with a Python writer printing such a prompt in a loop pushed 1.6 GB through a pipe in 3 s. Wine's `xcopy` is slower than that, by an unmeasured factor). (3) The bridge returned 253 for every TUR command (section 5) | Partial: section 3 |
+| (next) | this commit | Workflow by `workflow_dispatch` only, with `fresh` (held-out set, off by default) and `candidates_only` (reuse the Windows ground truth of run 43557334087: corpus, shape and fixture code unchanged). Every Windows environment started once before anything is measured, with Wine's output in a log file, and no wineserver call with captured output; plain Wine's two candidates one after the other; output read with a 1 MiB cap per command (the rest counted and dropped); results saved after every command; a harness error in one command or step recorded and the rest run; per-candidate time budgets; one process namespace per candidate and no runner process namespace or systemd socket; diagnostics: Wine's messages for every start and bring-up (`wine.log`), timings (`timings.txt`, `meta.json`), memory every 10 s (`memory.log`), `dmesg` and memory at the end inside and outside the container, the bridge helper's file descriptors (`turshim-diag.log`), a `+process` trace of one bridge call | NOT RUN when this version was written |
 
 A finding outside the experiment: **the repository cannot be checked out
 on Windows** by `actions/checkout`, sparse or not (the device-manager
@@ -551,11 +725,12 @@ runner has to check out by hand with `core.protectNTFS` off and a sparse
 set, as this workflow now does, until the fixture is renamed.
 
 Upstream versions pinned or observed: Fedora 45 container image
-`sha256:fa773d10…3770`; Wine 11.20 (Fedora 45, per the task; the run
-prints `wine --version`); PowerShell 7.6.10
+`sha256:fa773d10…3770`; Wine `wine-11.20 (Staging)` (package
+`wine-11.20-1.fc45`, printed by both Linux runs); PowerShell 7.6.10
 (`powershell-7.6.10-linux-x64.tar.gz` sha256 `e261cabc…e10d`,
 `PowerShell-7.6.10-win-x64.zip` sha256 `7d871531…e166`); the Windows
-runner's PowerShell 7.6.10.
+runners' PowerShell: 7.6.9 on `windows-2025`, 7.6.10 on `windows-2022`
+(run 43557334087).
 
 ## 13. Proposed decision text (for the lead to number)
 
@@ -578,16 +753,21 @@ To be completed with the numbers. Draft:
 
 ## 14. Follow-ups
 
-1. Run the workflow; fill sections 3, 4, 5 and 7.
-2. Drop every TUR-aware command that Wine's own tool already matches.
-3. The held-out set, once, at the end (`WINCLI_FRESH=1`).
-4. A Windows 11 client judge.
-5. A corpus mined from real tutorials and support pages.
-6. If the COM route works under Wine: a module that gives PowerShell for
+1. Run the workflow once more (candidates (a), (b), the whole of (e), the
+   bridge diagnostics); fill sections 3, 4, 5 and 7 again.
+2. Fix the bridge from what `turshim-diag.log` shows (section 5, item 1).
+3. The path check of section 7 compares strings where it should compare
+   files (links).
+4. Drop every TUR-aware command that Wine's own tool already matches.
+5. The held-out set, once, at the end (workflow input `fresh`).
+6. A Windows 11 client judge.
+7. A corpus mined from real tutorials and support pages.
+8. If the COM route works under Wine: a module that gives PowerShell for
    Windows its CIM cmdlets back there, and a second look at (b).
-7. ReactOS's command-line tools (GPL, not Microsoft's) under Wine for the
+9. ReactOS's command-line tools (GPL, not Microsoft's) under Wine for the
    tools Wine lacks (`tracert`, `nslookup`, `tree`): NOT RUN, one cheap
    test.
-8. A real registry provider for PowerShell on Linux, compiled, backed by
-   the Windows environment's registry.
-9. Wine bug reports and patches for what section 5 finds.
+10. A real registry provider for PowerShell on Linux, compiled, backed by
+    the Windows environment's registry.
+11. Wine bug reports and patches for what section 5 finds (first: `xcopy`'s
+    prompts loop forever at end of input).

@@ -22,19 +22,38 @@
 # release, checked against the pinned hash, used and thrown away. Nothing
 # is committed or redistributed. Green means the measurement ran; the
 # numbers are the finding.
+#
+# Started by hand only (AGENTS.md: heavy jobs by manual dispatch, one at a
+# time). With candidates_only, the two Windows jobs are skipped and the
+# scorecard uses the ground truth of an earlier run (truth_run): sound only
+# while corpus.py, shape.py, fixture.py and the Windows half of run.py are
+# what that run measured with, and only for the main corpus (the held-out
+# set was not run there, so `fresh` always runs the Windows jobs).
 name: exp-wincli
 
 on:
-  pull_request:
-    paths:
-      - "tests/experiments/wincli/**"
-      - ".github/workflows/exp-wincli.yml"
   workflow_dispatch:
     inputs:
       only:
         description: "Regular expression of corpus identifiers to run (empty: all)"
         required: false
         default: ""
+        type: string
+      fresh:
+        description: "Add the held-out commands (the last run of the experiment only; also runs the Windows jobs)"
+        required: false
+        default: false
+        type: boolean
+      candidates_only:
+        description: "Skip the Windows jobs; score against the ground truth of truth_run"
+        required: false
+        default: false
+        type: boolean
+      truth_run:
+        description: "Run whose ground-truth artifacts are reused with candidates_only"
+        required: false
+        default: "43557334087"
+        type: string
 
 permissions:
   contents: read
@@ -55,10 +74,10 @@ env:
   PWSH_VERSION: "7.6.10"
   PWSH_LINUX_SHA256: e261cabc91c78a9afe8d1e5f24731ab0d38204735ab2ec94b0af55102652e10d
   PWSH_WIN_SHA256: 7d871531806eb1646264e4bbabd9f0c30c23355591bc756bb9909448c29ae166
-  WINCLI_ONLY: ${{ github.event.inputs.only }}
+  WINCLI_ONLY: ${{ inputs.only }}
   # "1" adds the held-out commands of corpus.py. Set only for the last run
   # of the experiment, after which nothing is tuned.
-  WINCLI_FRESH: "0"
+  WINCLI_FRESH: ${{ inputs.fresh && '1' || '0' }}
   # PowerShell reports usage to Microsoft and looks for updates unless told
   # not to. Off on the judge and on the candidates alike.
   POWERSHELL_TELEMETRY_OPTOUT: "1"
@@ -67,12 +86,14 @@ env:
 jobs:
   truth:
     name: Ground truth on ${{ matrix.os }}
+    # Run 43557334087 needed 4 and 2 minutes.
+    if: ${{ !inputs.candidates_only || inputs.fresh }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 30
     steps:
       # Only this experiment's directory, and by hand: the repository holds
       # a file name Windows cannot create (a device-manager fixture with ':'
@@ -141,7 +162,9 @@ jobs:
   candidates:
     name: Candidates on Linux (Fedora 45, Fedora's Wine)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # Realistic about 25 minutes; the per-candidate budgets in fedora-run.sh
+    # bound the worst case at about 70.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -168,17 +191,22 @@ jobs:
       - name: Let the container ping
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647" || true
 
+      # No --pid host and no systemd or D-Bus sockets of the runner: see the
+      # head of fedora-run.sh. Privileged for binfmt_misc and unshare.
       - name: Candidates in Fedora 45 with Fedora's Wine
         run: |
-          docker run --rm --privileged --network host --pid host \
+          docker run --rm --privileged --network host \
             -e WINCLI_ONLY -e WINCLI_FRESH \
-            -v /run/systemd:/run/systemd -v /run/dbus:/run/dbus \
             -v "$GITHUB_WORKSPACE:/src:ro" -v "$WORK:/work" \
             "$FEDORA_IMAGE" bash /src/tests/experiments/wincli/fedora-run.sh
 
       - name: Hand the files back to the runner's user
         if: always()
         run: |
+          sudo mkdir -p "$WORK/evidence" || true
+          { echo "== free -m"; free -m; echo "== dmesg, last 100 lines"; sudo dmesg -T | tail -n 100
+            echo "== out-of-memory lines"; sudo dmesg -T | grep -i -E 'out of memory|oom-kill|killed process' || echo none
+          } 2>&1 | sudo tee "$WORK/evidence/runner-after.txt" > /dev/null || true
           sudo chown -R "$(id -u):$(id -g)" "$WORK" || true
           ls -la "$WORK/evidence" || true
           for f in "$WORK"/evidence/*/meta.json; do echo "== $f"; head -c 1500 "$f"; echo; done || true
@@ -200,11 +228,14 @@ jobs:
   score:
     name: Scorecard
     needs: [truth, candidates]
-    # Also when a job above failed, but not when the run was superseded: a
-    # job that always runs would hold the concurrency group for the queue.
+    # Also when a job above failed or was skipped, but not when the run was
+    # superseded: a job that always runs would hold the concurrency group.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read  # the earlier run's ground truth, with candidates_only
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -212,9 +243,24 @@ jobs:
         with:
           path: ${{ runner.temp }}/a
 
+      - name: Ground truth of an earlier run (candidates_only)
+        if: ${{ needs.truth.result == 'skipped' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: wincli-truth-windows-*
+          path: ${{ runner.temp }}/a
+          run-id: ${{ inputs.truth_run }}
+          github-token: ${{ github.token }}
+
       - name: Score every candidate against the judge
+        env:
+          TRUTH_FROM: ${{ needs.truth.result == 'skipped' && format('run {0} (reused)', inputs.truth_run) || 'this run' }}
         run: |
           ls -R "$RUNNER_TEMP/a" | head -n 80
+          for f in wincli-truth-windows-2025/truth/shapes.json wincli-truth-windows-2022/truth/shapes.json; do
+            [ -s "$RUNNER_TEMP/a/$f" ] || { echo "::error::ground truth missing: $f"; exit 1; }
+          done
+          echo "Ground truth: $TRUTH_FROM" >> "$GITHUB_STEP_SUMMARY"
           python3 -I tests/experiments/wincli/score.py \
             --truth "$RUNNER_TEMP/a/wincli-truth-windows-2025" \
             --truth-other "$RUNNER_TEMP/a/wincli-truth-windows-2022" \
