@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+"""Cheap checks before Microsoft's medium is downloaded (8.2 GB): fail in seconds, not after an hour.
+
+    preflight.py --work DIR --out DIR [--scenarios a,b]
+
+  kvm        /dev/kvm opens read-write and creates a virtual machine (two ioctls)
+  firmware   OVMF with Secure Boot support, as dualrunlib.qemu.firmware() picks it
+  memory     the stand-in PC's 8 GiB and 2 GiB for the host
+  tools      the programs the harness calls
+  disk       free space in the work directory against what the selected scenarios need
+  tpm        swtpm started exactly as ci/winvm.py starts it (winvm.Machine._start_tpm: the
+             same flags, the TPM state and socket in the same places under the work
+             directory), its socket checked and its control channel asked for its
+             capabilities, then stopped. Run 43782185137 failed here, 13 s into the
+             installation, after the download.
+
+Every check runs; the result goes to OUT/preflight.json and, as Markdown, to standard
+output. Exit 1 if any check failed. On a TPM failure the record holds swtpm's own
+output, `aa-status` and the kernel's AppArmor lines.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import pathlib
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "ci"))
+sys.dont_write_bytecode = True
+
+from dualrunlib import qemu  # noqa: E402
+from winvm import Machine  # noqa: E402
+
+GIB = 1024 ** 3
+
+# What the work disk must hold, in GiB. The medium is measured; the rest are estimates
+# until a run measures them (results.json records disk_allocated_gib after the installation
+# and at the end, and every timeline sample has the image's allocation).
+ISO_GIB = 7.7            # 8,225,329,152 bytes (26300.9457 evaluation; report section 2)
+INSTALLED_GIB = 30       # Windows 11 after Setup, allocated in the sparse 100 GiB image (estimate: 20-30)
+LAYERS_GIB = 4           # layers of protected sessions (at most one at a time) and one commit's undo record
+MARGIN_GIB = 3           # logs, screenshots, answer medium, firmware variables, TPM state, ESP copies
+EXTRA_GIB = {            # scenarios that write more
+    "states": 4,         # a full hibernation file (Windows' default: 40% of the PC's 8 GiB)
+    "savedstate": 5,     # the guest's memory saved to a file (up to 6 GiB, zero pages compressed)
+    "layers": 3,         # 640 MiB of kept files, committed, undone, and their layers
+    "faults": 1,
+}
+ALL = ["roundtrips", "states", "faults", "layers", "files", "integration", "seamless",
+       "controller", "savedstate", "final"]
+PC_MEMORY_GIB, HOST_GIB = 8, 2
+
+KVM_GET_API_VERSION, KVM_CREATE_VM = 0xAE00, 0xAE01
+CMD_GET_CAPABILITY = 1          # swtpm's control channel (tpm_ioctl.h): 4-byte command, 8-byte answer
+
+
+def need_gib(scenarios: list[str]) -> float:
+    return ISO_GIB + INSTALLED_GIB + LAYERS_GIB + MARGIN_GIB + sum(EXTRA_GIB.get(name, 0) for name in scenarios)
+
+
+def check_kvm() -> dict:
+    try:
+        fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+    except OSError as error:
+        return {"ok": False, "error": f"/dev/kvm: {error}"}
+    try:
+        version = fcntl.ioctl(fd, KVM_GET_API_VERSION, 0)
+        vm = fcntl.ioctl(fd, KVM_CREATE_VM, 0)
+        os.close(vm)
+        return {"ok": version == 12, "api_version": version, "created_a_vm": True}
+    except OSError as error:
+        return {"ok": False, "error": f"KVM ioctl: {error}"}
+    finally:
+        os.close(fd)
+
+
+def check_firmware() -> dict:
+    try:
+        found = qemu.firmware()
+    except FileNotFoundError as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": True, **found,
+            "note": None if found.get("vars_enrolled") else
+            "no variables with Microsoft's keys: controller's secure-boot case will be recorded as not run"}
+
+
+def check_memory() -> dict:
+    total_kb = int(next(line.split()[1] for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
+                        if line.startswith("MemTotal")))
+    total = total_kb / 1024 / 1024
+    return {"ok": total >= PC_MEMORY_GIB + HOST_GIB - 0.5, "total_gib": round(total, 1),
+            "needed_gib": PC_MEMORY_GIB + HOST_GIB, "processors": os.cpu_count()}
+
+
+def check_tools() -> dict:
+    names = ["qemu-system-x86_64", "swtpm", "tesseract", "xorriso", "sgdisk", "mkfs.ext4", "mcopy", "losetup",
+             "dmsetup", "qemu-img"]
+    missing = [name for name in names if shutil.which(name) is None]
+    return {"ok": not missing, "missing": missing}
+
+
+def check_disk(work: pathlib.Path, scenarios: list[str]) -> dict:
+    free = shutil.disk_usage(work).free / GIB
+    need = need_gib(scenarios)
+    return {"ok": free >= need, "free_gib": round(free, 1), "needed_gib": round(need, 1),
+            "made_of": {"medium": ISO_GIB, "installed_windows_estimate": INSTALLED_GIB, "layers": LAYERS_GIB,
+                        "margin": MARGIN_GIB, "scenario_extras": {n: EXTRA_GIB[n] for n in scenarios if n in EXTRA_GIB}}}
+
+
+def ask_capabilities(path: pathlib.Path) -> dict:
+    """swtpm's control channel answers CMD_GET_CAPABILITY with 8 bytes (what QEMU asks first)."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(5)
+            sock.connect(str(path))
+            sock.sendall(struct.pack(">I", CMD_GET_CAPABILITY))
+            data = b""
+            while len(data) < 8:
+                chunk = sock.recv(8 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        return {"answered": len(data) == 8, "bytes": data.hex()}
+    except OSError as error:
+        return {"answered": False, "error": str(error)}
+
+
+def run_text(*argv: str) -> str:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"({error})"
+
+
+def check_tpm(work: pathlib.Path, out: pathlib.Path) -> dict:
+    # The same layout as an experiment session: run/<tag>/swtpm.sock and the state under WORK/vm,
+    # swtpm's log and error output under OUT/sessions/<tag>.
+    tag = "preflight-tpm"
+    run = work / "vm" / "run" / tag
+    state = work / "vm" / "tpm-preflight"
+    logs = out / "sessions" / tag
+    machine = Machine(f"pc-{tag}", {}, logs, run, state)
+    started = time.time()
+    record: dict = {"socket": str(run / "swtpm.sock"), "state": str(state), "logs": str(logs.relative_to(out))}
+    try:
+        machine._start_tpm()
+        record["socket_after_s"] = round(time.time() - started, 2)
+        record["swtpm_running"] = machine.swtpm is not None and machine.swtpm.poll() is None
+        record["control_channel"] = ask_capabilities(run / "swtpm.sock")
+        record["ok"] = record["swtpm_running"] or record["control_channel"]["answered"]
+    except Exception as error:  # noqa: BLE001
+        record["ok"] = False
+        record["error"] = str(error)[-1500:]
+    finally:
+        machine._stop_tpm()
+        machine.agent.log.close()
+    for name in ("swtpm.stderr", "swtpm.log"):
+        path = logs / name
+        if path.exists():
+            record[name] = path.read_text(errors="replace")[-1500:]
+    if not record["ok"]:
+        record["aa_status"] = run_text("sudo", "aa-status")[-3000:]
+        record["kernel_apparmor"] = [line for line in run_text("sudo", "dmesg").splitlines()
+                                     if "apparmor" in line.lower()][-20:]
+        record["swtpm_version"] = run_text("swtpm", "--version").strip()
+    shutil.rmtree(state, ignore_errors=True)
+    shutil.rmtree(run, ignore_errors=True)
+    return record
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--work", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--scenarios", default="")
+    args = parser.parse_args()
+    work, out = pathlib.Path(args.work), pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    scenarios = [n.strip() for n in args.scenarios.split(",") if n.strip()] or ALL
+    checks = {"kvm": check_kvm(), "firmware": check_firmware(), "memory": check_memory(), "tools": check_tools(),
+              "disk": check_disk(work, scenarios), "tpm": check_tpm(work, out)}
+    failed = [name for name, value in checks.items() if not value.get("ok")]
+    (out / "preflight.json").write_text(json.dumps({"failed": failed, "checks": checks}, indent=1) + "\n")
+    print("## Checks before the download\n")
+    print("| Check | Result | Details |\n|---|---|---|")
+    for name, value in checks.items():
+        details = {k: v for k, v in value.items() if k not in ("ok", "aa_status", "kernel_apparmor", "swtpm.log")}
+        text = json.dumps(details, default=str).replace("|", "\\|")[:400]
+        print(f"| {name} | {'ok' if value.get('ok') else '**FAILED**'} | {text} |")
+    print()
+    if failed:
+        print(f"**Not downloaded, not started:** {', '.join(failed)} failed. The full record is preflight.json "
+              "in the artifact.\n")
+        tpm = checks["tpm"]
+        if not tpm.get("ok"):
+            print("### swtpm\n\n```text")
+            for key in ("error", "swtpm.stderr", "swtpm.log", "swtpm_version"):
+                if tpm.get(key):
+                    print(f"{key}: {tpm[key]}")
+            print("kernel AppArmor lines:")
+            print("\n".join(tpm.get("kernel_apparmor") or ["(none)"]))
+            print("aa-status:")
+            print(tpm.get("aa_status", "")[-1500:])
+            print("```\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

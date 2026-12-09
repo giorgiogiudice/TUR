@@ -31,6 +31,17 @@ from dualrunlib.qmp import Qmp, QmpError  # noqa: E402
 
 PREFIX = "@@DR@@"
 
+# The experiment's time budget (time.time() value), set by ci/experiment.py. Every wait in
+# this module is cut to it, so no single wait runs past the budget.
+DEADLINE: float | None = None
+
+
+def bounded(timeout: float) -> float:
+    """`timeout`, cut to what is left of the time budget (never negative)."""
+    if DEADLINE is None:
+        return timeout
+    return max(0.0, min(timeout, DEADLINE - time.time()))
+
 
 class AgentError(Exception):
     """The agent did not answer, or the script it ran failed."""
@@ -88,7 +99,7 @@ class Agent:
 
     def wait_hello(self, timeout: float, alive=lambda: True) -> dict | None:
         """The agent's first line after it started, or None."""
-        deadline = time.time() + timeout
+        deadline = time.time() + bounded(timeout)
         while time.time() < deadline and alive():
             try:
                 message = self.messages.get(timeout=1)
@@ -103,6 +114,9 @@ class Agent:
         """Run a PowerShell script in the guest and return what it printed."""
         if self.sock is None:
             raise AgentError("not connected")
+        asked, timeout = timeout, bounded(timeout)
+        if timeout <= 0:
+            raise AgentError("not sent: the time budget is used up")
         number = self.next_id
         self.next_id += 1
         request = {"id": number, "b64": base64.b64encode(script.encode()).decode()}
@@ -122,7 +136,7 @@ class Agent:
             if not message.get("ok"):
                 raise AgentError(f"the script failed: {text.strip()[:600]}")
             return text
-        raise AgentError(f"no answer within {timeout:.0f} s")
+        raise AgentError(f"no answer within {timeout:.0f} s" + (" (cut to the time budget)" if timeout < asked else ""))
 
     def json(self, script: str, timeout: float = 180):
         """Run a script whose last line is JSON."""
@@ -218,7 +232,7 @@ class Machine:
         return self.process is not None and self.process.poll() is None
 
     def wait_exit(self, timeout: float) -> bool:
-        deadline = time.time() + timeout
+        deadline = time.time() + bounded(timeout)
         while time.time() < deadline:
             if not self.alive():
                 self._after_exit()
@@ -271,7 +285,7 @@ class Machine:
         text = ""
         try:
             done = subprocess.run(["tesseract", str(path), "stdout", "--psm", "6"], capture_output=True,
-                                  text=True, timeout=60)
+                                  text=True, timeout=30)
             text = " ".join(done.stdout.split())[:700]
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -307,6 +321,15 @@ class Machine:
         except (OSError, AttributeError):
             pass
         return None
+
+    def cpu_seconds(self) -> float | None:
+        """CPU time of the QEMU process (user + system; the guest's processors run in its threads)."""
+        try:
+            stat = pathlib.Path(f"/proc/{self.process.pid}/stat").read_text()
+            fields = stat[stat.rindex(")") + 2:].split()       # fields[0] is field 3 (state)
+            return round((int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"), 2)
+        except (OSError, AttributeError, ValueError, IndexError):
+            return None
 
     def seconds(self) -> float:
         return round(time.time() - self.started, 1)

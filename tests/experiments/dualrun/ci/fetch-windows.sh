@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 #
 # Download Microsoft's evaluation medium from Microsoft's own server onto the
-# runner's temporary disk, and record its name, size and SHA-256.
+# runner's temporary disk, and record its name, size and SHA-256, and whether
+# that is the ISO whose terms were read (ci/accepted-medium.json). A different
+# ISO is recorded, not refused: Microsoft refreshes the build. The licence
+# text inside it is what must match; the workflow compares it after terms.py
+# (ci/medium.py licence), before anything is installed.
 #
 #   fetch-windows.sh URL DEST.iso MEDIA.json
 #
@@ -10,6 +14,7 @@
 # dies with the runner. Only MEDIA.json (facts about it) is kept.
 set -euo pipefail
 url="$1"; dest="$2"; facts="$3"
+here="$(cd "$(dirname "$0")" && pwd)"
 
 final=$(curl -sIL -o /dev/null -w '%{url_effective}' --max-time 60 "$url")
 host=$(printf '%s' "$final" | sed -E 's#^https?://([^/]+)/.*#\1#')
@@ -20,7 +25,9 @@ esac
 echo "medium: $final"
 mkdir -p "$(dirname "$dest")"
 start=$(date +%s)
-curl -L --fail --retry 5 --retry-delay 10 -C - -o "$dest" "$final"
+# A stalled transfer (under 1 MiB/s for two minutes) is aborted and resumed, not waited for.
+curl -L --fail --retry 5 --retry-delay 10 --connect-timeout 30 --speed-limit 1048576 --speed-time 120 \
+  -C - -o "$dest" "$final"
 secs=$(( $(date +%s) - start ))
 bytes=$(stat -c %s "$dest")
 sha=$(sha256sum "$dest" | cut -d' ' -f1)
@@ -33,4 +40,6 @@ print(json.dumps({
     "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
 }, indent=2))
 PY
+python3 "$here/medium.py" iso "$facts" "$here/accepted-medium.json" \
+  || echo "note: the ISO's hash could not be compared with ci/accepted-medium.json"
 cat "$facts"

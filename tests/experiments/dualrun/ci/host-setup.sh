@@ -52,8 +52,11 @@ if [ "$mode" = heavy ]; then
       echo "apparmor: swtpm profile could not be unloaded"
     fi
   fi
+  # ci/preflight.py then starts swtpm exactly as the harness does, before the download.
+  sudo aa-status 2>/dev/null | grep -i swtpm || echo "apparmor: no swtpm profile loaded"
   swtpm --version || true
-  qemu-system-x86_64 --version | head -1
+  # sed reads all of its input: `head -1` could end the writer with SIGPIPE under pipefail.
+  qemu-system-x86_64 --version | sed -n 1p
   qemu-system-x86_64 -device help 2>/dev/null | grep -E 'hv-balloon|vmbus-bridge|"nvme"|tpm-crb' || true
   ls -la /usr/share/OVMF/ || true
 fi

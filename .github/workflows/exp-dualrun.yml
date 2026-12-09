@@ -6,19 +6,27 @@
 # again? Hypotheses and kill criteria: tests/experiments/dualrun/README.md,
 # committed before anything was measured.
 #
-# Runners are scarce, so:
+# Runners are scarce (AGENTS.md, "Never overload GitHub"), so every stage
+# runs by hand only, never on a push or a pull request:
 #
-#   lint        on a pull request that touches these paths: syntax, SPDX
-#               lines and the synthetic tests (volumes made by mkfs.ntfs and
-#               mkfs.vfat, device-mapper views on loop devices). A few
-#               minutes, no KVM, no Microsoft software.
-#   terms       by hand only (stage=terms): downloads Microsoft's evaluation
-#               medium from Microsoft's server and prints the licence
-#               paragraphs that govern its use. Installs nothing.
-#   experiment  by hand only (stage=experiment, terms_read=yes): installs
-#               that evaluation unattended in a virtual machine that stands
-#               in for a PC, then starts the same disk as TUR's guest and
-#               back, with fault injection. One runner, several hours.
+#   lint        stage=lint: syntax, SPDX lines, the watchdog's unit tests and
+#               the synthetic tests (volumes made by mkfs.ntfs and mkfs.vfat,
+#               device-mapper views on loop devices). A few minutes, no KVM,
+#               no Microsoft software.
+#   terms       stage=terms: downloads Microsoft's evaluation medium from
+#               Microsoft's server and prints the licence paragraphs that
+#               govern its use. Installs nothing.
+#   experiment  stage=experiment, terms_read=yes: installs that evaluation
+#               unattended in a virtual machine that stands in for a PC, then
+#               starts the same disk as TUR's guest and back. Bounded three
+#               ways: the installation (install_minutes), the harness
+#               (budget_minutes; the Experiment step stops at budget + 15 and
+#               the job at budget + 30), and every single wait inside it. A
+#               watchdog stops a start that is dead rather than slow. Every
+#               cheap check (KVM, firmware, memory, disk space, the TPM
+#               started as the harness starts it) runs before the 8.2 GB
+#               download, and the licence text inside the medium must be the
+#               one the owner accepted (ci/accepted-medium.json).
 #
 # The medium and the installed disk stay on the runner's temporary disk and
 # die with it: never committed, never cached, never an artifact. Artifacts
@@ -28,10 +36,6 @@
 name: exp-dualrun
 
 on:
-  pull_request:
-    paths:
-      - "tests/experiments/dualrun/**"
-      - ".github/workflows/exp-dualrun.yml"
   workflow_dispatch:
     inputs:
       stage:
@@ -52,20 +56,32 @@ on:
         required: false
         default: ""
       exclude:
-        description: "experiment only: comma-separated scenarios never run (default remoteapp: the owner's licence decision of 16 November 2026, no Remote Desktop)"
+        description: "experiment only: comma-separated scenarios never run. remoteapp is excluded whatever this says (no Remote Desktop: the owner's licence decision of 16 November 2026)"
         required: false
         default: "remoteapp"
       round_trips:
-        description: "experiment only: native/guest round trips"
+        description: "experiment only: native/guest round trips (1 to 5)"
         required: false
         default: "5"
+      budget_minutes:
+        description: "experiment only: the harness's time budget; the Experiment step is stopped at budget + 15 minutes, the job at budget + 30"
+        type: choice
+        options: ["60", "90", "120", "150", "180", "240", "315"]
+        default: "150"
+      install_minutes:
+        description: "experiment only: the longest the unattended Windows Setup may take (inside the budget)"
+        type: choice
+        options: ["45", "60", "75", "90", "120"]
+        default: "75"
 
 permissions:
   contents: read
 
+# One run per stage at a time, repository-wide. A second dispatch waits; it never
+# cancels a running Windows installation.
 concurrency:
-  group: exp-dualrun-${{ github.ref }}-${{ github.event_name }}-${{ github.event.inputs.stage || 'pr' }}
-  cancel-in-progress: true
+  group: exp-dualrun-${{ inputs.stage }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -74,7 +90,7 @@ defaults:
 jobs:
   lint:
     name: Syntax and synthetic tests (no Microsoft software)
-    if: github.event_name == 'pull_request' || github.event.inputs.stage == 'lint'
+    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'lint'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -105,7 +121,7 @@ jobs:
 
   terms:
     name: Read the licence terms inside Microsoft's evaluation medium
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.stage == 'terms'
+    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'terms'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -134,6 +150,7 @@ jobs:
       - name: Remove the medium
         if: always()
         run: |
+          if [ -z "${WORK:-}" ]; then echo "no work directory was made"; exit 0; fi
           rm -rf "$WORK/media"
           python3 tests/experiments/dualrun/ci/artifact-guard.py "$WORK/out" || true
 
@@ -146,47 +163,84 @@ jobs:
 
   experiment:
     name: Windows installed "natively", started as TUR's guest and back
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.stage == 'experiment'
+    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'experiment'
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    # budget + 30. Expressions have no arithmetic, so the sum is looked up for each allowed
+    # budget. The same table, minus 15, is the Experiment step's limit below, and JOB_MINUTES
+    # repeats this one: change the three tables and the budget_minutes options together.
+    timeout-minutes: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 180 }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: The terms were read first
+      - name: The terms were read first; the inputs
         env:
-          TERMS_READ: ${{ github.event.inputs.terms_read }}
+          TERMS_READ: ${{ inputs.terms_read }}
+          ROUND_TRIPS: ${{ inputs.round_trips }}
         run: |
+          echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
           if [ "$TERMS_READ" != "yes" ]; then
             echo "Not started: run stage 'terms' first, read what it prints, record it in the report," \
                  "then dispatch with terms_read=yes." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          case "${ROUND_TRIPS:-5}" in
+            [1-5]) ;;
+            *) echo "Not started: round_trips must be 1 to 5, not '$ROUND_TRIPS'." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Packages, KVM, work directory
+        timeout-minutes: 15
         run: tests/experiments/dualrun/ci/host-setup.sh heavy
 
-      - name: Download from Microsoft (kept on the runner only)
+      - name: Checks before the download (KVM, firmware, memory, disk space, the TPM as the harness starts it)
+        timeout-minutes: 5
         env:
-          MEDIA_URL: ${{ github.event.inputs.media_url }}
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          python3 -u tests/experiments/dualrun/ci/preflight.py --work "$WORK" --out "$WORK/out" \
+            --scenarios "$SCENARIOS" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Download from Microsoft (kept on the runner only)
+        timeout-minutes: 20
+        env:
+          MEDIA_URL: ${{ inputs.media_url }}
         run: tests/experiments/dualrun/ci/fetch-windows.sh "$MEDIA_URL" "$WORK/media/windows.iso" "$WORK/out/media.json"
 
-      - name: The terms inside this medium
-        run: python3 tests/experiments/dualrun/ci/terms.py "$WORK/media/windows.iso" "$WORK/out" > /dev/null
+      - name: The licence text inside this medium is the one the owner accepted
+        timeout-minutes: 10
+        run: |
+          python3 tests/experiments/dualrun/ci/terms.py "$WORK/media/windows.iso" "$WORK/out" > /dev/null
+          python3 tests/experiments/dualrun/ci/medium.py licence "$WORK/out/terms.json" \
+            tests/experiments/dualrun/ci/accepted-medium.json "$WORK/out/medium-check.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Experiment
+        # budget + 15 (see the job's timeout-minutes).
+        timeout-minutes: ${{ fromJSON('{"60":75,"90":105,"120":135,"150":165,"180":195,"240":255,"315":330}')[inputs.budget_minutes] || 165 }}
         env:
-          SCENARIOS: ${{ github.event.inputs.scenarios }}
-          EXCLUDE: ${{ github.event.inputs.exclude }}
-          ROUND_TRIPS: ${{ github.event.inputs.round_trips }}
+          SCENARIOS: ${{ inputs.scenarios }}
+          EXCLUDE: ${{ inputs.exclude }}
+          ROUND_TRIPS: ${{ inputs.round_trips }}
+          BUDGET_MINUTES: ${{ inputs.budget_minutes }}
+          INSTALL_MINUTES: ${{ inputs.install_minutes }}
+          JOB_MINUTES: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 180 }}
           DISPATCHED_BY: ${{ github.actor }}
         run: |
+          # remoteapp is excluded whatever the input says, also when it is cleared (report section 2.1).
+          exclude="remoteapp${EXCLUDE:+,$EXCLUDE}"
           python3 -u tests/experiments/dualrun/ci/experiment.py \
             --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
-            --scenarios "$SCENARIOS" --exclude "${EXCLUDE-remoteapp}" --round-trips "${ROUND_TRIPS:-5}" --budget-minutes 315
+            --scenarios "$SCENARIOS" --exclude "$exclude" --round-trips "${ROUND_TRIPS:-5}" \
+            --budget-minutes "${BUDGET_MINUTES:-150}" --install-minutes "${INSTALL_MINUTES:-75}" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
 
       - name: Results
         if: always()
         run: |
+          if [ -z "${WORK:-}" ]; then echo "No work directory was made." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # results.md again from results.json (saved after every scenario), in case the Experiment step was stopped.
+          if [ -f "$WORK/out/results.json" ]; then
+            python3 tests/experiments/dualrun/ci/summary.py "$WORK/out" || echo "results.md could not be regenerated"
+          fi
           if [ -f "$WORK/out/results.md" ]; then
             head -c 900000 "$WORK/out/results.md" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -196,12 +250,23 @@ jobs:
       - name: Remove the medium and the disks; keep only TUR's own output
         if: always()
         run: |
+          # A stopped Experiment step can leave QEMU and swtpm running (QEMU has its own session).
+          pkill -9 -f '[q]emu-system-x86_64' || true
+          pkill -9 -x swtpm || true
+          sleep 2
           sudo dmsetup remove_all --force 2>/dev/null || true
           sudo losetup -D 2>/dev/null || true
+          if [ -z "${WORK:-}" ]; then echo "no work directory was made"; exit 0; fi
           sudo rm -rf "$WORK/media" "$WORK/vm" "$WORK/store" || true
+          for gone in media vm store; do
+            if [ -e "$WORK/$gone" ]; then echo "::error::$WORK/$gone is still there"; fi
+          done
           sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 tests/experiments/dualrun/ci/artifact-guard.py "$WORK/out" || true
+          du -sh "$WORK/out" || true
 
+      # Only $WORK/out: TUR's JSON, logs, timelines and screenshots. The medium ($WORK/media) and the
+      # disk image ($WORK/vm) are never under it, and the step above has deleted both.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

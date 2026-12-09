@@ -3,6 +3,7 @@
 """The dualrun experiment: a real Windows, installed "natively", started as TUR's guest and back.
 
     experiment.py --work DIR --iso WINDOWS.iso --out DIR [--scenarios a,b] [--round-trips N]
+                  [--budget-minutes M] [--install-minutes M] [--job-started EPOCH --job-minutes M]
 
 Runs on one CI runner, never on a development machine. The Windows is
 Microsoft's evaluation medium (tests/experiments/dualrun/README.md says how
@@ -23,7 +24,16 @@ Both are QEMU/KVM. Nothing here is a bare-metal result.
 
 Every scenario is independent after the installation and records what it
 saw; a failure is a finding, the next scenario still runs. Results go to
-OUT/results.json as they are produced, and OUT/results.md at the end.
+OUT/results.json as they are produced, and OUT/results.md with every save.
+
+Time is bounded at three levels: the installation (--install-minutes), the
+whole harness (--budget-minutes, also cut to 25 minutes before the job's
+own limit), and every single wait inside a scenario (winvm.DEADLINE: no
+wait for the agent, a script or a shutdown runs past the budget). While it
+waits for the agent, a watchdog (ci/watchdog.py) samples disk, processor and
+screen every minute into the start's timeline.jsonl and stops a start that
+is dead instead of slow. Scenario `remoteapp` (Remote Desktop) is never run:
+the owner's licence decision of 16 November 2026 (report section 2.1).
 """
 
 from __future__ import annotations
@@ -48,6 +58,8 @@ sys.path.insert(0, str(HERE / "ci"))
 sys.dont_write_bytecode = True
 
 import guestscripts as gs  # noqa: E402
+import watchdog  # noqa: E402
+import winvm  # noqa: E402
 from dualrunlib import ovmfvars, qemu  # noqa: E402
 from dualrunlib.qmp import QmpError  # noqa: E402
 from winvm import Agent, AgentError, Machine  # noqa: E402
@@ -74,6 +86,14 @@ ESTIMATE_MINUTES = {
 }
 ORDER = ["roundtrips", "states", "faults", "layers", "files", "integration", "seamless", "remoteapp",
          "controller", "savedstate", "final"]
+# Never run, whatever --exclude or --scenarios say: no Remote Desktop (the owner's licence decision).
+ALWAYS_EXCLUDED = {"remoteapp"}
+# The job's own limit must leave this much after the harness stops: cleanup and the evidence's upload.
+JOB_RESERVE_MINUTES = 25
+
+
+class BudgetExhausted(Exception):
+    """The time budget ran out inside a scenario: stop it, keep what it recorded."""
 
 
 def sh(*argv: str, check: bool = True, timeout: float | None = None, env: dict | None = None,
@@ -91,7 +111,10 @@ def tool(*argv: str, root: bool = True, env_extra: dict | None = None) -> tuple[
         keep = ["--preserve-env=TUR_DUALRUN_TEST_KILL_COMMIT_AFTER"] if env_extra else []
         command = ["sudo", *keep, *command]
     env = dict(os.environ, **(env_extra or {}))
-    done = subprocess.run(command, capture_output=True, text=True, env=env)
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, env=env, timeout=1200)
+    except subprocess.TimeoutExpired:
+        return 124, {"error": f"tur-dualrun {argv[0]}: no answer within 1200 s"}, ""
     try:
         value = json.loads(done.stdout)
     except ValueError:
@@ -161,7 +184,12 @@ class Experiment:
         self.iso = pathlib.Path(args.iso)
         self.disk = self.vm / "windows.img"
         self.round_trips = args.round_trips
+        self.install_minutes = args.install_minutes
         self.deadline = time.time() + args.budget_minutes * 60
+        if args.job_started and args.job_minutes:
+            # Whatever the steps before took, stop early enough for cleanup and upload to run as ordinary steps.
+            self.deadline = min(self.deadline, args.job_started + (args.job_minutes - JOB_RESERVE_MINUTES) * 60)
+        winvm.DEADLINE = self.deadline
         for directory in (self.vm, self.store, self.out, self.out / "sessions", self.out / "facts"):
             directory.mkdir(parents=True, exist_ok=True)
         self.firmware = qemu.firmware()
@@ -171,7 +199,10 @@ class Experiment:
             "meta": {"started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                      "dispatched_by": os.environ.get("DISPATCHED_BY", ""),
                      "commit": os.environ.get("GITHUB_SHA", ""), "run": os.environ.get("GITHUB_RUN_ID", ""),
-                     "firmware": self.firmware},
+                     "firmware": self.firmware,
+                     "budget_minutes": args.budget_minutes, "install_minutes": args.install_minutes,
+                     "budget_ends_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.deadline)),
+                     "watchdog": watchdog.DEFAULTS},
             "sessions": [], "scenarios": {},
         }
         self.tur_partition: dict | None = None
@@ -189,9 +220,18 @@ class Experiment:
         temporary = self.out / "results.json.new"
         temporary.write_text(json.dumps(self.results, indent=1, default=str) + "\n")
         os.replace(temporary, self.out / "results.json")
+        try:                    # results.md too, so a job that is stopped from outside still has it
+            import summary
+            summary.write(self.out)
+        except Exception as error:  # noqa: BLE001
+            self.log(f"results.md not written: {type(error).__name__}: {error}")
 
     def minutes_left(self) -> float:
         return (self.deadline - time.time()) / 60
+
+    def check_budget(self, tag: str) -> None:
+        if self.minutes_left() < 1:
+            raise BudgetExhausted(f"{tag}: not started, the time budget is used up")
 
     def host_facts(self) -> None:
         meta = self.results["meta"]
@@ -223,6 +263,7 @@ class Experiment:
 
     def start_native(self, tag: str, *, timeout: float = 900, cfg_extra: dict | None = None,
                      expect_resume: bool = False) -> Session:
+        self.check_budget(tag)
         s = Session("native", tag)
         cfg = self.pc_cfg()
         cfg.update(cfg_extra or {})
@@ -269,6 +310,7 @@ class Experiment:
                     allow_hibernated: bool = False, vars_template: str | None = None,
                     incoming: str | None = None, attached: Session | None = None,
                     usb_disks: list | None = None) -> Session:
+        self.check_budget(tag)
         if attached is None:
             s, code, value = self.attach(tag, mode=mode, hidden=hidden, guest_mb=memory_mb,
                                          allow_hibernated=allow_hibernated)
@@ -314,8 +356,10 @@ class Experiment:
         sh("sudo", "chown", str(self.uid), record["node"], check=False)
         try:
             s.machine.start()
-        except RuntimeError as error:
-            s.info["start_error"] = str(error)[-400:]
+        except (RuntimeError, QmpError, AgentError) as error:
+            # QEMU may be running without a control socket or agent socket: stop it now.
+            s.info["start_error"] = f"{type(error).__name__}: {error}"[-400:]
+            s.machine.kill()
             return s
         s.info["hyperv"] = s.machine.hyperv_used
         s.info["balloon_device"] = bool(s.machine.cfg.get("balloon"))
@@ -323,13 +367,18 @@ class Experiment:
             self._wait_ready(s, timeout, False)
         return s
 
-    def _wait_ready(self, s: Session, timeout: float, expect_resume: bool) -> None:
+    def _wait_ready(self, s: Session, timeout: float, expect_resume: bool, on_dead=None) -> None:
+        """Wait for the agent's hello: at most `timeout`, never past the budget, and not after the watchdog says dead.
+
+        `on_dead(verdict, watch)` may handle a verdict (and return True to keep waiting)."""
         m = s.machine
         hello = None
-        deadline = time.time() + timeout
-        next_look = time.time() + 240
+        deadline = min(time.time() + timeout, self.deadline)
+        disks = [s.overlay, str(self.disk)] if s.overlay else [str(self.disk)]
+        watch = watchdog.Watch(m, disks, self.work)
+        verdict = None
         while time.time() < deadline and m.alive():
-            hello = m.agent.wait_hello(15, m.alive)
+            hello = m.agent.wait_hello(min(15, max(1, deadline - time.time())), m.alive)
             if hello:
                 break
             if expect_resume and m.seconds() > 40:
@@ -339,17 +388,33 @@ class Experiment:
                         break
                 except AgentError:
                     pass
-            if time.time() > next_look:
-                _, text = m.screenshot("waiting", keep=False)
-                self.log(f"  {s.tag}: {m.seconds():.0f} s, screen says: {text[:160]}")
-                next_look = time.time() + 240
+            if watch.due():
+                sample = watch.sample()
+                if len(watch.timeline) % 4 == 1:
+                    disk = sample.get("disk_bytes")
+                    self.log(f"  {s.tag}: {m.seconds():.0f} s, disk {disk / GIB if disk else 0:.1f} GiB, "
+                             f"processor {sample.get('cpu_share')}, screen says: {sample.get('text', '')[:160]}")
+                verdict = watch.verdict()
+                if verdict and on_dead is not None and on_dead(verdict, watch):
+                    verdict = None
+                    continue
+                if verdict:
+                    self.log(f"  {s.tag}: watchdog stops the wait: {verdict['kind']}: {verdict['reason']}")
+                    break
         s.info["start_to_agent_s"] = m.seconds() if hello else None
         s.info["hello"] = hello
+        s.info["watch_samples"] = len(watch.timeline)
         s.ready = bool(hello)
         if not hello:
             _, text = m.screenshot("no-agent", keep=True)
-            s.info["no_agent"] = {"qemu_alive": m.alive(), "after_s": m.seconds(), "screen_text": text}
+            s.info["no_agent"] = {"qemu_alive": m.alive(), "after_s": m.seconds(), "screen_text": text,
+                                  "watchdog": verdict, "timeline": str(watch.path.relative_to(self.out))}
             self.log(f"  {s.tag}: NO AGENT after {m.seconds():.0f} s; screen: {text[:200]}")
+            if verdict is None and m.alive() and time.time() >= self.deadline - 1:
+                s.info["no_agent"]["stopped_by"] = "the time budget"
+                self.results["sessions"].append(s.info)
+                self.save()
+                raise BudgetExhausted(f"{s.tag}: the time budget ran out while waiting for the agent")
         else:
             self.log(f"  {s.tag}: agent after {s.info['start_to_agent_s']} s")
 
@@ -389,6 +454,8 @@ class Experiment:
             started = time.time()
             if not s.ready and how != "kill":
                 how, timeout = "powerdown", 90      # no agent to ask: the power button, briefly, then off
+            if m.qmp is None:
+                how = "kill"                        # no control socket: nothing else can stop it
             try:
                 if how == "kill":
                     m.kill()
@@ -540,18 +607,42 @@ class Experiment:
         s.machine = Machine("pc-install", dict(base, **cfg), self.out / "sessions" / "install",
                             self.vm / "run" / "install", self.vm / "tpm-pc")
         self.log("installation: start")
-        s.machine.start()
-        scenario["hyperv"] = s.machine.hyperv_used
-        # "Press any key to boot from CD or DVD": answer it during the first start only.
-        until = time.time() + 45
-        while time.time() < until and s.machine.alive():
-            s.machine.key("ret")
-            time.sleep(0.7)
-        self._wait_ready(s, min(120 * 60, max(600, (self.minutes_left() - 60) * 60)), False)
+        m = s.machine
+        m.start()
+        scenario["hyperv"] = m.hyperv_used
+        self.press_boot_key(m)
+        # The longest the unattended Setup may take, and never past the budget (a minute kept for the rest).
+        limit = max(60.0, min(self.install_minutes * 60, (self.deadline - time.time()) - 60))
+        scenario["limit_minutes"] = round(limit / 60, 1)
+        retry = {"left": 1}
+
+        def on_dead(verdict: dict, watch) -> bool:
+            # A missed "press any key to boot from CD" leaves the firmware with an empty disk: reset once, press again.
+            if (verdict.get("pattern") != "firmware-no-boot" or not retry["left"]
+                    or (watchdog.allocated([self.disk]) or 0) >= GIB or m.qmp is None):
+                return False
+            retry["left"] = 0
+            scenario["boot_retry"] = {"after_s": m.seconds(), "screen_text": verdict.get("text")}
+            self.log("installation: the firmware found nothing to start; reset and press a key again (once)")
+            try:
+                m.qmp.command("system_reset")
+            except QmpError as error:
+                scenario["boot_retry"]["error"] = str(error)[:200]
+                return False
+            self.press_boot_key(m)
+            watch.restart_window()
+            return True
+
+        self._wait_ready(s, limit, False, on_dead=on_dead)
         scenario["seconds"] = s.info.get("start_to_agent_s")
         scenario["agent"] = s.ready
+        scenario["timeline"] = str((s.machine.out / "timeline.jsonl").relative_to(self.out))
         if not s.ready:
             scenario["no_agent"] = s.info.get("no_agent")
+            verdict = (s.info.get("no_agent") or {}).get("watchdog")
+            scenario["stopped_by"] = (f"the watchdog: {verdict['kind']}: {verdict['reason']}" if verdict
+                                      else f"the installation limit ({scenario['limit_minutes']} minutes)"
+                                      if m.alive() else "QEMU exited")
             s.machine.kill()
             self.results["sessions"].append(s.info)
             self.save()
@@ -571,6 +662,16 @@ class Experiment:
         scenario["disk_allocated_gib"] = round(os.stat(self.disk).st_blocks * 512 / GIB, 1)
         self.save()
         return True
+
+    def press_boot_key(self, m: Machine, seconds: float = 60) -> None:
+        """Answer "Press any key to boot from CD or DVD" (only around a start of the installation medium).
+
+        60 s: the prompt comes after the firmware's start, slower under nested virtualisation; Setup's
+        first reboot, when the prompt must NOT be answered, is many minutes later."""
+        until = time.time() + seconds
+        while time.time() < until and m.alive():
+            m.key("ret")
+            time.sleep(0.7)
 
     def add_tur_partition(self) -> None:
         """A 1 GiB Linux partition with ext4 in the free space: what TUR's installer would add."""
@@ -611,6 +712,10 @@ class Experiment:
         plan = [("generic", "guest"), ("generic", "guest"), ("carried", "guest"), ("carried", "guest"), ("carried", "none")]
         trips = []
         for number in range(1, self.round_trips + 1):
+            if number > 1 and self.minutes_left() < 25:
+                out["stopped"] = (f"before trip {number}: {self.minutes_left():.0f} minutes of the time budget left, "
+                                  "a trip takes about 25")
+                break
             identity, tpm = plan[min(number, len(plan)) - 1]
             trip: dict = {"trip": number, "identity": identity, "tpm": tpm}
             g = self.start_guest(f"guest-{number}", identity=identity, tpm=tpm)
@@ -800,7 +905,7 @@ class Experiment:
                 record = json.loads((run_dir / "run.json").read_text()) if (run_dir / "run.json").exists() else {}
                 died["guest_survived_the_launcher"] = bool(record) and pathlib.Path(f"/proc/{record.get('pid')}").exists()
                 code, recovered, err = tool("recover", s.loop, "--state", str(self.store), "--run", str(run_dir),
-                                            "--wait", "300", "--kill")
+                                            "--wait", str(int(max(5, winvm.bounded(300)))), "--kill")
                 recovered.pop("after", None)
                 died["recover"] = dict(recovered, exit=code, stderr=err[-200:] if code else "")
             except AgentError as error:
@@ -1184,7 +1289,8 @@ class Experiment:
                 started = time.time()
                 m.qmp.command("migrate", uri=f"exec:cat > {state}")
                 status = {}
-                while time.time() - started < 600:
+                limit = winvm.bounded(600)
+                while time.time() - started < limit:
                     status = m.qmp.command("query-migrate")
                     if status.get("status") in ("completed", "failed", "cancelled"):
                         break
@@ -1205,7 +1311,8 @@ class Experiment:
                 if s2.machine and s2.machine.alive():
                     started = time.time()
                     answer = None
-                    while time.time() - started < 180 and s2.machine.alive():
+                    limit = winvm.bounded(180)
+                    while time.time() - started < limit and s2.machine.alive():
                         try:
                             status = s2.machine.qmp.command("query-status")
                             if status.get("status") == "paused" and time.time() - started > 3:
@@ -1316,6 +1423,9 @@ class Experiment:
             self.log(f"=== scenario {name} ({self.minutes_left():.0f} minutes left)")
             try:
                 getattr(self, f"scenario_{name}")(out)
+            except BudgetExhausted as error:
+                out["stopped"] = f"the time budget ran out inside this scenario: {error}"
+                self.log(f"=== scenario {name}: {out['stopped']}")
             except Exception as error:  # noqa: BLE001
                 out["harness_error"] = f"{type(error).__name__}: {error}"[:600]
                 out["harness_trace"] = traceback.format_exc().strip().splitlines()[-6:]
@@ -1337,10 +1447,15 @@ def main() -> int:
                         help="scenarios never run; remoteapp by default (no Remote Desktop: the owner's "
                              "licence decision of 16 November 2026, report section 2.1)")
     parser.add_argument("--round-trips", type=int, default=5)
-    parser.add_argument("--budget-minutes", type=float, default=315)
+    parser.add_argument("--budget-minutes", type=float, default=150)
+    parser.add_argument("--install-minutes", type=float, default=75,
+                        help="the longest the unattended installation may take (also cut to the budget)")
+    parser.add_argument("--job-started", type=float, default=0, help="when the CI job started (epoch seconds)")
+    parser.add_argument("--job-minutes", type=float, default=0, help="the CI job's own limit in minutes")
     args = parser.parse_args()
     wanted = [name.strip() for name in args.scenarios.split(",") if name.strip()] or ORDER
-    excluded = {name.strip() for name in args.exclude.split(",") if name.strip()}
+    # remoteapp whatever --exclude says (an empty --exclude must not bring Remote Desktop back).
+    excluded = {name.strip() for name in args.exclude.split(",") if name.strip()} | ALWAYS_EXCLUDED
     wanted = [name for name in wanted if name not in excluded]
     experiment = Experiment(args)
     experiment.results["meta"]["excluded"] = sorted(excluded)

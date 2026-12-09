@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+"""Tell a slow Windows start from a dead one, and stop waiting for a dead one.
+
+Every minute while the harness waits for TUR's agent (the unattended
+installation, and every later start), one sample is taken and appended to
+the start's `timeline.jsonl`:
+
+  t            seconds since QEMU started
+  disk_bytes   bytes allocated in the disk image(s) (the image is sparse, so
+               this grows only when Windows writes somewhere new)
+  cpu_s        CPU seconds of the QEMU process (the guest's processors run
+               in its threads, so this is the guest's work plus QEMU's)
+  screen       SHA-256 of the screen's pixels (identical pictures, same value)
+  text         what tesseract reads on the screen (the first 200 characters)
+  free_bytes   free space on the work disk
+
+`decide()` is the whole decision, a pure function of the timeline, so it is
+tested on synthetic timelines (ci/test_watchdog.py). It says "dead" when:
+
+  disk-full        the work disk has less than 1 GiB free (QEMU would pause
+                   the guest at the first failed write);
+  dead-end-screen  the screen text matches a known dead end in several
+                   consecutive samples (firmware with nothing to start, a
+                   Setup error, Setup asking a question the answer file
+                   should have answered, a stop error, Windows' recovery);
+  idle             for IDLE_MINUTES the disk has not grown by 64 MiB and the
+                   QEMU process used less than a quarter of one processor;
+  frozen-screen    for FROZEN_MINUTES the screen has been pixel-identical
+                   and the disk has not grown by 64 MiB.
+
+Why 12 minutes (an estimate, not a measurement: no Windows has been
+installed by this harness yet). The phases of an unattended Setup are:
+WinPE copies and expands the image (disk grows by gigabytes, processors
+busy); "Getting devices ready" and the specialize pass (processors busy
+detecting devices, registry written); OOBE with a spinner (the screen
+changes every sample); first sign-in ("Hi", "This might take several
+minutes", animated) and the first-logon command, after which the agent
+speaks. The quietest plausible phase is OOBE waiting for network timeouts
+with no route to the Internet: a few minutes, with a spinner on screen. A
+phase that writes nothing new to disk and uses under a quarter of a
+processor for 12 minutes, or keeps a frozen screen for 12 minutes while
+writing nothing, is not one of these; a Setup error dialog, a firmware
+screen or a missed "press any key to boot from CD" is. A dead end that the
+screen text recognises is stopped after two to three minutes; the rest after
+12. A false "dead" costs a run; a missed one costs at most the installation
+limit (`--install-minutes`), so the thresholds lean towards waiting.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import pathlib
+import re
+import shutil
+import time
+
+MIB = 1024 * 1024
+GIB = 1024 * MIB
+
+DEFAULTS = {
+    "idle_minutes": 12,          # disk and processor both quiet this long: dead
+    "frozen_minutes": 12,        # the same picture and a quiet disk this long: dead
+    "cpu_idle_share": 0.25,      # "quiet processor": under a quarter of one host processor on average
+    "disk_quiet_bytes": 64 * MIB,
+    "min_free_bytes": 1 * GIB,
+}
+
+# (name, pattern over the lower-cased screen text, consecutive samples needed, what it means)
+DEAD_ENDS = [
+    ("firmware-no-boot",
+     r"no bootable (option|device)|boot manager menu|uefi interactive shell|\bshell>",
+     2, "the firmware found nothing to start (a missed 'press any key to boot from CD', or an empty disk)"),
+    ("setup-error",
+     r"windows (setup )?could not|windows installation encountered an unexpected error"
+     r"|restarted unexpectedly or encountered an unexpected error|windows cannot (read|find|install|locate|parse|process)"
+     r"|a media driver your computer needs is missing|this pc can.?t run windows|cannot be installed to this",
+     2, "Windows Setup shows an error and waits for someone to press OK"),
+    ("setup-asks",
+     r"where do you want to install windows|select the operating system you want to install|load driver"
+     r"|enter (your )?product key",
+     3, "Windows Setup asks a question the answer file should have answered"),
+    ("stop-error",
+     r"your (device|pc) ran into a problem|stop code|inaccessible.boot.device",
+     2, "Windows stopped with an error screen, and is still on it a minute later (or is in a loop)"),
+    ("recovery",
+     r"automatic repair|preparing automatic repair|choose an option|startup repair|diagnosing your pc"
+     r"|windows didn.?t load correctly",
+     2, "Windows is in its recovery environment"),
+    ("desktop-no-agent",
+     r"recycle bin",
+     8, "Windows' desktop has been on screen for eight minutes and TUR's agent never spoke"),
+]
+_COMPILED = [(name, re.compile(pattern), need, meaning) for name, pattern, need, meaning in DEAD_ENDS]
+
+
+def classify(text: str | None) -> str | None:
+    """The name of the dead end this screen text shows, or None."""
+    lowered = (text or "").lower()
+    for name, pattern, _, _ in _COMPILED:
+        if pattern.search(lowered):
+            return name
+    return None
+
+
+def _window(timeline: list[dict], seconds: float) -> list[dict] | None:
+    """The samples of the last `seconds` (from the newest sample at least that old), or None if too short."""
+    last = timeline[-1]
+    for index in range(len(timeline) - 1, -1, -1):
+        if last["t"] - timeline[index]["t"] >= seconds:
+            return timeline[index:]
+    return None
+
+
+def _disk_growth(window: list[dict]) -> int | None:
+    values = [s.get("disk_bytes") for s in window]
+    if any(v is None for v in values):
+        return None
+    return max(values) - values[0]
+
+
+def decide(timeline: list[dict], params: dict | None = None) -> dict | None:
+    """None to keep waiting, or a verdict {kind, reason, ...} to stop now."""
+    p = dict(DEFAULTS, **(params or {}))
+    if not timeline:
+        return None
+    last = timeline[-1]
+    free = last.get("free_bytes")
+    if free is not None and free < p["min_free_bytes"]:
+        return {"kind": "disk-full", "at_s": last["t"],
+                "reason": f"the work disk has {free / GIB:.1f} GiB free; QEMU pauses the guest at the first failed write"}
+
+    name = classify(last.get("text"))
+    if name:
+        need, meaning = next((n, m) for k, _, n, m in _COMPILED if k == name)
+        if len(timeline) >= need and all(classify(s.get("text")) == name for s in timeline[-need:]):
+            return {"kind": "dead-end-screen", "pattern": name, "at_s": last["t"], "samples": need,
+                    "text": (last.get("text") or "")[:200], "reason": meaning}
+
+    window = _window(timeline, p["idle_minutes"] * 60)
+    if window:
+        grew = _disk_growth(window)
+        first = window[0]
+        span = last["t"] - first["t"]
+        if grew is not None and first.get("cpu_s") is not None and last.get("cpu_s") is not None and span > 0:
+            share = (last["cpu_s"] - first["cpu_s"]) / span
+            if grew < p["disk_quiet_bytes"] and share < p["cpu_idle_share"]:
+                return {"kind": "idle", "at_s": last["t"], "minutes": round(span / 60, 1),
+                        "disk_growth_bytes": grew, "cpu_share": round(share, 3),
+                        "reason": (f"for {span / 60:.0f} minutes the disk grew by {grew / MIB:.0f} MiB and QEMU used "
+                                   f"{share:.0%} of one processor: nothing is happening")}
+
+    window = _window(timeline, p["frozen_minutes"] * 60)
+    if window:
+        hashes = {s.get("screen") for s in window}
+        grew = _disk_growth(window)
+        if len(hashes) == 1 and None not in hashes and grew is not None and grew < p["disk_quiet_bytes"]:
+            span = last["t"] - window[0]["t"]
+            return {"kind": "frozen-screen", "at_s": last["t"], "minutes": round(span / 60, 1),
+                    "disk_growth_bytes": grew, "text": (last.get("text") or "")[:200],
+                    "reason": (f"the screen has been pixel-identical for {span / 60:.0f} minutes and the disk grew by "
+                               f"{grew / MIB:.0f} MiB")}
+    return None
+
+
+def screen_hash(path: pathlib.Path | None) -> str | None:
+    """SHA-256 of the picture's pixels (of the file if Pillow is missing)."""
+    if path is None or not path.exists():
+        return None
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            return hashlib.sha256(image.convert("RGB").tobytes()).hexdigest()
+    except Exception:  # noqa: BLE001
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def allocated(paths: list) -> int | None:
+    total = 0
+    for path in paths:
+        try:
+            total += pathlib.Path(path).stat().st_blocks * 512
+        except (OSError, TypeError):
+            return None
+    return total
+
+
+class Watch:
+    """Samples one machine every `every` seconds into OUT/timeline.jsonl and asks decide()."""
+
+    def __init__(self, machine, disks, work: pathlib.Path, params: dict | None = None,
+                 every: float = 60, keep_every: int = 10, keep_last: int = 2):
+        self.machine = machine
+        self.disks = disks                    # a list of paths, or a callable returning one
+        self.work = work
+        self.params = params
+        self.every = every
+        self.keep_every = keep_every
+        self.keep_last = keep_last
+        self.timeline: list[dict] = []
+        self.since = 0                        # decide() looks only at samples from here (after a reset)
+        self.next_at = time.time() + every
+        self.path = machine.out / "timeline.jsonl"
+        self.recent: list[pathlib.Path] = []
+
+    def due(self) -> bool:
+        return time.time() >= self.next_at
+
+    def sample(self) -> dict:
+        self.next_at = time.time() + self.every
+        m = self.machine
+        picture, text = m.screenshot("watch", keep=True)
+        record = {
+            "t": m.seconds(), "utc": time.strftime("%H:%M:%S", time.gmtime()),
+            "disk_bytes": allocated(self.disks() if callable(self.disks) else self.disks),
+            "cpu_s": m.cpu_seconds(), "screen": screen_hash(picture), "text": text[:200],
+        }
+        try:
+            record["free_bytes"] = shutil.disk_usage(self.work).free
+        except OSError:
+            record["free_bytes"] = None
+        record["dead_end"] = classify(text)
+        if self.timeline:
+            previous = self.timeline[-1]
+            span = max(1e-6, record["t"] - previous["t"])
+            if record["cpu_s"] is not None and previous.get("cpu_s") is not None:
+                record["cpu_share"] = round((record["cpu_s"] - previous["cpu_s"]) / span, 3)
+            if record["disk_bytes"] is not None and previous.get("disk_bytes") is not None:
+                record["disk_mib_per_min"] = round((record["disk_bytes"] - previous["disk_bytes"]) / MIB / span * 60, 1)
+            record["screen_changed"] = record["screen"] != previous.get("screen")
+        self.timeline.append(record)
+        with open(self.path, "a") as handle:
+            handle.write(json.dumps(record) + "\n")
+        # Keep the last pictures and one in every `keep_every`; delete the rest (screens only, never disk content).
+        if picture is not None:
+            if len(self.timeline) % self.keep_every != 0:
+                self.recent.append(picture)
+            while len(self.recent) > self.keep_last:
+                self.recent.pop(0).unlink(missing_ok=True)
+        return record
+
+    def verdict(self) -> dict | None:
+        return decide(self.timeline[self.since:], self.params)
+
+    def restart_window(self) -> None:
+        """Forget the samples so far for the decision (after the machine was reset); they stay in the file."""
+        self.since = len(self.timeline)

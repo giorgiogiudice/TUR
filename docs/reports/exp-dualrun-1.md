@@ -915,6 +915,57 @@ left by Windows: the same reader is run against real Windows in 5.2 and 5.3
 
 **No Windows has started yet, so H1 to H10 on a real Windows are still NOT RUN.**
 
+**Hardening for the first real run (9 December 2026; NOT RUN: none of it
+has run on a runner yet).** So that one dispatch by hand cannot waste hours:
+
+- **By hand only.** The `pull_request` trigger is gone; `lint` runs only as
+  `stage=lint`. A second dispatch waits for the first (`cancel-in-progress:
+  false`), never cancels a running installation.
+- **No Remote Desktop, whatever the input.** `remoteapp` is appended to the
+  exclusions in the workflow and again in `ci/experiment.py`; before, an
+  emptied `exclude` input would have run it (`${EXCLUDE-remoteapp}` does not
+  fall back for an empty variable).
+- **Three time bounds.** Inputs `budget_minutes` (default 150, replacing the
+  fixed 315) and `install_minutes` (default 75, replacing up to 120); the
+  Experiment step stops at budget + 15 minutes and the job at budget + 30
+  (looked up per allowed budget: expressions have no arithmetic). The
+  harness also stops 25 minutes before the job's limit, whatever the steps
+  before it took, and every single wait inside a scenario (agent, script,
+  shutdown, save) is cut to what is left of the budget; when it runs out
+  inside a scenario, the scenario is recorded as stopped by the budget.
+- **A watchdog while waiting for the agent** (`ci/watchdog.py`, unit tests
+  `ci/test_watchdog.py`). Every minute: disk image allocation, QEMU's CPU
+  seconds, a hash of the screen's pixels and its text, into the start's
+  `timeline.jsonl` (in the artifact). A start is stopped as dead when the
+  screen shows a known dead end in consecutive samples (firmware with
+  nothing to start, a Setup error, Setup asking a question, a stop error,
+  Windows' recovery, a desktop without the agent for 8 minutes), when for 12
+  minutes the disk has not grown by 64 MiB and QEMU used under a quarter of
+  one processor, or when for 12 minutes the screen has been pixel-identical
+  and the disk has not grown. The 12 minutes are an estimate of Setup's
+  quietest phase, not a measurement. A missed "press any key to boot from
+  CD" is retried once (reset, keys again); the key loop is 60 s (was 45 s).
+- **Cheap checks before the 8.2 GB download** (`ci/preflight.py`): KVM
+  opens and creates a VM, OVMF present, at least 10 GiB of memory, the
+  tools, free space (44.7 GiB for `roundtrips,controller`: medium 7.7 +
+  installed Windows 30 (estimate) + layers 4 + margin 3; 57.7 GiB for every
+  scenario), and swtpm started by `winvm.Machine._start_tpm` itself, with
+  the same flags, state directory and socket under `/mnt`, its control
+  channel asked for its capabilities. On failure: swtpm's output,
+  `aa-status` and the kernel's AppArmor lines, and the job stops before the
+  download. The AppArmor profile is still unloaded in `ci/host-setup.sh`.
+- **The licence text is the accepted one.** After `terms.py`, `ci/medium.py`
+  compares every licence text in the medium with
+  `ci/accepted-medium.json` and stops the job if it differs; a different ISO
+  is only recorded (Microsoft refreshes the build). Only the abbreviated
+  hashes quoted in section 2.1 are in the repository; the comparison uses
+  their 14 to 16 digits until the full values are filled in.
+- **Evidence survives a stop.** `results.md` is rewritten with every save of
+  `results.json` and once more in an `always()` step; the cleanup step
+  (`always()`) kills any QEMU and swtpm left by a stopped step, then deletes
+  the medium, the disk image and the layers, and writes an error annotation
+  if any is still there. The only upload is `$WORK/out` (never the medium or a disk).
+
 ### 5.0 Synthetic results (measured)
 
 GitHub-hosted Ubuntu 24.04 runner, job `lint` of workflow `exp-dualrun`,

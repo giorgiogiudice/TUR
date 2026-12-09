@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 #
-# The quick job: syntax, SPDX lines, then the synthetic tests (volumes made
+# The quick job: syntax, SPDX lines, unit tests, then the synthetic tests (volumes made
 # with mkfs.ntfs and mkfs.vfat, device-mapper views on loop devices). No KVM
 # and no Microsoft software.
 #
@@ -25,6 +25,9 @@ while IFS= read -r f; do
   fi
 done < <(find "$here" -type f ! -name '*.pyc' ! -path '*/__pycache__/*')
 [ "$missing" = 0 ]
+
+echo "== unit tests (the watchdog's decision, the medium comparison)"
+python3 -B "$here/ci/test_watchdog.py"
 
 echo "== synthetic tests"
 if [ -f "$here/ci/synthetic.py" ]; then
