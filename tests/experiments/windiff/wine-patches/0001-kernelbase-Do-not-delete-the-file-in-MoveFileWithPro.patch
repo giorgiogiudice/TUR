@@ -1,0 +1,91 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+A patch to Wine (https://gitlab.winehq.org/wine/wine), under Wine's licence;
+see README.md and the COPYING.LIB named there. Applied with `git apply`,
+which ignores these lines. Written from what the windiff checks observed on
+Windows through the documented API and from Wine's source; see
+docs/reports/exp-windiff-1.md, section 16.
+
+From 2be2de7ef517664a56d7bf3acc83ed17b8b07a50 Mon Sep 17 00:00:00 2001
+From: TUR experiment <tur-experiment@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:00:00 +0300
+Subject: [PATCH 1/3] kernelbase: Do not delete the file in
+ MoveFileWithProgressW() with a NULL target.
+
+Without MOVEFILE_DELAY_UNTIL_REBOOT a NULL new name deleted the source
+file. On Windows (Server 2025, observed through the documented API by
+the windiff check program) MoveFileW() and MoveFileExW() with a NULL new
+name and no flags fail with ERROR_PATH_NOT_FOUND and leave the file in
+place; MoveFileEx's documentation gives a NULL new name a meaning only
+together with MOVEFILE_DELAY_UNTIL_REBOOT.
+---
+ dlls/kernel32/tests/file.c | 30 ++++++++++++++++++++++++++++++
+ dlls/kernelbase/file.c     |  8 +++++++-
+ 2 files changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/kernel32/tests/file.c b/dlls/kernel32/tests/file.c
+index 877f9e9..f641044 100644
+--- a/dlls/kernel32/tests/file.c
++++ b/dlls/kernel32/tests/file.c
+@@ -6591,6 +6591,35 @@ static void test_move_file(void)
+     SetCurrentDirectoryA( cwd );
+ }
+ 
++static void test_move_file_null_target(void)
++{
++    char temp_path[MAX_PATH], source[MAX_PATH];
++    WCHAR sourceW[MAX_PATH];
++    BOOL ret;
++
++    GetTempPathA( sizeof(temp_path), temp_path );
++    ret = GetTempFileNameA( temp_path, "mvn", 0, source ) != 0;
++    ok( ret, "GetTempFileNameA failed, error %lu\n", GetLastError() );
++    MultiByteToWideChar( CP_ACP, 0, source, -1, sourceW, ARRAY_SIZE(sourceW) );
++
++    /* Without MOVEFILE_DELAY_UNTIL_REBOOT a NULL target is an error, and
++     * the file stays. */
++    SetLastError( 0xdeadbeef );
++    ret = MoveFileW( sourceW, NULL );
++    ok( !ret, "MoveFileW succeeded\n" );
++    ok( GetLastError() == ERROR_PATH_NOT_FOUND, "got error %lu\n", GetLastError() );
++    ok( GetFileAttributesA( source ) != INVALID_FILE_ATTRIBUTES, "source was removed\n" );
++
++    SetLastError( 0xdeadbeef );
++    ret = MoveFileExW( sourceW, NULL, 0 );
++    ok( !ret, "MoveFileExW succeeded\n" );
++    ok( GetLastError() == ERROR_PATH_NOT_FOUND, "got error %lu\n", GetLastError() );
++    ok( GetFileAttributesA( source ) != INVALID_FILE_ATTRIBUTES, "source was removed\n" );
++
++    ret = DeleteFileA( source );
++    ok( ret, "DeleteFileA failed, error %lu\n", GetLastError() );
++}
++
+ static void test_eof(void)
+ {
+     char temp_path[MAX_PATH], filename[MAX_PATH], buffer[20];
+@@ -7088,6 +7117,7 @@ START_TEST(file)
+     test_ReOpenFile();
+     test_hard_link();
+     test_move_file();
++    test_move_file_null_target();
+     test_eof();
+     test_symbolic_link();
+     test_posix_semantics();
+diff --git a/dlls/kernelbase/file.c b/dlls/kernelbase/file.c
+index 7b0f0a6..f2f4c41 100644
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -2664,7 +2664,13 @@ BOOL WINAPI DECLSPEC_HOTPATCH MoveFileWithProgressW( const WCHAR *source, const
+ 
+     if (flag & MOVEFILE_DELAY_UNTIL_REBOOT) return add_boot_rename_entry( source, dest, flag );
+ 
+-    if (!dest) return DeleteFileW( source );
++    /* Only MOVEFILE_DELAY_UNTIL_REBOOT gives a NULL target a meaning (delete
++     * at the next boot); without it the call fails and the file is kept. */
++    if (!dest)
++    {
++        SetLastError( ERROR_PATH_NOT_FOUND );
++        return FALSE;
++    }
+ 
+     /* check if we are allowed to rename the source */
+ 

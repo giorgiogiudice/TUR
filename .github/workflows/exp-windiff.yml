@@ -39,6 +39,13 @@ on:
           - reduced
           - full
         default: reduced
+      queue:
+        description: "With scope full: all applies the fix queue (wine-patches/series); none measures Wine master alone"
+        type: choice
+        options:
+          - all
+          - none
+        default: all
 
 permissions:
   contents: read
@@ -56,12 +63,14 @@ env:
   # same pin as windows-drivers.yml.
   FEDORA_IMAGE: registry.fedoraproject.org/fedora:45@sha256:fa773d10382c082ff2cccaf7982a5c162f11f296f91274b994357f2d3d473770
   WINDIFF_ONLY: ${{ github.event.inputs.only }}
+  WINDIFF_QUEUE: ${{ github.event.inputs.queue }}
 
 jobs:
   build:
     name: Check programs (mingw-w64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # About 1 minute (run 48320467667: 42 s).
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -85,7 +94,9 @@ jobs:
     name: Windows (the oracle)
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 45
+    # About 2 minutes (run 48320467667: 1 min 39 s); the step's limit leaves
+    # time to upload what was measured.
+    timeout-minutes: 20
     steps:
       # Only this experiment's directory, and by hand: the repository holds
       # a file name Windows cannot create (a device-manager fixture with ':'
@@ -107,6 +118,8 @@ jobs:
           git log -1 --format='%H %s'
           ls tests/experiments/windiff
 
+      # By name: the artifact's files land directly in path (manifest.txt
+      # at its top, as run.py expects).
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: windiff-bin
@@ -146,7 +159,7 @@ jobs:
       # what was measured (run.py rewrites its results after every group).
       - name: Run the checks on Windows
         shell: pwsh
-        timeout-minutes: 35
+        timeout-minutes: 15
         run: |
           $only = @()
           if ($env:WINDIFF_ONLY) { $only = @('--only', $env:WINDIFF_ONLY) }
@@ -165,7 +178,9 @@ jobs:
     name: Fedora 45's Wine
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # About 7 minutes (run 48320467667: 6 min 28 s without the console
+    # groups); a console group that hangs costs run.py's --timeout once.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -175,11 +190,11 @@ jobs:
           path: ${{ runner.temp }}/wf/bin
 
       - name: Run the checks under Fedora 45's Wine
-        timeout-minutes: 35
+        timeout-minutes: 25
         run: |
           docker run --rm -e WINDIFF_ONLY -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/wf:/work" \
             "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/wine-fedora.sh
-          { echo '### Fedora 45 Wine'; echo '```'; cat "$RUNNER_TEMP/wf/evidence/versions-fedora.txt"; tail -n 1 "$RUNNER_TEMP/wf/evidence/run-fedora.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### Fedora 45 Wine'; echo '```'; cat "$RUNNER_TEMP/wf/evidence/versions-fedora.txt"; tail -n 1 "$RUNNER_TEMP/wf/evidence/run-fedora.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
@@ -187,48 +202,23 @@ jobs:
           name: windiff-wine-fedora
           path: ${{ runner.temp }}/wf/evidence/
 
-  # The first build of the pinned Wine takes most of an hour. It needs
-  # nothing from the other jobs, so it starts with them and leaves the tree
-  # in the cache for wine-master; when the tree is already there it does
-  # nothing.
-  wine-tree:
-    name: Wine master's build tree (cached)
-    if: inputs.scope == 'full'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        id: tree
-        with:
-          path: ${{ runner.temp }}/wm/winebuild
-          key: windiff-wine-${{ hashFiles('tests/experiments/windiff/ci/wine-pin.sh', 'tests/experiments/windiff/ci/wine-build.sh') }}
-          restore-keys: windiff-wine-
-
-      - name: Build Wine master, unpatched
-        if: steps.tree.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/wm"
-          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/wm:/work" \
-            "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/wine-build.sh; status=$?
-          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/wm" || true
-          { echo '### Wine build tree'; echo '```'; cat "$RUNNER_TEMP/wm/evidence/toolchain-wine.txt" "$RUNNER_TEMP/wm/evidence/winebuild-size.txt" "$RUNNER_TEMP/wm/evidence/wine-version-build.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
-          exit $status
-
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: failure()
-        with:
-          name: windiff-wine-tree-logs
-          path: ${{ runner.temp }}/wm/evidence/
-          if-no-files-found: ignore
-
+  # Wine master, built here at the pin, before and after the fix queue.
+  # One job does it all: the tree is built once (16 minutes cold in run
+  # 43540505208), the queue is applied to that tree and only what it
+  # touches is rebuilt. Run 43540505208 had a separate job for the tree and
+  # handed it over through the cache; its save took 6 s and wine-master
+  # built everything again (an inference from the times: the logs expired).
+  # The tree and its compiler cache are still saved at the end, for the
+  # next run.
   wine-master:
     name: Wine master, before and after the fix queue
-    needs: [build, wine-tree]
+    needs: build
     if: inputs.scope == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # Realistic about 45 minutes, cold: build 16-20, checks 7 (twice), the
+    # queue's two incremental builds and test runs 8, cache save 3-5. The
+    # step's limit leaves time for the uploads and the cache.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -237,21 +227,35 @@ jobs:
           name: windiff-bin
           path: ${{ runner.temp }}/wm/bin
 
-      # The unpatched build tree of the pinned Wine, and a compiler cache
-      # for the day the pin moves.
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      # The unpatched build tree of the pinned Wine and its compiler cache;
+      # an older tree (another pin or build script) still brings ccache.
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: tree
         with:
           path: ${{ runner.temp }}/wm/winebuild
           key: windiff-wine-${{ hashFiles('tests/experiments/windiff/ci/wine-pin.sh', 'tests/experiments/windiff/ci/wine-build.sh') }}
           restore-keys: windiff-wine-
 
       - name: Build Wine master, run the checks, apply the fix queue, run them again
+        timeout-minutes: 90
         run: |
-          docker run --rm -e WINDIFF_ONLY -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/wm:/work" \
-            "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/wine-master.sh; status=$?
+          mkdir -p "$RUNNER_TEMP/wm"
+          # The step runs with -e: a failing docker run must not skip the
+          # chown and the summary below.
+          status=0
+          docker run --rm --name windiff-wm -e WINDIFF_ONLY -e WINDIFF_QUEUE -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/wm:/work" \
+            "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/wine-master.sh || status=$?
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/wm" || true
           cat "$RUNNER_TEMP/wm/evidence/wine-master.md" >> "$GITHUB_STEP_SUMMARY" || true
           exit $status
+
+      # After a timeout the container would still be running.
+      - name: Stop the container
+        if: always()
+        run: |
+          docker kill windiff-wm 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/wm" || true
+          du -sh "$RUNNER_TEMP/wm/winebuild"/* 2>/dev/null || true
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
@@ -269,12 +273,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: always() && steps.tree.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        with:
+          path: ${{ runner.temp }}/wm/winebuild
+          key: windiff-wine-${{ hashFiles('tests/experiments/windiff/ci/wine-pin.sh', 'tests/experiments/windiff/ci/wine-build.sh') }}
+
   winetests-windows:
     name: The queue's conformance tests on Windows
     needs: wine-master
     if: inputs.scope == 'full'
     runs-on: windows-latest
-    timeout-minutes: 45
+    # A few minutes: two of Wine's test programs (kernel32's file and
+    # process tests, whole) and the checkout.
+    timeout-minutes: 20
     steps:
       # Only this experiment's directory, and by hand: the repository holds
       # a file name Windows cannot create (a device-manager fixture with ':'
@@ -296,6 +310,8 @@ jobs:
           git log -1 --format='%H %s'
           ls tests/experiments/windiff
 
+      # By name: the artifact's files land directly in path (tests.txt at
+      # its top).
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         continue-on-error: true
         with:
@@ -303,6 +319,7 @@ jobs:
           path: ${{ runner.temp }}/winetests
 
       - name: Run Wine's test programs (built from the patched tree) on Windows
+        timeout-minutes: 15
         run: |
           dir="$(cygpath -u "$RUNNER_TEMP")/winetests"
           if [ ! -s "$dir/tests.txt" ]; then
@@ -310,13 +327,23 @@ jobs:
             mkdir -p "$dir"; echo "no tests" > "$dir/none.txt"
             exit 0
           fi
+          # Git's coreutils timeout, never Windows' timeout.exe of the same name.
+          tmo=()
+          [ -x /usr/bin/timeout ] && tmo=(/usr/bin/timeout 180)
           mkdir -p "$dir/cwd"
           while read -r exe name file; do
             [ -n "$exe" ] || continue
-            (cd "$dir/cwd" && timeout 900 "../$exe" "$name" > "../$exe.$name.windows.txt" 2>&1; echo "exit status $?" >> "../$exe.$name.windows.txt")
-            tail -n 3 "$dir/$exe.$name.windows.txt"
+            out="$dir/$exe.$name.windows.txt"
+            # A test program exits with its number of failures, and the step
+            # runs with -e: keep the status instead of stopping the loop.
+            # stdin from /dev/null: the loop reads tests.txt from it.
+            rc=0
+            (cd "$dir/cwd" && "${tmo[@]}" "../$exe" "$name") < /dev/null > "$out" 2>&1 || rc=$?
+            echo "exit status $rc" >> "$out"
+            tail -n 3 "$out" || true
           done < "$dir/tests.txt"
-          python -I tests/experiments/windiff/winetest_report.py "$(cygpath -w "$dir")" windows | tee -a "$GITHUB_STEP_SUMMARY"
+          python -I tests/experiments/windiff/winetest_report.py "$(cygpath -w "$dir")" windows > "$dir/report-windows.md"
+          cat "$dir/report-windows.md" >> "$GITHUB_STEP_SUMMARY"
           rm -f "$dir"/*.exe
           rm -rf "$dir/cwd"
 
@@ -333,7 +360,9 @@ jobs:
   harvest:
     name: What real applications hit in Wine
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # About 3 minutes (run 48320467667); installers have their own limits
+    # in ci/harvest.sh.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -347,8 +376,10 @@ jobs:
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/hv"
+          # -e: "cmd; status=$?" would never reach the chown when cmd fails.
+          status=0
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/hv:/work" \
-            "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/harvest.sh; status=$?
+            "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/harvest.sh || status=$?
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/hv" || true
           exit $status
 
@@ -380,9 +411,16 @@ jobs:
           pattern: windiff-*
           path: ${{ runner.temp }}/art
 
+      - name: Self-test of the comparison scripts
+        continue-on-error: true
+        run: python3 -I tests/experiments/windiff/test_windiff.py
+
       - name: Compare
         run: |
           art="$RUNNER_TEMP/art"; out="$RUNNER_TEMP/report"; mkdir -p "$out"
+          # With a pattern every artifact gets its own directory (there are
+          # always several here: windiff-bin and windiff-windows at least).
+          ls "$art" || true
           ref="$art/windiff-windows/results-windows.json"
           [ -s "$ref" ] || { echo "No Windows results: nothing to compare." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
           args=(--ref "windows=$ref")
@@ -399,12 +437,15 @@ jobs:
           # written (run 48320467667). Only a missing Windows result above, or
           # diff.py itself failing, may fail it.
           {
+            echo "Commit: ${GITHUB_SHA} (run ${GITHUB_RUN_ID}, scope ${{ inputs.scope }}, queue ${{ inputs.queue }})"
+            echo
             cat "$out/summary.md"
             echo '### Machines'; echo '```'
             cat "$art/windiff-windows/windows-version.txt" "$art/windiff-wine-fedora/versions-fedora.txt" 2>/dev/null || true
             cat "$art/windiff-wine-master/wine-version-build.txt" 2>/dev/null || true
             echo '```'
             cat "$art/windiff-wine-master/wine-master.md" 2>/dev/null || true
+            cat "$art/windiff-winetests-windows/report-windows.md" 2>/dev/null || true
           } | tee "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
           head -c 400000 "$out/differences.md" >> "$GITHUB_STEP_SUMMARY"
 

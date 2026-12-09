@@ -5,6 +5,7 @@
  * alternate data streams, path normalisation, temporary names, volumes.
  */
 #include "wd.h"
+#include <wctype.h>
 
 typedef struct { USHORT Length, MaximumLength; WCHAR *Buffer; } wd_ustr;
 static LONG (WINAPI *pRtlDosPathNameToNtPathName_U_WithStatus)(const WCHAR *, wd_ustr *, WCHAR **, void *);
@@ -365,7 +366,20 @@ static void g_streams(void)
     wd_emit("attr-after-stream-delete", "%s", wd_attr(L"s.txt"));
     EMIT_B("DeleteFile-default-stream-by-name", DeleteFileW(L"moved.txt::$DATA"));
     wd_emit("attr-after-default-stream-delete", "%s", wd_attr(L"moved.txt"));
-    CreateDirectoryW(L"d", NULL);
+    /* Run 48320467667: "ok", then e=80 in the second run, although "listing"
+     * showed no d. Say whether d was made here and what streams it has. */
+    EMIT_B("mkdir-for-stream", CreateDirectoryW(L"d", NULL));
+    h = FindFirstStreamW(L"d", FindStreamInfoStandard, &sd, 0);
+    if (h == INVALID_HANDLE_VALUE) wd_emit("streams-of-new-directory", "e=%lu", GetLastError());
+    else
+    {
+        len = 0;
+        do len += _snprintf(list + len, 120, "%s(%lu) ", wd_u8(sd.cStreamName), sd.StreamSize.LowPart);
+        while (len < 400 && FindNextStreamW(h, &sd));
+        list[len] = 0;
+        wd_emit("streams-of-new-directory", "%s", list);
+        FindClose(h);
+    }
     h = wd_open(L"d:alt", GENERIC_WRITE, WD_RWD, CREATE_NEW, 0);
     EMIT_H("create-stream-on-directory", h); CLOSE(h);
     h = wd_open(L"d::$INDEX_ALLOCATION", GENERIC_READ, WD_RWD, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
@@ -580,6 +594,30 @@ static void g_pathcch(void)
 
 /* ---- temporary names, volumes, drives --------------------------------- */
 
+/* What a temporary name made from the clock looks like, without the
+ * clock: directory, prefix, suffix, whether the middle is the returned
+ * number in hexadecimal, and whether the file exists. Run 48320467667
+ * printed the name itself, which differs between two runs. */
+static void temp_name_form(const char *id, UINT u, DWORD e, const WCHAR *path)
+{
+    const WCHAR *name, *end;
+    WCHAR mid[16];
+    int i, len, hex = 1;
+
+    if (!u) { wd_emit(id, "e=%lu", e); return; }
+    name = wcsrchr(path, '\\');
+    name = name ? name + 1 : path;
+    len = lstrlenW(name);
+    end = name + len;
+    if (len < 6 || len - 6 > 8) { wd_emit(id, "ok unexpected-length=%d", len); return; }
+    memcpy(mid, name + 2, (len - 6) * sizeof(WCHAR));
+    mid[len - 6] = 0;
+    for (i = 0; mid[i]; i++) if (!iswxdigit(mid[i])) hex = 0;
+    wd_emit(id, "ok dir=%s prefix=%s suffix=%s hex=%d matches=%d exists=%d", wd_u8n(path, (int)(name - path)),
+            wd_u8n(name, 2), wd_u8(end - 4), hex && mid[0], hex && mid[0] && wcstoul(mid, NULL, 16) == u,
+            GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
+}
+
 static void g_volume(void)
 {
     WCHAR buf[600], name[300], fs[64];
@@ -638,7 +676,7 @@ static void g_volume(void)
     u = GetTempFileNameW(L".", L"ab", 0x12345, buf); e = GetLastError();
     wd_emit("GetTempFileName.unique-17-bits", u ? "ok %u %s" : "e=%lu", u ? u : (UINT)e, wd_u8(buf));
     u = GetTempFileNameW(L".", L"ab", 0x10000, buf); e = GetLastError();
-    wd_emit("GetTempFileName.unique-0x10000", u ? "ok %u %s" : "e=%lu", u ? u : (UINT)e, wd_u8(buf));
+    temp_name_form("GetTempFileName.unique-0x10000", u, e, buf);
     u = GetTempFileNameW(L".", NULL, 7, buf); e = GetLastError();
     wd_emit("GetTempFileName.null-prefix", u ? "ok %u %s" : "e=%lu", u ? u : (UINT)e, wd_u8(buf));
     u = GetTempFileNameW(L".", L"", 7, buf); e = GetLastError();

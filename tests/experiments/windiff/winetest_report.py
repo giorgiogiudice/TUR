@@ -19,6 +19,11 @@ import re
 import sys
 
 
+# The last line of a test program's run (include/wine/test.h); Wine 7.x added
+# the flaky count, which the first version of this pattern did not allow.
+SUMMARY = re.compile(r"\d+ tests executed \(\d+ marked as todo, (?:\d+ as flaky, )?\d+ failures?\), \d+ skipped\.")
+
+
 def added_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
     ranges: dict[str, list[tuple[int, int]]] = {}
     current = None
@@ -69,7 +74,7 @@ def main() -> int:
                     in_added.append(line.strip())
             elif inside:
                 todo_ok.append(line.strip())
-        summary = re.findall(r"\d+ tests executed \(\d+ marked as todo, \d+ failures?\), \d+ skipped\.", text)
+        summary = SUMMARY.findall(text)
         print(f"| {exe} {name} | {added} | {summary[-1] if summary else 'no summary line (crash or timeout)'} | "
               f"{len(failures)} | {len(in_added)} | {len(todo_ok)} |")
         report.append({"test": f"{exe} {name}", "ran": True, "summary": summary[-1] if summary else None,

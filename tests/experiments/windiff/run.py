@@ -3,7 +3,7 @@
 """Runs the windiff check programs and records what each check observed.
 
     run.py --bin DIR --root ROOT --out results.json --label NAME
-           [--wine WINE [--wineserver WINESERVER]] [--repeat 2] [--timeout 300] [--only prog.group,...]
+           [--wine WINE [--wineserver WINESERVER]] [--repeat 2] [--timeout 120] [--only prog.group,...]
 
 DIR holds the programs checks/build.sh made (manifest.txt names them). ROOT
 is the directory that is drive C: for the programs: `C:\\` on Windows, the
@@ -14,7 +14,8 @@ sees is the same string on every machine.
 With --wine the programs are started through that Wine (WINEPREFIX must be
 set); without it they are started directly, which is what the Windows job
 does. Every group is run --repeat times; a check whose value changes between
-runs on one machine is marked unstable and is not compared.
+runs on one machine is marked unstable and is not compared. A group that hit
+the time limit is not run again (one hang costs one --timeout, not two).
 
 Each program is started through wdlaunch.exe, which gives it a console
 without a window and a job that is closed when the launcher is killed.
@@ -23,8 +24,14 @@ The output is one JSON document:
   {"label", "platform", "groups": {"prog.group": {"status", "rc", "seconds"}},
    "checks": {"prog.group.check": {"v": "...", "unstable": false}}}
 status is ok, crash (the program ended without finishing the group; rc is
-its exit code) or timeout. Standard error of every run is kept under
-<out>.logs/.
+its exit code; "crash_after" is the last check it reported before an
+unhandled exception, from the line wd.h prints then) or timeout. Standard
+error of every run, and of each program's --list, is kept under <out>.logs/.
+
+A program's checks are named after what the program passes to wd_main, not
+after its file: the console program is wdcon.exe (a file called con.exe is
+the CON device under Wine's pre-Windows-11 rule, run 48320467667) and its
+checks, groups, logs and scratch directories are still "con".
 """
 
 from __future__ import annotations
@@ -38,6 +45,13 @@ import shutil
 import subprocess
 import sys
 import time
+
+# Program file -> the name its checks carry (see the docstring).
+NAMES = {"wdcon.exe": "con"}
+
+
+def name_of(prog: str) -> str:
+    return NAMES.get(prog.lower(), prog[:-4])
 
 
 def helper(cmd: list[str], timeout: int = 60) -> None:
@@ -116,12 +130,16 @@ class Runner:
                 helper([self.server, "-p"])
         return status, proc.returncode, out, err, time.time() - started
 
-    def groups(self, prog: str) -> list[str]:
-        _status, _rc, out, _err, _secs = self.run(prog, ["--list"], self.scratch, 120)
-        return [line.strip() for line in out.decode(errors="replace").splitlines() if line.strip()]
+    def groups(self, prog: str):
+        status, rc, out, err, _secs = self.run(prog, ["--list"], self.scratch, 120)
+        name = name_of(prog)
+        (self.logs / f"{name}.list.stderr.txt").write_bytes(err[-400000:])
+        (self.logs / f"{name}.list.stdout.txt").write_bytes(out[-400000:])
+        names = [line.strip() for line in out.decode(errors="replace").splitlines() if line.strip()]
+        return names, status, rc
 
     def group(self, prog: str, group: str, rep: int):
-        name = prog[:-4]
+        name = name_of(prog)
         cwd = self.scratch / f"{name}-{group}"
         remove_tree(cwd)
         cwd.mkdir(parents=True)
@@ -130,6 +148,7 @@ class Runner:
         (self.logs / f"{name}.{group}.{rep}.stdout.txt").write_bytes(out[-2000000:])
         checks: dict[str, str] = {}
         done = False
+        crash = None
         for line in out.decode("utf-8", errors="replace").splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -140,6 +159,8 @@ class Runner:
                 continue
             if "done" in record:
                 done = True
+            elif "crash" in record:
+                crash = record
             elif "id" in record:
                 key, n = record["id"], 2
                 while key in checks:
@@ -149,7 +170,11 @@ class Runner:
         if status is None:
             status = "ok" if done and rc == 0 else "crash"
         remove_tree(cwd)
-        return {"status": status, "rc": rc, "seconds": round(secs, 2)}, checks
+        info = {"status": status, "rc": rc, "seconds": round(secs, 2)}
+        if crash:
+            info["exception"] = str(crash.get("crash", ""))
+            info["crash_after"] = str(crash.get("after", ""))
+        return info, checks
 
 
 def main() -> int:
@@ -161,7 +186,7 @@ def main() -> int:
     ap.add_argument("--wine")
     ap.add_argument("--wineserver")
     ap.add_argument("--repeat", type=int, default=2)
-    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--only", default="")
     args = ap.parse_args()
 
@@ -192,17 +217,23 @@ def main() -> int:
         out.write_text(text, encoding="utf-8")
 
     for prog in programs:
-        names = runner.groups(prog)
+        name = name_of(prog)
+        names, status, rc = runner.groups(prog)
         if not names:
-            result["groups"][prog[:-4] + ".(list)"] = {"status": "crash", "rc": None, "seconds": 0}
-            print(f"{prog}: could not list its groups", flush=True)
+            result["groups"][name + ".(list)"] = {"status": status or "crash", "rc": rc, "seconds": 0}
+            print(f"{prog}: could not list its groups (rc={rc}, status={status or 'crash'}; "
+                  f"stderr in {name}.list.stderr.txt)", flush=True)
             save()
             continue
         for group in names:
-            full = f"{prog[:-4]}.{group}"
-            if only and full not in only and prog[:-4] not in only:
+            full = f"{name}.{group}"
+            if only and full not in only and name not in only:
                 continue
-            runs = [runner.group(prog, group, rep) for rep in range(args.repeat)]
+            runs = []
+            for rep in range(args.repeat):
+                runs.append(runner.group(prog, group, rep))
+                if runs[-1][0]["status"] == "timeout":
+                    break
             info, checks = runs[0]
             info["statuses"] = [r[0]["status"] for r in runs]
             # the worst status of the repeats is the group's status

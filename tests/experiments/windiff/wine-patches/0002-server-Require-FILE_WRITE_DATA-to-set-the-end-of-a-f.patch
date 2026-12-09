@@ -1,0 +1,100 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+A patch to Wine (https://gitlab.winehq.org/wine/wine), under Wine's licence;
+see README.md and the COPYING.LIB named there. Applied with `git apply`,
+which ignores these lines. Written from what the windiff checks observed on
+Windows through the documented API and from Wine's source; see
+docs/reports/exp-windiff-1.md, section 16.
+
+From 2c0855edf1e4595cdcafede00b7a8bb7dd3270d1 Mon Sep 17 00:00:00 2001
+From: TUR experiment <tur-experiment@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:00:00 +0300
+Subject: [PATCH 2/3] server: Require FILE_WRITE_DATA to set the end of a file.
+
+SetEndOfFile() and NtSetInformationFile(FileEndOfFileInformation)
+truncated a file through a handle opened for reading, for appending
+only (FILE_APPEND_DATA) or for DELETE only. NtSetInformationFile's
+documentation says the caller must have opened the file with
+FILE_WRITE_DATA for FileEndOfFileInformation, and Windows (Server 2025,
+observed by the windiff check programs) fails such calls with
+ERROR_ACCESS_DENIED and keeps the file's size.
+---
+ dlls/kernel32/tests/file.c | 46 ++++++++++++++++++++++++++++++++++++++
+ server/fd.c                |  1 +
+ 2 files changed, 47 insertions(+)
+
+diff --git a/dlls/kernel32/tests/file.c b/dlls/kernel32/tests/file.c
+index f641044..d7164c2 100644
+--- a/dlls/kernel32/tests/file.c
++++ b/dlls/kernel32/tests/file.c
+@@ -6823,6 +6823,51 @@ static void test_eof(void)
+     ok(ret, "failed to delete %s, error %lu\n", debugstr_a(filename), GetLastError());
+ }
+ 
++static void test_eof_access(void)
++{
++    static const DWORD access[] = {GENERIC_READ, FILE_APPEND_DATA, DELETE};
++    char temp_path[MAX_PATH], filename[MAX_PATH];
++    WIN32_FILE_ATTRIBUTE_DATA data;
++    unsigned int i;
++    HANDLE file;
++    DWORD size;
++    BOOL ret;
++
++    GetTempPathA(sizeof(temp_path), temp_path);
++    GetTempFileNameA(temp_path, "eof", 0, filename);
++
++    file = CreateFileA(filename, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
++    ok(file != INVALID_HANDLE_VALUE, "failed to create file, error %lu\n", GetLastError());
++    ret = WriteFile(file, "0123456789", 10, &size, NULL);
++    ok(ret && size == 10, "failed to write, error %lu\n", GetLastError());
++    CloseHandle(file);
++
++    /* Setting the end of file needs FILE_WRITE_DATA; FILE_APPEND_DATA is not enough. */
++    for (i = 0; i < ARRAY_SIZE(access); ++i)
++    {
++        winetest_push_context("access %#lx", access[i]);
++
++        file = CreateFileA(filename, access[i], FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                           NULL, OPEN_EXISTING, 0, 0);
++        ok(file != INVALID_HANDLE_VALUE, "failed to open file, error %lu\n", GetLastError());
++        SetFilePointer(file, 2, NULL, FILE_BEGIN);
++        SetLastError(0xdeadbeef);
++        ret = SetEndOfFile(file);
++        ok(!ret, "SetEndOfFile succeeded\n");
++        ok(GetLastError() == ERROR_ACCESS_DENIED, "got error %lu\n", GetLastError());
++        CloseHandle(file);
++
++        ret = GetFileAttributesExA(filename, GetFileExInfoStandard, &data);
++        ok(ret, "failed to get attributes, error %lu\n", GetLastError());
++        ok(data.nFileSizeLow == 10, "got size %lu\n", data.nFileSizeLow);
++
++        winetest_pop_context();
++    }
++
++    ret = DeleteFileA(filename);
++    ok(ret, "failed to delete %s, error %lu\n", debugstr_a(filename), GetLastError());
++}
++
+ static void test_symbolic_link(void)
+ {
+     WCHAR temp_path[MAX_PATH], path[MAX_PATH], path2[MAX_PATH], expect_path[MAX_PATH];
+@@ -7119,6 +7164,7 @@ START_TEST(file)
+     test_move_file();
+     test_move_file_null_target();
+     test_eof();
++    test_eof_access();
+     test_symbolic_link();
+     test_posix_semantics();
+ }
+diff --git a/server/fd.c b/server/fd.c
+index 7384cf0..6449299 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -3028,6 +3028,7 @@ static unsigned int get_set_info_class_access( unsigned int class )
+     switch (class)
+     {
+         case FilePipeInformation: return FILE_WRITE_ATTRIBUTES;
++        case FileEndOfFileInformation: return FILE_WRITE_DATA;
+         default: return 0;
+     }
+ }

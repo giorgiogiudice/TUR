@@ -42,6 +42,7 @@ static const char *wd_exe = "?";
 static char wd_group[64] = "?";
 static WCHAR wd_cwd[600];
 static WCHAR wd_self[600];
+static char wd_last_id[200];   /* the last check reported, for a crash line */
 
 static void wd_write(const char *s, int n)
 {
@@ -71,6 +72,9 @@ static void wd_emit(const char *check, const char *fmt, ...)
     }
     line[n++] = '"'; line[n++] = '}'; line[n++] = '\n';
     wd_write(line, n);
+    for (i = 0; check[i] && i < (int)sizeof(wd_last_id) - 1; i++)
+        wd_last_id[i] = (check[i] == '"' || check[i] == '\\' || (unsigned char)check[i] < 0x20) ? '?' : check[i];
+    wd_last_id[i] = 0;
 }
 
 /* UTF-8 copy of a wide string, in one of eight rotating buffers. */
@@ -313,6 +317,42 @@ static BOOL wd_run(const WCHAR *cmdline, DWORD *code)
 
 struct wd_group_def { const char *name; void (*fn)(void); };
 
+/* Checks that may crash the whole program on one of the machines (a NULL
+ * the API does not check, run 48320467667) run in a child copy of the
+ * program, `prog --guard GROUP NAME`, so that one crash does not hide the
+ * rest of the group. A program that has such checks points wd_guards at
+ * their table before calling wd_main. */
+static const struct wd_group_def *wd_guards;
+
+/* Runs the guard NAME; its lines go to our output. If the child dies,
+ * CHECK gets the value "crash=0x<exit code>" (0xfffffffe: it hung). */
+static void wd_guarded(const char *name, const char *check)
+{
+    static WCHAR cmd[1500];
+    WCHAR wname[100], wgroup[64];
+    DWORD code;
+
+    MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 99);
+    wname[99] = 0;
+    MultiByteToWideChar(CP_UTF8, 0, wd_group, -1, wgroup, 63);
+    wgroup[63] = 0;
+    _snwprintf(cmd, 1490, L"\"%ls\" --guard %ls %ls", wd_self, wgroup, wname);
+    cmd[1490] = 0;
+    if (!wd_run_env(NULL, cmd, 0, NULL, NULL, 30000, &code)) wd_emit(check, "guard-not-started e=%lu", GetLastError());
+    else if (code) wd_emit(check, "crash=0x%08lx", code);
+}
+
+/* A crash anywhere else still ends the program (that is what is being
+ * observed), but says after which check, for the runner's record. */
+static LONG WINAPI wd_crash_filter(EXCEPTION_POINTERS *ep)
+{
+    char line[300];
+    int n = _snprintf(line, sizeof(line) - 2, "{\"crash\":\"0x%08lx\",\"after\":\"%s\"}\n",
+                      ep->ExceptionRecord->ExceptionCode, wd_last_id);
+    if (n > 0) wd_write(line, n);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 /* Called from wmain. `child` handles `prog --child MODE GROUP args...`
  * (argv[2] is the mode, argv[3] the group the lines belong to). */
 static int wd_main(const char *exe, const struct wd_group_def *groups, int argc, WCHAR **argv,
@@ -340,6 +380,21 @@ static int wd_main(const char *exe, const struct wd_group_def *groups, int argc,
         WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, wd_group, sizeof(wd_group) - 1, NULL, NULL);
         return child(argc, argv);
     }
+    if (argc >= 4 && !wcscmp(argv[1], L"--guard") && wd_guards)
+    {
+        char name[100] = {0};
+        WideCharToMultiByte(CP_UTF8, 0, argv[2], -1, wd_group, sizeof(wd_group) - 1, NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, name, sizeof(name) - 1, NULL, NULL);
+        for (i = 0; wd_guards[i].name; i++)
+        {
+            if (strcmp(wd_guards[i].name, name)) continue;
+            wd_guards[i].fn();
+            return 0;
+        }
+        wd_emit("_guard.unknown", "%s", name);
+        return 4;
+    }
+    SetUnhandledExceptionFilter(wd_crash_filter);
     if (argc >= 3 && !wcscmp(argv[1], L"--run"))
     {
         if (!wd_scratch_ok())

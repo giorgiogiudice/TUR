@@ -25,6 +25,8 @@ import urllib.request
 import wave
 
 WANTED = ["7zip-exe", "notepadpp-zip", "putty-exe", "innosetup", "vlc-nsis"]
+# What Wine's own prefix puts under Program Files (lower case): not an application's.
+WINE_OWN = {"common files", "internet explorer", "windows nt", "windows media player"}
 
 
 def fetch(apps_json: str, dest: str) -> int:
@@ -105,24 +107,39 @@ def apiset_host(dll: str, apisets: dict[str, str]):
     return None
 
 
-def imports_of(path: pathlib.Path):
-    try:
-        text = subprocess.run(["x86_64-w64-mingw32-objdump", "-p", str(path)], capture_output=True, text=True,
-                              errors="replace", timeout=120).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return []
+def parse_imports(text: str):
+    """(dll, function) for every import by name in `objdump -p` output.
+
+    binutils prints an entry as "\\tVMA  <none>  HINT  NAME[\\tBOUND]" (hint in
+    hexadecimal; bfd/peXXigen.c, pe_print_idata) and an import by ordinal as
+    "\\tVMA  ORDINAL  <none> <none>"; older versions printed "\\tVMA\\t HINT  NAME".
+    Run 48320467667's parser knew only the old form and found nothing.
+    """
     found, dll = [], None
     for line in text.splitlines():
         match = re.match(r"^\s*DLL Name: (\S+)", line)
         if match:
             dll = match.group(1).lower()
             continue
-        if line.startswith("The Export Tables") or line.startswith("The Function Table"):
+        if line and not line[0].isspace():  # a new section ("The Export Tables", ...)
             dll = None
-        match = re.match(r"^\t[0-9a-f]+\t\s*\d+\s+([A-Za-z_?@$][\w?@$]*)\s*$", line)
-        if match and dll:
+            continue
+        if not dll:
+            continue
+        match = (re.match(r"^\t[0-9a-fA-F]+\s+(?:<none>|\d+)\s+(?:[0-9a-fA-F]+|<none>)\s+(\S+)", line) or
+                 re.match(r"^\t[0-9a-fA-F]+\t\s*\d+\s+(\S+)\s*$", line))
+        if match and match.group(1) != "<none>":
             found.append((dll, match.group(1)))
     return found
+
+
+def imports_of(path: pathlib.Path):
+    try:
+        text = subprocess.run(["x86_64-w64-mingw32-objdump", "-p", str(path)], capture_output=True, text=True,
+                              errors="replace", timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return parse_imports(text)
 
 
 def report(logs: str, drive_c: str, specs: str, out: str) -> int:
@@ -169,6 +186,9 @@ def report(logs: str, drive_c: str, specs: str, out: str) -> int:
     for path in root.rglob("*"):
         rel = path.relative_to(root).as_posix().lower()
         if rel.startswith("windows/") or rel.startswith("users/") or rel.startswith("programdata/"):
+            continue
+        parts = rel.split("/")
+        if parts[0].startswith("program files") and len(parts) > 1 and parts[1] in WINE_OWN:
             continue
         if path.suffix.lower() in (".exe", ".dll") and path.is_file():
             files.append(path)

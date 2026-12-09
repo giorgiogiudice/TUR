@@ -18,7 +18,7 @@ mkdir -p "${out}"
 
 cflags=(-O1 -g0 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-format -municode -fno-ident)
 failed=0
-for prog in fsbasic fsname proc con fuzz; do
+for prog in fsbasic fsname proc wdcon fuzz; do
     echo "== ${prog}" >>"${out}/build.log"
     if x86_64-w64-mingw32-gcc "${cflags[@]}" -o "${out}/${prog}.exe" "${here}/${prog}.c" -lshell32 >>"${out}/build.log" 2>&1; then
         echo "${prog}.exe" >>"${out}/manifest.txt"

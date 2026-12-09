@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 */
 /*
- * windiff: the child program proc.exe and con.exe start. What it does is
+ * windiff: the child program proc.exe and wdcon.exe start. What it does is
  * chosen by environment variables, so that its command line is free to be
  * the thing under test:
  *

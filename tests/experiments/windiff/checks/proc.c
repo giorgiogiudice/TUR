@@ -209,7 +209,7 @@ static void g_resolve(void)
     resolve("trailing-backslash", NULL, L"prog.exe\\", NULL);
     resolve("missing", NULL, L"nofile arg", NULL);
     resolve("missing-directory", NULL, L"nodir\\prog.exe", NULL);
-    resolve("both-null", NULL, NULL, NULL);
+    wd_guarded("both-null", "both-null.start");  /* crashed Wine 11.23: one crash hid 60 checks */
     resolve("empty-command-line", NULL, L"", NULL);
     resolve("only-spaces", NULL, L"   ", NULL);
     resolve("text-file-exe", NULL, L"notexe.exe", NULL);
@@ -380,7 +380,7 @@ static void g_env(void)
     n = GetEnvironmentVariableW(L"=WDX", buf, 100);
     wd_emit("get-name-starting-with-equals", "%lu", n);
     EMIT_B("set-empty-name", SetEnvironmentVariableW(L"", L"1"));
-    EMIT_B("set-null-name", SetEnvironmentVariableW(NULL, L"1"));
+    wd_guarded("set-null-name", "set-null-name");  /* crashed Windows: 74 checks had no reference */
     EMIT_B("set-value-with-equals", SetEnvironmentVariableW(L"WD_EQ", L"a=b=c"));
     EMIT_B("set-name-with-space", SetEnvironmentVariableW(L"WD SPACE", L"1"));
     EMIT_B("set-name-lower-then-upper", (SetEnvironmentVariableW(L"wd_case", L"1"), SetEnvironmentVariableW(L"WD_CASE", L"2")));
@@ -563,8 +563,6 @@ static void g_startup(void)
     HANDLE file, nul;
     SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
     WCHAR title[] = L"My Title", desktop[] = L"WinSta0\\Default";
-    static WCHAR cmd[700];
-    PROCESS_INFORMATION pi;
 
     init();
     CreateDirectoryW(L"sub", NULL);
@@ -626,13 +624,52 @@ static void g_startup(void)
     startup("reserved2-zero-count", 0, &si, TRUE, NULL);
     CloseHandle(file); CloseHandle(nul);
 
-    /* parameters CreateProcess refuses */
+    /* parameters CreateProcess refuses (Wine 11.23 crashed on the first) */
+    wd_guarded("null-process-information", "null-process-information");
+    wd_guarded("null-startupinfo", "null-startupinfo");
+}
+
+/* ---- guarded checks: each runs in a child copy (wd_guarded) ------------ */
+
+static void guard_both_null(void)
+{
+    init();
+    resolve("both-null", NULL, NULL, NULL);
+}
+
+static void guard_set_null_name(void)
+{
+    EMIT_B("set-null-name", SetEnvironmentVariableW(NULL, L"1"));
+}
+
+static void guard_null_process_information(void)
+{
+    static WCHAR cmd[700];
+    STARTUPINFOW si;
+
+    init();
     _snwprintf(cmd, 690, L"\"%ls\"", child_exe);
     set_child("x", L"quiet");
     memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
     EMIT_B("null-process-information", CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, NULL));
+}
+
+static void guard_null_startupinfo(void)
+{
+    static WCHAR cmd[700];
+    PROCESS_INFORMATION pi;
+
+    init();
+    _snwprintf(cmd, 690, L"\"%ls\"", child_exe);
+    set_child("x", L"quiet");
     EMIT_B("null-startupinfo", CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, NULL, &pi));
 }
+
+static const struct wd_group_def guards[] = {
+    {"both-null", guard_both_null}, {"set-null-name", guard_set_null_name},
+    {"null-process-information", guard_null_process_information}, {"null-startupinfo", guard_null_startupinfo},
+    {NULL, NULL},
+};
 
 static const struct wd_group_def groups[] = {
     {"cmdline", g_cmdline}, {"resolve", g_resolve}, {"env", g_env}, {"exit", g_exit}, {"startup", g_startup},
@@ -641,5 +678,6 @@ static const struct wd_group_def groups[] = {
 
 int wmain(int argc, WCHAR **argv)
 {
+    wd_guards = guards;
     return wd_main("proc", groups, argc, argv, NULL);
 }

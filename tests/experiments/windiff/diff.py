@@ -22,8 +22,12 @@ Every check of the reference is put in one class per target:
 A check the reference does not have (the Windows run crashed, or the check
 is new) is listed as no-reference and not counted.
 
-The triage file (tab-separated: id pattern, cause, status, note) says what a
-difference is: several checks often have one cause. Status is one of
+The triage file (tab-separated: id pattern, cause, status, note, and an
+optional fifth field) says what a difference is: several checks often have
+one cause. The fifth field, a comma-separated list of the classes above,
+limits the line to differences of those classes: a harness defect that kept
+checks from running (class crash or not-emitted) must not also swallow what
+those checks report once they run. Status is one of
   known       Wine's own tests or bug tracker already record it
   new         not recorded there as far as this spike could find
   irrelevant  real, but nothing an application depends on
@@ -59,10 +63,21 @@ def group_of(check_id: str, groups) -> str:
     return ".".join(parts[:2]) if len(parts) >= 2 else check_id
 
 
+def walk_order(check_id: str):
+    """Sort key: check ids in name order, except that a generated sequence's
+    chunks come in the order they ran (steps-000, steps-020, ...) and its
+    final listing last, so that the first difference found is the first
+    step chunk that diverged (run 48320467667 counted the listing first)."""
+    seq = SEQ.match(check_id)
+    if not seq:
+        return (check_id, 0, "")
+    return (seq.group(1), 1 if seq.group(2) == "listing-at-end" else 0, seq.group(2))
+
+
 def classify(ref, target):
     out = {}
     diverged = set()
-    for check_id in sorted(ref["checks"]):
+    for check_id in sorted(ref["checks"], key=walk_order):
         r = ref["checks"][check_id]
         t = target["checks"].get(check_id)
         seq = SEQ.match(check_id)
@@ -96,13 +111,16 @@ def load_triage(path):
         fields = [f.strip() for f in line.split("\t")]
         if len(fields) < 3:
             continue
+        when = {c.strip() for c in fields[4].split(",") if c.strip()} if len(fields) > 4 else set()
         rules.append({"pattern": fields[0], "cause": fields[1], "status": fields[2],
-                      "note": fields[3] if len(fields) > 3 else ""})
+                      "note": fields[3] if len(fields) > 3 else "", "when": when})
     return rules
 
 
-def triage_of(check_id, rules):
+def triage_of(check_id, rules, cls=None):
     for rule in rules:
+        if rule.get("when") and cls not in rule["when"]:
+            continue
         if fnmatch.fnmatchcase(check_id, rule["pattern"]):
             return rule
     return {"pattern": "", "cause": "untriaged: " + ".".join(check_id.split(".")[:2]), "status": "untriaged", "note": ""}
@@ -169,7 +187,7 @@ def main() -> int:
         for check_id, cls in classes[label].items():
             if cls not in FOUND:
                 continue
-            rule = triage_of(check_id, rules)
+            rule = triage_of(check_id, rules, cls)
             by_status[rule["status"]]["checks"] += 1
             by_status[rule["status"]]["causes"].add(rule["cause"])
         triage_table[label] = {s: {"checks": v["checks"], "causes": sorted(v["causes"])} for s, v in by_status.items()}
@@ -195,7 +213,7 @@ def main() -> int:
                 regressed.append(check_id)
         by_cause = collections.defaultdict(list)
         for check_id in fixed:
-            by_cause[triage_of(check_id, rules)["cause"]].append(check_id)
+            by_cause[triage_of(check_id, rules, classes[args.base][check_id])["cause"]].append(check_id)
         lines += [f"### Patch set: {args.base} to {args.fixed}", "",
                   f"- checks that differed on {args.base} and match Windows on {args.fixed}: **{len(fixed)}** "
                   f"({len(by_cause)} causes)",
@@ -219,7 +237,9 @@ def main() -> int:
         row_classes = {label: classes[label][check_id] for label, _ in targets}
         if not any(cls in FOUND or cls == "after-divergence" for cls in row_classes.values()):
             continue
-        rule = triage_of(check_id, rules)
+        # the class the triage line is chosen by: the first target's that found something
+        found = [cls for cls in row_classes.values() if cls in FOUND]
+        rule = triage_of(check_id, rules, found[0] if found else None)
         record = {"id": check_id, "reference": ref["checks"][check_id]["v"], "status": rule["status"],
                   "cause": rule["cause"], "note": rule["note"], "targets": {}}
         for label, data in targets:

@@ -3,6 +3,11 @@
  * windiff, console: modes, code pages, the screen buffer, input, control
  * events and console handles.
  *
+ * The program is wdcon.exe, not con.exe: under Wine (which keeps the rule
+ * Windows had before Windows 11) a file named CON with any extension is the
+ * console device and cannot be started (run 48320467667). Its checks are
+ * still named "con.*" (wd_main below; run.py maps the file name).
+ *
  * Each group makes a pseudoconsole of 80 by 25 cells (CreatePseudoConsole)
  * and runs itself in it as a child, so that the console under test has the
  * same size and a known beginning on every machine and needs no window.
