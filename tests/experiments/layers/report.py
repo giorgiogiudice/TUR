@@ -5,8 +5,9 @@
     report.py EVIDENCE_DIR
 
 Reads results.json and fsmatrix*.json there (and under vm/ when that is the
-evidence of the virtual machine). Prints what is there; a missing part is
-"NOT RUN", never a guess.
+evidence of the virtual machine), and from the virtual machine selinux.json
+(kmsg.py) and logs/*/mount-release.jsonl (layerlib.Store.await_release).
+Prints what is there; a missing part is "NOT RUN", never a guess.
 """
 
 from __future__ import annotations
@@ -266,6 +267,106 @@ def rest(results: dict) -> list[str]:
     return lines
 
 
+def selinux(directory: pathlib.Path) -> list[str]:
+    data = load(directory / "selinux.json")
+    lines = ["### SELinux", ""]
+    if data is None:
+        asked = directory / "selinux-asked.txt"
+        return lines + [("**SELinux: not known: the virtual machine wrote no selinux.json.** "
+                         + (asked.read_text().strip() if asked.is_file() else "")
+                         + " See selinux-setup.txt, selinux.txt, vm-inner.txt and qemu-console.txt.").strip(), ""]
+    lines += [f"**{data.get('line')}**", ""]
+    probes = data.get("probes", [])
+    lines += [f"- getenforce at the start: {data.get('start_mode') or 'n/a'}; at the end: "
+              f"{data.get('end_mode') or 'n/a'}; switches in the log: "
+              + (", ".join(f"{change['old']}→{change['enforcing']} at {change['seconds']:.1f} s"
+                           for change in data.get("enforcing_changes", [])) or "none"),
+              f"- Denials while enforcing, apart from the probe: {data.get('denials_while_enforcing')} "
+              f"({data.get('distinct_denials_while_enforcing')} distinct). Before enforcing (loading the policy "
+              f"and relabelling, permissive): {data.get('denials_before_enforcing')}.",
+              f"- The probe (mprotect of the heap with PROT_EXEC, as the user): "
+              + "; ".join(f"{item.get('file')}: {item.get('mprotect', item.get('error'))}, as "
+                          f"{item.get('context')}, on the heap: {item.get('on_initial_heap')}" for item in probes)
+              + f". Its denials found in the log: {data.get('probe_denials_logged')} of {len(probes)}.",
+              f"- Lost log records: {len(data.get('logging_losses', []))}"
+              + (": " + " / ".join(data["logging_losses"][:5]) if data.get("logging_losses") else ""), ""]
+    if data.get("state") == "enforcing" and not data.get("denials_while_enforcing"):
+        if probes and data.get("probe_denials_logged", 0) >= len(probes):
+            lines += ["No denial other than the probe's was logged while enforcing, and the probe's denial was "
+                      "found every time it was made: the log worked. Denials the policy marks `dontaudit` are "
+                      "never logged.", ""]
+        else:
+            lines += ["No denial other than the probe's was logged while enforcing, but the probe's denial was "
+                      "not found every time: **the absence of denials is not proven.**", ""]
+    rows = [[row["count"], row["window"], row["verdict"], row["permissions"], row["comm"], row["name"],
+             row["scontext"], row["tcontext"], row["tclass"], row["permissive"]]
+            for row in data.get("avc", []) if row["window"] != "before enforcing"][:80]
+    if rows:
+        lines += table(["Count", "When", "Verdict", "Permissions", "Command", "Name", "Source context",
+                        "Target context", "Class", "Permissive"], rows)
+    text = directory / "selinux.txt"
+    if text.is_file():
+        lines += ["```text", text.read_text(errors="replace").strip()[:6000], "```", ""]
+    return lines
+
+
+def releases(directory: pathlib.Path) -> list[str]:
+    """One sandbox per layer: was the previous sandbox on a layer still there
+    when the next was due, and how long did it take to go?"""
+    lines = ["### One sandbox per layer: is the previous one gone?", ""]
+    entries = []
+    for path in sorted((directory / "logs").glob("*/mount-release.jsonl")):
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                entries.append({"store": path.parent.name, **json.loads(line)})
+            except json.JSONDecodeError:
+                continue
+    if not entries:
+        return lines + ["NOT RUN: no mount-release.jsonl", ""]
+    after = [entry for entry in entries if entry.get("when") == "after-end"]
+    before = [entry for entry in entries if entry.get("when") == "before-start"]
+    held = [entry for entry in after if entry.get("holders")]
+    waited = [entry for entry in before if entry.get("holders")]
+    released = [entry["released_after"] for entry in held if entry.get("released_after") is not None]
+    unreadable = max((entry.get("namespaces_unreadable") or 0 for entry in entries), default=0)
+    attributed = sum(entry.get("in_use_warnings") or 0 for entry in after)
+    unattributed = sum(entry.get("in_use_warnings_before") or 0 for entry in before)
+    lines += [f"- Sandboxes on a layer that had ended (bubblewrap had returned): {len(after)}; still held by a "
+              f"process afterwards: {len(held)}"
+              + (f", gone after {min(released):.3f} to {max(released):.3f} s (median "
+                 f"{statistics.median(released):.3f} s)" if released else "")
+              + f"; not gone within 30 s: {sum(1 for entry in held if entry.get('timed_out'))}.",
+              f"- Sandboxes that had to wait before they started, because an earlier one on the same layer was "
+              f"still there: {len(waited)} of {len(before)}"
+              + (f" ({', '.join(entry['label'] for entry in waited[:12])})" if waited else "") + ".",
+              f"- overlayfs \"in-use\" warnings the harness read from the kernel log right after a sandbox it "
+              f"started: {attributed}; between sandboxes (an application's launch): {unattributed}"
+              + ("" if any(entry.get("in_use_warnings") is not None for entry in after)
+                 else " (the kernel log was not readable by the user: not counted)") + ".",
+              f"- Mount namespaces of the user's own processes that could not be read: at most {unreadable} at "
+              "a time (0 is needed for a look that found nothing to mean nothing was there).", ""]
+    if held or waited:
+        lines += table(["Store", "Label", "Layer", "When", "Holders", "Gone after", "In-use warnings"],
+                       [[entry["store"], entry["label"], entry["layer"], entry["when"], entry["holders"],
+                         entry.get("released_after"), entry.get("in_use_warnings", entry.get("in_use_warnings_before"))]
+                        for entry in (held + waited)[:60]])
+    data = load(directory / "selinux.json") or {}
+    warnings = data.get("overlay_in_use_warnings", [])
+    if warnings:
+        starts = sorted((entry["monotonic"], entry) for entry in before if "monotonic" in entry)
+        rows = []
+        for warning in warnings:
+            near = [entry for moment, entry in starts if moment <= warning["seconds"] + 1.0]
+            entry = near[-1] if near else None
+            rows.append([f"{warning['seconds']:.3f}", warning["text"][:60],
+                         f"{entry['label']} on {entry['store']}/{entry['layer']} at {entry['monotonic']:.3f}"
+                         if entry else "before the experiment's first sandbox (the file-system matrix)"])
+        lines += ["Every overlayfs \"in-use\" warning in the kernel log, with the last sandbox start before it "
+                  "(the kernel's clock and CLOCK_MONOTONIC are compared: an estimate, good to about a second):", ""]
+        lines += table(["Kernel time (s)", "Warning", "Last sandbox start before it"], rows[:80])
+    return lines
+
+
 def main() -> int:
     evidence = pathlib.Path(sys.argv[1])
     out: list[str] = []
@@ -285,10 +386,13 @@ def main() -> int:
         if versions.is_file():
             # The exact kernel (Fedora 45's of the day), QEMU and how the machine ended.
             out += ["```text", versions.read_text(errors="replace").strip()[:6000], "```", ""]
+            out += selinux(directory)
         if results is None and runner_matrix is None:
             out += ["NOT RUN: the virtual machine left no results (see vm-inner.txt and qemu-console.txt).", ""]
             continue
         out += matrix(runner_matrix, "overlayfs without privilege, by file system and case folding")
+        if versions.is_file():
+            out += releases(directory)
         if results:
             out += h1(results) + passes(results) + rebase(results) + rest(results)
     print("\n".join(out) if out else "No results were written.")

@@ -15,7 +15,11 @@
 #   kernel   Fedora 45's kernel, booted in a virtual machine whose root is a
 #            copy of the Fedora 45 container: what overlayfs does without
 #            privilege on the kernel TUR ships, with and without case
-#            folding, and Wine on layers there.
+#            folding, and Wine on layers there. Input "selinux": enforcing
+#            (the default) measures it under Fedora's targeted policy,
+#            enforcing, as a desktop user's session (unconfined_t), with
+#            every denial the kernel logged; disabled boots with selinux=0
+#            as the runs before December 2026 did.
 #
 # Started by hand only (AGENTS.md: heavy jobs run by manual dispatch, one
 # at a time). Scope "kernel" (the default) runs only the virtual machine,
@@ -25,7 +29,8 @@
 # already measured the same code. It acts only on pull_request events, which
 # this workflow no longer has: on a dispatched run it always runs the job.
 #
-# This is not the TUR image: no SELinux, no Plasma, no GPU.
+# This is not the TUR image: no Plasma, no GPU, and SELinux only in the
+# virtual machine (Fedora's targeted policy; TUR adds no policy of its own).
 name: exp-layers
 
 on:
@@ -38,6 +43,13 @@ on:
           - kernel
           - full
         default: kernel
+      selinux:
+        description: "The virtual machine: enforcing (Fedora's targeted policy, as a desktop user) or disabled (selinux=0)"
+        type: choice
+        options:
+          - enforcing
+          - disabled
+        default: enforcing
 
 permissions:
   contents: read
@@ -152,7 +164,7 @@ jobs:
   kernel:
     name: Layers on Fedora 45's kernel (virtual machine)
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 60
     steps:
       - name: Is there a measurement of this code already?
         env:
@@ -200,13 +212,16 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           { echo "runner image: ${ImageOS:-?} ${ImageVersion:-?}"; echo "kernel: $(uname -r)"; nproc; free -g | head -n 2; ls -l /dev/kvm; } | tee "$root/work/evidence/runner.txt"
 
-      # QEMU is stopped at 55 minutes (vm.sh); this limit leaves the job time
+      # QEMU is stopped at 30 minutes (vm.sh); this limit leaves the job time
       # to write the results and upload them whatever happens.
       - name: Fedora 45's kernel in a virtual machine, Fedora 45's Wine in it
         if: env.RUN == 'true'
-        timeout-minutes: 85
+        timeout-minutes: 50
+        env:
+          TUR_SELINUX: ${{ inputs.selinux || 'enforcing' }}
         run: |
-          docker run --rm --privileged --network host -v /dev:/dev \
+          echo "SELinux in the virtual machine: $TUR_SELINUX" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker run --rm --privileged --network host -v /dev:/dev -e TUR_SELINUX \
             -v "$GITHUB_WORKSPACE:/src:ro" -v "$WORK:/work" \
             "$FEDORA_NEW" bash /src/tests/experiments/layers/container.sh vm
 

@@ -40,6 +40,7 @@ next one runs. Nothing is retried and nothing is hidden. The phases:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import pathlib
@@ -271,7 +272,8 @@ class AppRun:
 
     def command(self, exe: str) -> list[str]:
         return [sys.executable, str(HERE / "lrun.py"), "--store", str(self.store.root), "--kind", self.kind,
-                "--id", self.ident, "--exe", exe, "--display", rt.DISPLAY]
+                "--id", self.ident, "--exe", exe, "--display", rt.DISPLAY] \
+            + (["--release-log", str(self.store.release_log)] if self.store.release_log else [])
 
     def install(self) -> bool:
         app, kind = self.app, self.app["expected_kind"]
@@ -476,6 +478,11 @@ def phase_preflight(bench: Bench) -> dict:
         path = pathlib.Path("/proc/sys") / key.replace(".", "/")
         result[key] = path.read_text().strip() if path.is_file() else None
     result["selinux"] = rt.run(["getenforce"]).stdout.strip() or "not available"
+    try:
+        result["selinux_context"] = pathlib.Path("/proc/self/attr/current").read_text().strip("\0\n")
+    except OSError as error:
+        result["selinux_context"] = f"not readable: {error.strerror}"
+    result["kernel_log_readable"] = store.in_use_warnings() is not None
     result["ntsync_usable"] = layerlib.ntsync_usable()
     store.settings["ntsync"] = result["ntsync_usable"]
 
@@ -1044,6 +1051,23 @@ try write-root sh -c "echo x > /tur-was-here"
 echo "== done"
 """
 
+# In a sandbox of its own, after the attempts above have been counted, so
+# that they stay comparable with the runs before SELinux was measured.
+SELINUX_SCRIPT = r"""
+echo "SELINUX-CONTEXT $(tr -d '\0' </proc/self/attr/current 2>&1)"
+f=/tur/prefix/drive_c/windows/system.ini
+echo "SELINUX-LABEL-IN-VIEW-BEFORE $(getfattr --absolute-names --only-values -n security.selinux "$f" 2>&1 | tr -d '\0')"
+echo "SELINUX-RELABEL $(setfattr -n security.selinux -v "$RELABEL_TO" "$f" 2>&1 && echo allowed)"
+echo "SELINUX-LABEL-IN-VIEW-AFTER $(getfattr --absolute-names --only-values -n security.selinux "$f" 2>&1 | tr -d '\0')"
+"""
+
+
+def selinux_label(path: pathlib.Path) -> str:
+    try:
+        return os.getxattr(path, "security.selinux", follow_symlinks=False).decode(errors="replace").rstrip("\0")
+    except OSError as error:
+        return f"none ({errno.errorcode.get(error.errno, error.errno)})"
+
 
 def phase_safety(bench: Bench) -> dict:
     """What an application's sandbox can reach and change, on layers."""
@@ -1081,6 +1105,27 @@ def phase_safety(bench: Bench) -> dict:
     result["other_layer_unchanged"] = after["sha256"] == other_before["sha256"]
     result["host_has_no_trace"] = not (store.base("fresh") / "c" / "tur-was-here").exists() \
         and not (store.layer("s-other") / "c" / "tur-was-here").exists()
+    # SELinux: the sandbox's own context, and an attempt to relabel a file of
+    # the base through the view. The base's file must keep its label.
+    relabelled = store.base("fresh") / "c" / "windows" / "system.ini"
+    base_label_before = selinux_label(relabelled)
+    relabel_to = "unconfined_u:object_r:user_tmp_t:s0"
+    probe = store.run("layer", "s-own", ["/bin/sh", "-c", SELINUX_SCRIPT], wine=False, timeout=60,
+                      label="safety-selinux", env={"RELABEL_TO": relabel_to})
+    said = {line.split(" ", 1)[0]: line.split(" ", 1)[1] if " " in line else ""
+            for line in probe["stdout"].splitlines() if line.startswith("SELINUX-")}
+    own_copy = store.layer("s-own") / "c" / "windows" / "system.ini"
+    result["selinux"] = {
+        "exit": probe["exit"], "context_in_sandbox": said.get("SELINUX-CONTEXT"),
+        "label_in_view_before": said.get("SELINUX-LABEL-IN-VIEW-BEFORE"),
+        "relabel_base_file_in_view": said.get("SELINUX-RELABEL"), "asked_for": relabel_to,
+        "label_in_view_after": said.get("SELINUX-LABEL-IN-VIEW-AFTER"),
+        "base_label_before": base_label_before, "base_label_after": selinux_label(relabelled),
+        "own_layer_has_a_copy": own_copy.exists(),
+        "own_layer_copy_label": selinux_label(own_copy) if own_copy.exists() else None,
+        "stderr": short(probe["stderr"], 4)}
+    result["selinux"]["base_label_unchanged"] = \
+        result["selinux"]["base_label_before"] == result["selinux"]["base_label_after"]
     # The command lines, for the report.
     plain_example = None
     for directory in sorted((store.root / "plain").glob("*")):
@@ -1090,15 +1135,25 @@ def phase_safety(bench: Bench) -> dict:
     if plain_example:
         (bench.evidence / "sandbox-plain.txt").write_text(" \\\n  ".join(plain_example) + "\n")
     # Two sandboxes on one layer at once.
+    store.await_release("s-own", "safety-two-sandboxes", "before-start")
     first = subprocess.Popen(store.sandbox("layer", "s-own") + ["/bin/sh", "-c", "sleep 6"],
                              env=store.environment(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     time.sleep(2)
+    # The look for a layer's sandbox must see this one (a control for
+    # mount-release.jsonl, where it mostly finds nothing).
+    seen, unreadable = layerlib.layer_holders(store.layer("s-own") / "home")
     second = store.run("layer", "s-own", ["/bin/sh", "-c", "echo second-sandbox-started"], wine=False, timeout=60,
-                       label="safety-second-sandbox")
+                       label="safety-second-sandbox", one_at_a_time=False)
     first_error = first.communicate(timeout=30)[1]
+    released = store.await_release("s-own", "safety-first-sandbox", "after-end", exit=first.returncode,
+                                   in_use_warnings=store.in_use_warnings())
     result["two_sandboxes_one_layer"] = {"second_exit": second["exit"], "second_stdout": second["stdout"].strip(),
                                          "second_stderr": short(second["stderr"], 4),
-                                         "first_exit": first.returncode, "first_stderr": short(first_error, 4)}
+                                         "first_exit": first.returncode, "first_stderr": short(first_error, 4),
+                                         "holders_seen_while_the_first_ran": len(seen),
+                                         "namespaces_unreadable": unreadable,
+                                         "first_released_after": released.get("released_after"),
+                                         "in_use_warnings": released.get("in_use_warnings")}
     for ident in ("s-own", "s-other"):
         store.drop_layer(ident)
     return result

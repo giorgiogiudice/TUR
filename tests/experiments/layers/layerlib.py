@@ -41,6 +41,15 @@ difference is how the prefix gets there: `--bind` for a plain prefix, and
 for a layered one. bubblewrap (0.11 or later, not setuid) mounts overlayfs
 itself, inside the user namespace it has just made, with the `userxattr`
 option; no privilege and no helper is involved.
+
+One sandbox per layer at a time. bubblewrap returns as soon as the program
+(its pid 2) has ended: its pid 1, and with it the mount namespace that holds
+the layer's overlays, ends a moment later (bubblewrap.c, monitor_child and
+do_init). Before a sandbox on a layer starts, and after one ends, the store
+looks for processes whose mount namespace still has that layer mounted,
+waits until there are none (at most 30 s), and writes what it found to
+mount-release.jsonl beside the sandbox logs, with the overlayfs "in-use"
+warnings the kernel logged meanwhile when the log is readable.
 """
 
 from __future__ import annotations
@@ -57,6 +66,7 @@ import subprocess
 import time
 
 import winereg
+from kmsg import IN_USE, KernelLog
 
 SANDBOX_PREFIX = "/tur/prefix"
 SANDBOX_HOME = "/tur/home"
@@ -67,6 +77,7 @@ SYS_DIRECTORIES = ("/sys/block", "/sys/bus", "/sys/class", "/sys/dev", "/sys/dev
 SUPERVISE = ('"$@"; status=$?; echo "tur-supervise: exit $status at $(date +%s.%N)" >&2; '
              'wineserver --wait; exit $status')
 SUPERVISE_LINE = re.compile(r"tur-supervise: exit (\d+) at ([0-9.]+)")
+KERNEL_LOG: KernelLog | None = None     # one reader of /dev/kmsg for every store of this process
 
 
 # ------------------------------------------------------------------ the trees
@@ -201,6 +212,67 @@ def host_links() -> list[str]:
     return arguments
 
 
+def layer_holders(home: pathlib.Path) -> tuple[list[int], int]:
+    """Processes whose mount namespace still holds the sandbox of the layer
+    whose home is `home`: an overlay at the prefix and that home bound at
+    /tur/home. (bubblewrap names the layers to overlayfs as /proc/self/fd/N,
+    so the overlay's own options do not say which layer it is; the home's
+    bind mount does, by its root inside its file system.) Also returns how
+    many other mount namespaces could not be read: a look that cannot see
+    must not pass for a look that saw nothing."""
+    try:
+        own = os.readlink("/proc/self/ns/mnt")
+        with open("/proc/self/mountinfo") as handle:
+            mine = handle.read().splitlines()
+    except OSError:
+        return [], -1
+    # The file system that holds the home, as mountinfo names it after " - "
+    # (type and source: /dev/loopN), the same in every namespace. (A device
+    # number would not do: btrfs reports a subvolume's own in stat().)
+    real, holder_fs, longest = os.path.realpath(home), None, -1
+    for line in mine:
+        left, _, right = line.partition(" - ")
+        point = left.split()[4].replace("\\040", " ") if len(left.split()) > 4 else ""
+        if point and (real == point or real.startswith(point.rstrip("/") + "/")) and len(point) > longest:
+            holder_fs, longest = tuple(right.split()[:2]), len(point)
+    suffix = "/" + "/".join(home.parts[-3:])          # /layers/<id>/home
+    holders, verdicts, unreadable = [], {}, 0
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            namespace = os.readlink(f"/proc/{entry.name}/ns/mnt")
+        except OSError:
+            namespace = f"unknown-{entry.name}"
+        if namespace == own:
+            continue
+        if namespace not in verdicts:
+            try:
+                with open(f"/proc/{entry.name}/mountinfo") as handle:
+                    lines = handle.read().splitlines()
+            except OSError:
+                try:
+                    unreadable += entry.stat().st_uid == os.getuid()   # one of ours, which we could not see into
+                except OSError:
+                    pass
+                continue
+            overlay = home_bound = False
+            for line in lines:
+                left, _, right = line.partition(" - ")
+                fields = left.split()
+                if len(fields) < 5:
+                    continue
+                if fields[4] == SANDBOX_PREFIX and right.startswith("overlay "):
+                    overlay = True
+                if fields[4] == SANDBOX_HOME and fields[3].endswith(suffix) \
+                        and tuple(right.split()[:2]) == holder_fs:
+                    home_bound = True
+            verdicts[namespace] = overlay and home_bound
+        if verdicts[namespace]:
+            holders.append(int(entry.name))
+    return holders, unreadable
+
+
 def ntsync_usable() -> bool:
     try:
         if not stat.S_ISCHR(os.stat("/dev/ntsync").st_mode):
@@ -226,6 +298,50 @@ class Store:
         if self.settings_path.is_file():
             self.settings.update(json.loads(self.settings_path.read_text()))
         self.counter = 0
+        self.release_log = logs / "mount-release.jsonl" if logs is not None else None
+
+    # ------------------------------------------------- one sandbox per layer
+
+    def in_use_warnings(self) -> int | None:
+        """How many overlayfs "in-use" warnings the kernel logged since the
+        previous call (by any store of this process); None when this user
+        cannot read the kernel's log."""
+        global KERNEL_LOG
+        if KERNEL_LOG is None:
+            KERNEL_LOG = KernelLog()
+            KERNEL_LOG.read()               # what came before the first look is not a sandbox's doing
+        if KERNEL_LOG.fd is None:
+            return None
+        return sum(1 for _seconds, text in KERNEL_LOG.read() if IN_USE in text)
+
+    def await_release(self, ident: str, label: str, when: str, timeout: float = 30.0, **extra) -> dict:
+        """Waits until no process holds the layer's sandbox any more, and
+        records what was found: before a sandbox starts ("before-start"),
+        or after one ended ("after-end")."""
+        started = time.monotonic()
+        home = self.layer(ident) / "home"
+        found, unreadable = layer_holders(home)
+        entry: dict = {"label": label, "layer": ident, "when": when, "holders": len(found), "pids": found[:6],
+                       "namespaces_unreadable": unreadable,
+                       "monotonic": round(time.clock_gettime(time.CLOCK_MONOTONIC), 3),
+                       "boottime": round(time.clock_gettime(time.CLOCK_BOOTTIME), 3),
+                       "scan_seconds": round(time.monotonic() - started, 4), **extra}
+        if found:
+            while found and time.monotonic() - started < timeout:
+                time.sleep(0.02)
+                found = layer_holders(home)[0]
+            entry["released_after"] = None if found else round(time.monotonic() - started, 3)
+            entry["timed_out"] = bool(found)
+        else:
+            entry["released_after"] = 0.0
+        if self.release_log is not None:
+            try:
+                self.release_log.parent.mkdir(parents=True, exist_ok=True)
+                with self.release_log.open("a") as handle:
+                    handle.write(json.dumps(entry) + "\n")
+            except OSError:
+                pass
+        return entry
 
     def save_settings(self) -> None:
         self.settings_path.write_text(json.dumps(self.settings, indent=2))
@@ -354,15 +470,27 @@ class Store:
 
     def run(self, kind: str, ident: str, argv: list[str], *, wine: bool = True, timeout: int = 900,
             creating: bool = False, files: tuple[str, ...] = (), chdir: str | None = None,
-            label: str | None = None, env: dict | None = None) -> dict:
+            label: str | None = None, env: dict | None = None, one_at_a_time: bool = True) -> dict:
         """Runs a command in the sandbox of a prefix. With `wine`, under the
         supervisor: the command, then `wineserver --wait`, so that the
-        registry is on disk when this returns."""
+        registry is on disk when this returns. A layer's sandbox waits for
+        the previous one on that layer to be gone, and is waited for when it
+        has ended, unless `one_at_a_time` is false (the safety phase's
+        deliberate second sandbox)."""
         full = self.sandbox(kind, ident, files=files, chdir=chdir)
         full += ["/bin/sh", "-c", SUPERVISE, "tur-supervise", *argv] if wine else argv
+        watched = kind == "layer" and one_at_a_time
+        if watched:
+            # Warnings logged since the previous look come from sandboxes
+            # this store did not start itself (an application's launch).
+            self.await_release(ident, label or "run", "before-start", in_use_warnings_before=self.in_use_warnings())
         started_wall, started = time.time(), time.monotonic()
         done = command(full, timeout=timeout, env=self.environment(creating, env))
         seconds = time.monotonic() - started
+        if watched:
+            self.await_release(ident, label or "run", "after-end", exit=done.returncode,
+                               started_monotonic=round(time.clock_gettime(time.CLOCK_MONOTONIC) - seconds, 3),
+                               in_use_warnings=self.in_use_warnings())
         result = {"argv": argv, "exit": done.returncode, "seconds": round(seconds, 3),
                   "stdout": done.stdout, "stderr": done.stderr}
         match = SUPERVISE_LINE.search(done.stderr or "")

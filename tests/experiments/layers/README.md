@@ -164,5 +164,6 @@ cold cache.
 | `experiment.py` | The phases; results as JSON |
 | `fsmatrix.py` | overlayfs × file system × case folding, without privilege |
 | `report.py` | Tables from the JSON |
+| `kmsg.py` | The kernel's log read without clearing it; SELinux's denials in it; a denial made on purpose to show the log works |
 | `fs-setup.sh`, `container.sh`, `vm.sh`, `vm-init.sh`, `vm-inner.sh` | The CI plumbing: file systems, the two Fedora containers, the virtual machine with Fedora 45's kernel |
 | `rt/` | The two test programs of the runtime-layer test |

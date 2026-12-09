@@ -19,7 +19,10 @@ case below, as NAME:
      would.
 
 Root is used only to read the kernel's messages after each case (overlayfs
-says why it refused a mount there and nowhere else). Nothing here needs Wine.
+says why it refused a mount there and nowhere else). They are read from
+/dev/kmsg from where the previous read stopped; the log is not cleared, so
+the virtual machine's whole log (kmsg.txt) keeps them too. Nothing here
+needs Wine.
 """
 
 from __future__ import annotations
@@ -36,6 +39,10 @@ import struct
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # run with python3 -I
+
+from kmsg import KernelLog  # noqa: E402
 
 FS_IOC_GETFLAGS = 0x80086601
 FS_CASEFOLD_FL = 0x40000000
@@ -297,9 +304,23 @@ def child(spec: dict) -> dict:
 # ------------------------------------------------------------------ parent
 
 
+KERNEL_LOG: KernelLog | None = None
+DMESG_SEEN = 0
+
+
 def kernel_messages() -> list[str]:
-    done = run(["dmesg", "--read-clear", "--notime"], timeout=30)
-    return [line for line in done.stdout.splitlines() if "overlay" in line.lower() or "casefold" in line.lower()][-12:]
+    """The kernel's overlayfs and case-folding messages since the previous
+    call. Nothing is cleared: without /dev/kmsg, the lines of `dmesg` beyond
+    those already seen."""
+    global KERNEL_LOG, DMESG_SEEN
+    if KERNEL_LOG is None:
+        KERNEL_LOG = KernelLog()
+    if KERNEL_LOG.fd is not None:
+        lines = [text for _seconds, text in KERNEL_LOG.read()]
+    else:
+        everything = run(["dmesg", "--notime"], timeout=30).stdout.splitlines()
+        lines, DMESG_SEEN = everything[DMESG_SEEN:], len(everything)
+    return [line for line in lines if "overlay" in line.lower() or "casefold" in line.lower()][-12:]
 
 
 def main() -> int:

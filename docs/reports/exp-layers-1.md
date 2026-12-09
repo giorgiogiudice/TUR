@@ -719,6 +719,23 @@ Order of adoption proposed, each step useful alone and each reversible:
   containers had none. TUR ships SELinux enforcing. Whether its policy lets
   bubblewrap mount overlayfs in a user namespace, and Wine run on it, is
   **not measured**.
+
+**Next run (prepared, not run).** The workflow's new input `selinux`
+(default `enforcing`) boots the virtual machine with `selinux=1
+enforcing=0`, loads Fedora 45's targeted policy (TUR has no policy module
+of its own), relabels the root file system, labels the test file systems
+as a user's `~/.local/share` (`data_home_t`, where `tur-runtime` keeps
+prefixes), and runs the same four phases as user `tur` in a Fedora desktop
+session's context (`unconfined_u:unconfined_r:unconfined_t`) with
+enforcing on. It records the sandbox's own context, an attempt to relabel
+a base file through the view, every SELinux denial in the kernel log
+(`avc.txt`), and a denial made on purpose to show that the log works; the
+verdict line reads "SELinux: enforcing (verified)" only when all of that
+held. The same run measures whether a sandbox on a layer is still there
+when the next one on that layer is due (section 8.0): bubblewrap returns
+when the program ends, before its pid 1 and the mount namespace that holds
+the overlays are gone (`bubblewrap.c`, `monitor_child`). `selinux:
+disabled` reproduces the runs above.
 - Not the TUR image: no Plasma, no real disk (loop devices in the virtual
   machine), no fscrypt.
 - Fedora 45's kernel was measured at 7.3.8-300.fc45, the package of the

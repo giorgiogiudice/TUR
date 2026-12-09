@@ -4,10 +4,12 @@
 sandbox and becomes it: what `tur-runtime launch` is for a plain prefix.
 
     lrun.py --store DIR --kind layer|plain --id ID --exe PATH-IN-SANDBOX
-            [--display :N] [--print] [-- ARGUMENTS]
+            [--display :N] [--release-log FILE] [--print] [-- ARGUMENTS]
 
 The process is replaced by bubblewrap, so stopping it stops the sandbox and
-everything in it. --print writes the command line and starts nothing.
+everything in it. --print writes the command line and starts nothing. A
+layer's sandbox first waits until no earlier sandbox holds that layer, and
+with --release-log says so in that file (layerlib.Store.await_release).
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ def main() -> int:
     parser.add_argument("--id", required=True)
     parser.add_argument("--exe", required=True)
     parser.add_argument("--display")
+    parser.add_argument("--release-log", type=pathlib.Path)
     parser.add_argument("--print", action="store_true")
     parser.add_argument("arguments", nargs="*")
     options = parser.parse_args()
@@ -39,6 +42,9 @@ def main() -> int:
     if options.print:
         print(" \\\n  ".join(command))
         return 0
+    if options.kind == "layer":
+        store.release_log = options.release_log
+        store.await_release(options.id, "launch", "before-start")
     env = store.environment()
     os.execvpe(command[0], command, env)
     return 127
