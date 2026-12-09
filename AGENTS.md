@@ -107,7 +107,8 @@ From the [licence review](docs/dependencies/licence-review.md) and
   update behaviour, or deviates from the specification.
 - Freeze an interface (D-Bus XML or schema) before parallel work depends on it.
 - A change is not done because it compiles. It is done when CI passes the relevant
-  test, including a boot test for anything that can affect boot.
+  test, including a boot test for anything that can affect boot (started by
+  the lead; see "What runs, and who starts it").
 - Boot-critical and storage-critical work needs fault-injection and recovery tests.
 
 ## Completion report
@@ -136,7 +137,48 @@ image is built or a VM is started
   scripts/dev/ci.py pr --title "..." --body-file body.md
   ```
 
-- A pull request is ready when every workflow on its head commit is green.
+### What runs, and who starts it
+
+- **Started by a pull request** (cheap checks, only when their paths
+  change): `rust` (only the components the change touches, and those that
+  depend on them), `pax` (without its accessibility job), `desktop`
+  (without its two end-to-end jobs), `apps`, `reports`, `update`,
+  `base-mirror`, `release-installer` (lint and tests), and `gate`.
+- **Started by hand only**: `image`, `boot`, `heal`, `rollback`, `iso`,
+  `local-ai`, `windows-drivers`, `windows-runtime`, `release`, `pax-live`,
+  every `exp-*` experiment, and the heavy jobs of `pax` and `desktop`.
+- Only the lead starts hand-started workflows: one at a time, when a pull
+  request is otherwise ready. Agents never dispatch a workflow.
+- A pull request is **ready** when its commit status `gate` is success
+  (`scripts/dev/ci.py pr-status N`) **and** the lead has run the
+  hand-started tests the change needs: `boot` for anything that can affect
+  boot. A hand-started run on the head commit counts in `gate`.
+- One push should start at most about **five** workflows. If a change would
+  start more, say so before pushing.
+
+### Never overload GitHub
+
+On 16 November 2026 GitHub disabled Actions for the owner's account after the
+project ran far too much CI at once (about a dozen agents pushing in
+parallel, over a hundred queued runs, multi-hour VM jobs, repeated large
+downloads). On 9 December 2026 GitHub Support restored access after a
+review. The restriction was for "a surge in your compute resource usage
+within a short time period". Support warned the project to "avoid bulk
+automated near-continuous executions"; the restriction may be reinstated.
+The project has no other CI. These limits are binding:
+
+- At most **two** agents push to GitHub at the same time, and at most **about
+  five** workflow runs are queued or running across the repository. Check the
+  queue before pushing or starting a workflow; if it is over the limit, wait.
+- Batch your commits. Never push only to retrigger CI, and do not push
+  documentation-only commits to a branch whose workflows are heavy.
+- Heavy jobs (image builds, VM boots, Windows, Android, Darling, model
+  downloads, experiments) run only by hand, one at a time, and only when they
+  serve the current goal in [docs/pending.md](docs/pending.md).
+- No scheduled heavy workflows, no repeated large downloads (cache or mirror
+  them), no force-cancel loops, no tight polling of the API.
+- Never work around a GitHub restriction (another account, organisation or
+  runner).
 - Do not merge your own pull request. Do not push to `main`.
 - Tests that need real hardware are recorded as **not run** until a hardware
   runner exists. Do not substitute a VM result for a bare-metal result.
