@@ -60,6 +60,13 @@ def _diagnose(lock: str) -> None:
         pass
 
 
+# turshim.exe asks for the start marker, the lock and the trailer with a
+# first argument, not with a variable: Wine starts a Linux program with the
+# environment Wine itself was started with, so what turshim.exe sets in its
+# own environment does not arrive here (run 48325848305).
+if len(sys.argv) > 1 and sys.argv[1] == "--turshim-trailer":
+    del sys.argv[1]
+    os.environ["TURSHIM_TRAILER"] = "1"
 _diagnose(_announce())
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import turwinshell  # noqa: E402

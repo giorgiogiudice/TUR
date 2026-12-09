@@ -20,7 +20,8 @@
 //      turshim's own when that is a file or a character device (a console,
 //      NUL), otherwise a second temporary file, copied to turshim's standard
 //      error at the end (so it comes after all of standard output).
-//   2. With TURSHIM_TRAILER=1 the helper (winshell/tur-winshim) first takes a
+//   2. Asked with --turshim-trailer as its first argument, the helper
+//      (winshell/tur-winshim) first takes a
 //      POSIX lock on one byte of that file, at offset 2^40, which it holds
 //      until it exits (the kernel drops it however the helper ends), then
 //      writes the start marker \x1e TURSHIM-UP \x1e. At the end it appends
@@ -272,6 +273,12 @@ int main(void)
     lstrcpyW(cmdline, L"\"");
     lstrcatW(cmdline, helper);
     lstrcatW(cmdline, L"\" ");
+    // The request for the start marker, the lock and the trailer goes on the
+    // command line: Wine starts a Linux program with the environment Wine
+    // itself was started with, so a variable set here does not arrive (run
+    // 48325848305: SetEnvironmentVariableW in the trace, "not asked" in the
+    // helper).
+    lstrcatW(cmdline, L"--turshim-trailer ");
     lstrcatW(cmdline, name);
     lstrcatW(cmdline, L" ");
     p = (WCHAR *)skip_argv0(GetCommandLineW());
@@ -308,7 +315,6 @@ int main(void)
         if (ef == INVALID_HANDLE_VALUE) SetHandleInformation(err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     }
     SetHandleInformation(in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-    SetEnvironmentVariableW(L"TURSHIM_TRAILER", L"1");
 
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
