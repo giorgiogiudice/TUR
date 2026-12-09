@@ -64,7 +64,13 @@ as_tur() {
     echo "wine builds for: $(ls -d /usr/lib64/wine/* /usr/lib/wine/* 2>/dev/null | tr '\n' ' ')"
     echo "ntsync device: $(ls -l /dev/ntsync 2>&1)"
     echo "disk:"
-    df -h "${work}" "${work}"/fs/* 2>/dev/null | sed 's/^/  /'
+    # /work/fs exists only where fs-setup.sh ran (the layers job, before
+    # these stages); the virtual machine's job has none.
+    disks=("${work}")
+    for fs in "${work}"/fs/*; do
+        if [ -d "${fs}" ]; then disks+=("${fs}"); fi
+    done
+    df -h "${disks[@]}" 2>&1 | sed 's/^/  /' || echo "  (df failed)"
 } | tee "${evidence}/${stage}/versions.txt"
 
 chown tur "${work}" "${evidence}" "${evidence}/${stage}"

@@ -36,8 +36,16 @@ for module in overlay loop btrfs ntsync; do
 done
 
 mkdir -p /work/evidence
-bash /src/tests/experiments/layers/vm-inner.sh 2>&1 | tee /work/evidence/vm-inner.txt
-echo "tur-vm: finished"
+# At most 50 minutes, so that the machine powers off by itself and its disk
+# is clean before vm.sh stops QEMU at 55. The output goes to a file, not a
+# pipe: a program left running (a sandbox has its own session) must not
+# keep this script waiting.
+: >/work/evidence/vm-inner.txt
+timeout -k 30s 50m bash /src/tests/experiments/layers/vm-inner.sh >>/work/evidence/vm-inner.txt 2>&1 &
+inner=$!
+tail -n +1 -f --pid="${inner}" /work/evidence/vm-inner.txt
+wait "${inner}"
+echo "tur-vm: finished (status $?)"
 sync
 mount -o remount,ro / 2>/dev/null
 echo o >/proc/sysrq-trigger

@@ -46,11 +46,14 @@ kver="$(ls /lib/modules | sort -V | tail -n 1)"
 depmod -a "${kver}"
 kernel="/lib/modules/${kver}/vmlinuz"
 [ -f "${kernel}" ] || not_run "no kernel image at ${kernel}"
+# The kernel is whatever Fedora 45 ships that day: its exact version is
+# recorded here, in kernel.txt and by the machine itself (vm-environment.txt).
+echo "${kver}" >"${evidence}/kernel.txt"
 {
     echo "kernel in the virtual machine: ${kver}"
-    rpm -q kernel-core kernel-modules-core kernel-modules qemu-system-x86-core busybox 2>&1 | sed 's/^/  /'
+    rpm -q kernel-core kernel-modules-core kernel-modules qemu-system-x86-core busybox 2>&1 | sed 's/^/  /' || true
     grep -E '^CONFIG_(OVERLAY_FS|UNICODE|EXT4_FS|BTRFS_FS|USER_NS|NTSYNC|TMPFS_XATTR)' \
-        "/lib/modules/${kver}/config" 2>/dev/null | sed 's/^/  /'
+        "/lib/modules/${kver}/config" 2>/dev/null | sed 's/^/  /' || echo "  (no kernel configuration found)"
 } | tee "${evidence}/vm-versions.txt"
 
 echo "== initramfs"
@@ -60,8 +63,10 @@ mkdir -p "${init}/bin" "${init}/dev" "${init}/proc" "${init}/sys" "${init}/newro
 cp "$(command -v busybox)" "${init}/bin/busybox"
 mknod "${init}/dev/console" c 5 1
 number=0
+# A module built into the kernel prints "builtin" and is skipped; one that
+# is not found at all shows on the console when the root cannot be mounted.
 for module in virtio_pci virtio_blk ext4; do
-    modprobe -S "${kver}" --show-depends "${module}" 2>/dev/null | awk '$1 == "insmod" { print $2 }'
+    modprobe -S "${kver}" --show-depends "${module}" 2>/dev/null | awk '$1 == "insmod" { print $2 }' || true
 done | awk '!seen[$0]++' >"${vm}/modules.txt"
 while read -r file; do
     number=$((number + 1))
@@ -116,8 +121,14 @@ umount /mnt/vmroot
 
 echo "== virtual machine"
 cpus="$(nproc)"
+# Leave the runner 4 GiB of its memory (16 GiB on a standard hosted runner:
+# the machine gets 10 GiB), never more than 10 GiB, never less than 2.
+memory=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 - 4096))
+if [ "${memory}" -gt 10240 ]; then memory=10240; fi
+if [ "${memory}" -lt 2048 ]; then memory=2048; fi
+echo "virtual machine: ${cpus} processors, ${memory} MiB" | tee -a "${evidence}/vm-versions.txt"
 status=0
-timeout 55m qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp "${cpus}" -m 11G \
+timeout 55m qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp "${cpus}" -m "${memory}M" \
     -kernel "${kernel}" -initrd "${vm}/initramfs.img" \
     -append "console=ttyS0 panic=-1 selinux=0 audit=0 loglevel=4" \
     -drive "file=${vm}/root.img,format=raw,if=virtio,cache=unsafe" \
@@ -125,8 +136,11 @@ timeout 55m qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp "${cpus}" -
 echo "QEMU ended with status ${status}" | tee -a "${evidence}/vm-versions.txt"
 
 echo "== evidence out of the root image"
-mount -o loop "${vm}/root.img" /mnt/vmroot
-cp -a /mnt/vmroot/work/evidence/. "${evidence}/" 2>/dev/null || true
-umount /mnt/vmroot
+if mount -o loop "${vm}/root.img" /mnt/vmroot; then
+    cp -a /mnt/vmroot/work/evidence/. "${evidence}/" 2>/dev/null || true
+    umount /mnt/vmroot || true
+else
+    echo "the root image could not be mounted again: no evidence from inside the machine" | tee -a "${evidence}/vm-versions.txt"
+fi
 rm -f "${vm}/root.img"
-ls -la "${evidence}" | head -n 60
+ls -la "${evidence}" | head -n 60 || true

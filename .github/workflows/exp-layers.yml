@@ -17,23 +17,27 @@
 #            privilege on the kernel TUR ships, with and without case
 #            folding, and Wine on layers there.
 #
-# A pull request's path filter looks at the whole pull request, so a later
-# push that only touches the report would run both jobs again. The first step
-# of each job looks for an earlier successful run on this branch that left
-# the job's evidence, and when nothing of the experiment's has changed since
-# the commit it measured, the job ends at once. A push that arrives while a
-# run is queued or running cancels it (the concurrency group) and is then
-# measured itself, because no finished measurement of that code exists.
+# Started by hand only (AGENTS.md: heavy jobs run by manual dispatch, one
+# at a time). Scope "kernel" (the default) runs only the virtual machine,
+# which carries kill criterion 1; "full" runs both jobs.
+#
+# The first step of each job skips the work when an earlier pull-request run
+# already measured the same code. It acts only on pull_request events, which
+# this workflow no longer has: on a dispatched run it always runs the job.
 #
 # This is not the TUR image: no SELinux, no Plasma, no GPU.
 name: exp-layers
 
 on:
-  pull_request:
-    paths:
-      - "tests/experiments/layers/**"
-      - ".github/workflows/exp-layers.yml"
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "kernel: only the virtual machine on Fedora 45's kernel; full: also the two-Wine container job"
+        type: choice
+        options:
+          - kernel
+          - full
+        default: kernel
 
 permissions:
   contents: read
@@ -52,6 +56,7 @@ env:
 jobs:
   layers:
     name: Layers under two Wine versions (Fedora containers)
+    if: inputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 130
     steps:
@@ -195,8 +200,11 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           { echo "runner image: ${ImageOS:-?} ${ImageVersion:-?}"; echo "kernel: $(uname -r)"; nproc; free -g | head -n 2; ls -l /dev/kvm; } | tee "$root/work/evidence/runner.txt"
 
+      # QEMU is stopped at 55 minutes (vm.sh); this limit leaves the job time
+      # to write the results and upload them whatever happens.
       - name: Fedora 45's kernel in a virtual machine, Fedora 45's Wine in it
         if: env.RUN == 'true'
+        timeout-minutes: 85
         run: |
           docker run --rm --privileged --network host -v /dev:/dev \
             -v "$GITHUB_WORKSPACE:/src:ro" -v "$WORK:/work" \

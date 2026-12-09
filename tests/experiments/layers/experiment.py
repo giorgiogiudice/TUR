@@ -26,7 +26,7 @@ next one runs. Nothing is retried and nothing is hidden. The phases:
                     own update of a plain prefix and of a layered one
     rebase          the five layers rebased onto the updated and onto the
                     fresh base, started, checked, removed
-    layered         every installer of apps.json on layers over the fresh
+    layered         the eight installers (EIGHT) on layers over the fresh
                     base: install, start, check
     plain           the same on plain prefixes, as tur-runtime makes them
     disk            ten applications: bytes layered and not; identical files
@@ -62,6 +62,11 @@ import winereg  # noqa: E402
 from layerlib import SANDBOX_PREFIX, Store  # noqa: E402
 
 FIVE = ["7zip-exe", "notepadpp-nsis", "putty-msi", "innosetup", "vlc-nsis"]
+# The eight installers the experiment was designed and first measured with
+# (apps.json on 14 November 2026). Applications added to apps.json later
+# are left out, so that the passes stay comparable between runs.
+EIGHT = ["7zip-exe", "7zip-msi", "notepadpp-nsis", "notepadpp-zip", "putty-msi", "putty-exe", "innosetup",
+         "vlc-nsis"]
 UNINSTALL = ("software\\microsoft\\windows\\currentversion\\uninstall",
              "software\\wow6432node\\microsoft\\windows\\currentversion\\uninstall")
 INSTALL_ARGUMENTS = {
@@ -1229,7 +1234,10 @@ def main() -> int:
     bench = Bench(options.work.resolve(), options.evidence.resolve(), apps, options.build, "")
     bench.wine_label = bench.wine_version()
     variants = [name for name in options.variants.split(",") if name]
-    everything = [app["id"] for app in apps]
+    everything = [app_id for app_id in EIGHT if app_id in bench.apps]
+    missing = [app_id for app_id in EIGHT if app_id not in bench.apps]
+    if missing:
+        log(f"not in {options.apps}: {', '.join(missing)}")
     try:
         display = rt.start_display(bench.evidence)
     except OSError as error:

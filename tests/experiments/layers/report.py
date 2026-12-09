@@ -275,12 +275,19 @@ def main() -> int:
         runner_matrix = load(directory / "fsmatrix-runner-kernel.json") or load(directory / "fsmatrix.json")
         if results is not None and set(results) <= {"download"}:
             results = None               # only the installers were fetched here
-        if results is None and runner_matrix is None:
+        not_run = directory / "not-run.txt"
+        versions = directory / "vm-versions.txt"
+        if results is None and runner_matrix is None and not not_run.is_file() and not versions.is_file():
             continue
         out += [f"## {label}", ""]
-        not_run = directory / "not-run.txt"
         if not_run.is_file():
             out += [not_run.read_text().strip(), ""]
+        if versions.is_file():
+            # The exact kernel (Fedora 45's of the day), QEMU and how the machine ended.
+            out += ["```text", versions.read_text(errors="replace").strip()[:6000], "```", ""]
+        if results is None and runner_matrix is None:
+            out += ["NOT RUN: the virtual machine left no results (see vm-inner.txt and qemu-console.txt).", ""]
+            continue
         out += matrix(runner_matrix, "overlayfs without privilege, by file system and case folding")
         if results:
             out += h1(results) + passes(results) + rebase(results) + rest(results)
