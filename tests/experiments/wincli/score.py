@@ -147,8 +147,10 @@ def main() -> int:
     # ------------------------------------------------------- scorecard --
     lines: list[str] = []
     held_out = {e["id"] for e in entries if e["fresh"]}
+    all_entries = entries
     entries = [e for e in entries if not e["fresh"]]
     fresh_results = {i: r for i, r in results.items() if i in held_out and r["verdicts"]}
+    both_results = {i: r for i, r in results.items() if i not in held_out or i in fresh_results}
     results = {i: r for i, r in results.items() if i not in held_out}
     invalid_main = {i: w for i, w in invalid.items() if i not in held_out}
     counts = collections.Counter(e["group"] for e in entries)
@@ -158,6 +160,12 @@ def main() -> int:
               f"PowerShell); {changing} state-changing, {len(entries) - changing} read-only. "
               f"{len(invalid_main)} checks do not hold on the judge itself and are not counted; "
               f"{sum(1 for e in entries if not e['truth'])} repair commands have no ground truth.", ""]
+    if held_out:
+        fresh_counts = collections.Counter(e["group"] for e in all_entries if e["fresh"])
+        lines += [f"Held-out set: {len(held_out)} commands ({fresh_counts['cmd']} cmd, {fresh_counts['tools']} "
+                  f"tools, {fresh_counts['ps']} PowerShell); "
+                  + (f"{len(fresh_results)} have results in this run." if fresh_results else
+                     "not run in this run (WINCLI_FRESH was not 1); they are not counted anywhere below."), ""]
     for name in ["truth", "windows-other"] + ORDER[2:]:
         meta = metas.get(name) or {}
         if meta:
@@ -176,76 +184,111 @@ def main() -> int:
                 tally_counter[verdict["verdict"]] += 1
         return tally_counter
 
-    header = "| Candidate | Group | PASS | PARTIAL | ANSWER | FAIL | NOT RUN | Scored | Pass rate |"
-    lines += [header, "|---|---|---|---|---|---|---|---|---|"]
-    rates: dict[str, dict[str, float]] = {}
-    for name in ORDER + ["oracle"]:
-        for group in GROUPS + [None]:
-            tc = tally(name, group)
-            scored = tc["PASS"] + tc["PARTIAL"] + tc["ANSWER"] + tc["FAIL"]
-            if not scored and not tc["NOT RUN"]:
-                continue
-            rate = 100.0 * tc["PASS"] / scored if scored else 0.0
-            rates.setdefault(name, {})[group or "all"] = rate
-            lines.append(f"| {LABEL[name]} | {group or '**all it ran**'} | {tc['PASS']} | {tc['PARTIAL']} | "
-                         f"{tc['ANSWER']} | {tc['FAIL']} | {tc['NOT RUN']} | {scored} | "
-                         f"{rate:.1f} % |" if scored else
-                         f"| {LABEL[name]} | {group or '**all it ran**'} | 0 | 0 | 0 | 0 | {tc['NOT RUN']} | 0 | NOT RUN |")
-    lines.append("")
-
-    if fresh_results:
-        lines += ["### Held-out set", "",
-                  f"{len(fresh_results)} commands written before any result was seen and run only now; nothing was "
-                  "tuned on them.", "", "| Candidate | PASS | PARTIAL | ANSWER | FAIL | NOT RUN | Scored | Pass rate |",
-                  "|---|---|---|---|---|---|---|---|"]
+    def table(rows: dict) -> tuple[list[str], dict[str, dict[str, float]]]:
+        """The scorecard of one set of commands: per candidate and group."""
+        out = ["| Candidate | Group | PASS | PARTIAL | ANSWER | FAIL | NOT RUN | Scored | Pass rate |",
+               "|---|---|---|---|---|---|---|---|---|"]
+        rates: dict[str, dict[str, float]] = {}
         for name in ORDER + ["oracle"]:
-            tc = tally(name, None, fresh_results)
-            scored = tc["PASS"] + tc["PARTIAL"] + tc["ANSWER"] + tc["FAIL"]
-            if scored:
-                lines.append(f"| {LABEL[name]} | {tc['PASS']} | {tc['PARTIAL']} | {tc['ANSWER']} | {tc['FAIL']} | "
-                             f"{tc['NOT RUN']} | {scored} | {100.0 * tc['PASS'] / scored:.1f} % |")
-        lines.append("")
+            for group in GROUPS + [None]:
+                tc = tally(name, group, rows)
+                scored = tc["PASS"] + tc["PARTIAL"] + tc["ANSWER"] + tc["FAIL"]
+                if not scored and not tc["NOT RUN"]:
+                    continue
+                rate = 100.0 * tc["PASS"] / scored if scored else 0.0
+                if scored:
+                    rates.setdefault(name, {})[group or "all"] = rate
+                out.append(f"| {LABEL[name]} | {group or '**all it ran**'} | {tc['PASS']} | {tc['PARTIAL']} | "
+                           f"{tc['ANSWER']} | {tc['FAIL']} | {tc['NOT RUN']} | {scored} | {rate:.1f} % |" if scored else
+                           f"| {LABEL[name]} | {group or '**all it ran**'} | 0 | 0 | 0 | 0 | {tc['NOT RUN']} | 0 | "
+                           "NOT RUN |")
+        return out, rates
 
-    # The router: what is left unexplained.
-    router_rows = [(i, r) for i, r in results.items() if "router" in r["verdicts"]]
-    unexplained = [(i, r) for i, r in router_rows
-                   if r["verdicts"]["router"]["verdict"] in ("FAIL", "PARTIAL")]
+    def unexplained_of(rows: dict) -> list:
+        return [(i, r) for i, r in rows.items() if "router" in r["verdicts"]
+                and r["verdicts"]["router"]["verdict"] in ("FAIL", "PARTIAL")]
+
+    def judge(rows: dict, rates: dict[str, dict[str, float]]) -> tuple[str, str]:
+        """The registered criteria (corpus.py) applied to one set of commands:
+        supported (the router at least 80 % overall and 60 % in each group,
+        and nothing it does not pass left unexplained), killed (under 50 %
+        overall, or some group in which no Linux candidate passes half), or
+        partly supported. Returns (verdict, the sentence that says why)."""
+        best = rates.get("router", {})
+        if not best:
+            return "NOT RUN", "tur-winshell has no results in this set."
+        overall = best.get("all", 0.0)
+        present = [g for g in GROUPS if g in best]
+        low = min(best[g] for g in present) if present else 0.0
+        unexplained = unexplained_of(rows)
+        linux = [n for n in ORDER[2:] + ["oracle"] if n in rates]
+        dead_groups = [g for g in present if all(rates[n].get(g, 0.0) < 50.0 for n in linux)]
+        if overall >= 80 and low >= 60 and not unexplained:
+            state = "SUPPORTED"
+        elif overall < 50 or dead_groups:
+            state = "KILLED"
+        else:
+            state = "PARTLY SUPPORTED"
+        groups = ", ".join(f"{g} {best[g]:.1f} %" for g in present)
+        why = (f"tur-winshell passes {overall:.1f} % of what it ran ({groups}); its weakest group passes "
+               f"{low:.1f} % (needs 60 %); {len(unexplained)} commands are neither passed nor answered (needs 0); "
+               f"overall needs 80 % for supported, under 50 % kills; groups in which no Linux candidate passes "
+               f"half: {', '.join(dead_groups) or 'none'}.")
+        return state, why
+
+    main_lines, rates = table(results)
+    lines += ["### Main corpus", ""] + main_lines + [""]
+    verdicts = [("main corpus", results, rates)]
+    if fresh_results:
+        fresh_lines, fresh_rates = table(fresh_results)
+        both_lines, both_rates = table(both_results)
+        lines += ["### Held-out set", "",
+                  f"{len(fresh_results)} commands written on 14 November 2026, before any result was seen, and "
+                  "run only now; nothing was tuned on them.", ""] + fresh_lines + [""]
+        lines += ["### Main corpus and held-out set together", ""] + both_lines + [""]
+        verdicts += [("held-out set", fresh_results, fresh_rates), ("both together", both_results, both_rates)]
+
+    # The router: what is left unexplained (main corpus; the held-out set's
+    # are in gaps.md).
+    unexplained = unexplained_of(results)
     silent = [(i, r) for i, r in unexplained if r["verdicts"]["router"].get("not_found")]
     lines += ["### tur-winshell: what it does not pass", "",
-              f"Not passed and not answered: {len(unexplained)}; of those, left at a bare \"not found\": "
-              f"{len(silent)}.", ""]
+              f"Main corpus: not passed and not answered: {len(unexplained)}; of those, left at a bare "
+              f"\"not found\": {len(silent)}."]
+    if fresh_results:
+        fresh_unexplained = unexplained_of(fresh_results)
+        lines.append(f"Held-out set: not passed and not answered: {len(fresh_unexplained)}.")
+    lines.append("")
 
     # Timing.
     lines += ["### Seconds per command (median, 90th percentile)", "", "| Candidate | Median | p90 |", "|---|---|---|"]
     for name in ORDER:
-        secs = sorted(v["secs"] for r in results.values() for n, v in r["verdicts"].items()
+        secs = sorted(v["secs"] for r in both_results.values() for n, v in r["verdicts"].items()
                       if n == name and isinstance(v.get("secs"), (int, float)))
         if secs:
             lines.append(f"| {LABEL[name]} | {statistics.median(secs):.2f} | {secs[int(len(secs) * 0.9)]:.2f} |")
     lines.append("")
 
     # Exit codes that agree only as zero/non-zero.
-    loose = [(i, n, v["exit_differs"]) for i, r in results.items() for n, v in r["verdicts"].items()
+    loose = [(i, n, v["exit_differs"]) for i, r in both_results.items() for n, v in r["verdicts"].items()
              if v.get("exit_differs")]
     lines += [f"Passes whose exit code differs from Windows' in value but not in class: {len(loose)}.", ""]
 
-    if invalid:
+    shown_invalid = {i: w for i, w in invalid.items() if i not in held_out or fresh_results}
+    if shown_invalid:
         lines += ["### Checks that do not hold on the judge (not counted)", "", "| Command | Why |", "|---|---|"]
-        for ident, why in sorted(invalid.items()):
+        for ident, why in sorted(shown_invalid.items()):
             lines.append(f"| `{ident}` | {why.replace('|', chr(92) + '|')} |")
         lines.append("")
 
-    # Hypothesis.
-    best = rates.get("router", {})
-    if best:
-        overall = best.get("all", 0.0)
-        low = min(best.get(g, 0.0) for g in GROUPS)
-        state = "SUPPORTED" if overall >= 80 and low >= 60 and not unexplained else \
-            "KILLED" if overall < 50 else "PARTLY SUPPORTED"
-        lines += ["### Hypothesis", "",
-                  f"tur-winshell passes {overall:.1f} % of what it ran; its weakest group passes {low:.1f} %; "
-                  f"{len(unexplained)} commands are neither passed nor answered. By the criteria in corpus.py: "
-                  f"**{state}**.", ""]
+    # Hypothesis: the criteria, applied to each set.
+    lines += ["### Hypothesis", "", "| Set | Verdict | Why |", "|---|---|---|"]
+    for label, rows, set_rates in verdicts:
+        state, why = judge(rows, set_rates)
+        lines.append(f"| {label} | **{state}** | {why} |")
+    lines.append("")
+    state, why = judge(results, rates)
+    lines += [f"Main corpus: {why} By the criteria in corpus.py: **{state}**.", ""]
     (out_dir / "summary.md").write_text("\n".join(lines) + "\n")
 
     # ------------------------------------------------------------ gaps --

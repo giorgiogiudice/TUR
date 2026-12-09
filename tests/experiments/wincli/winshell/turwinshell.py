@@ -258,19 +258,28 @@ def main(argv: list[str]) -> int:
     return write_rc(run_cmd(line, env))
 
 
-def shim_main(argv: list[str]) -> int:
+def shim_main(argv: list[str], raw_cmdline: str | None = None) -> int:
     """Entry for win32/turshim.c: NAME ARGS, with the exit-code trailer.
 
     With TURSHIM_TRAILER=1 the trailer (0x1e TURSHIM-RC=<n> 0x1e) is the
     last thing written to standard output, however this ends: normally, by
     sys.exit in a shim, by an exception, or by an interrupt (code 1, and the
-    interrupt goes on). turshim.exe has no other way to learn the code."""
+    interrupt goes on). turshim.exe has no other way to learn the code.
+
+    `raw_cmdline` is turshim.exe's own command line after its name, verbatim,
+    when it passed it; the commands of shims.RAW_ARGS split it themselves the
+    way a Windows program does (wincmdline.parse_cmdline) instead of taking
+    Wine's split."""
     name, code = "", 1
     try:
         name = rules.head_of(argv[0]) if argv else ""
         env = WinEnv()
         if name in shims.SHIMS:
-            code = shims.SHIMS[name](argv[1:], env)
+            args = argv[1:]
+            if raw_cmdline is not None and name in shims.RAW_ARGS:
+                import wincmdline
+                args = wincmdline.parse_cmdline(raw_cmdline)
+            code = shims.SHIMS[name](args, env)
         else:
             explain(name)
             code = 9009

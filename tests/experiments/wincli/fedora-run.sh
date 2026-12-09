@@ -144,8 +144,11 @@ fi
 mkdir -p "${template}/drive_c/turrun" "${template}/drive_c/turshim"
 cp "${build}/turrun.exe" "${template}/drive_c/turrun/"
 # TUR's own commands inside the Windows environment: one bridge program
-# under each name (see winshell/shims.py for what each does).
-shim_names="ipconfig getmac route tracert nslookup tasklist taskkill systeminfo tree tar curl powershell pwsh winget shutdown sfc chkdsk dism format diskpart bcdedit bcdboot bootrec bootsect"
+# under each name (see winshell/shims.py for what each does). The list is
+# the keys of shims.SHIMS; test_wincli.py checks that they agree. Written
+# out, not computed here: a failing command substitution would end this
+# script under `set -e`.
+shim_names="ipconfig getmac route tracert nslookup tasklist taskkill systeminfo tree tar curl powershell pwsh winget shutdown sfc chkdsk dism format diskpart bcdedit bcdboot bootrec bootsect find findstr sort certutil xcopy robocopy"
 for name in ${shim_names}; do
     cp "${build}/turshim.exe" "${template}/drive_c/turshim/${name}.exe"
 done

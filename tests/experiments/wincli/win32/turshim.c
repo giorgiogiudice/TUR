@@ -17,9 +17,27 @@
 //
 //   1. The helper's standard output is a temporary file (CreateFileW,
 //      inheritable, FILE_SHARE_READ|WRITE|DELETE). Its standard error is
-//      turshim's own when that is a file or a character device (a console,
-//      NUL), otherwise a second temporary file, copied to turshim's standard
-//      error at the end (so it comes after all of standard output).
+//      turshim's own only when that is a disk file; otherwise a second
+//      temporary file, copied to turshim's standard error at the end. So
+//      `2>nul` discards it (a copy to NUL), which it did not when a
+//      character device was passed on as it is: runs 48325848305 and
+//      48331062472 showed the helper writing to the harness's pipe
+//      although cmd.exe had made its standard error NUL. The price: what
+//      the helper writes on standard error comes after all of its standard
+//      output, and only when it ends.
+//   1a. Its standard input, for the commands that read it (reads_input
+//      below; shims.READS_STDIN on the Linux side): when turshim's own is
+//      a pipe or a disk file (GetFileType), turshim reads it to its end
+//      into a third temporary file and gives the helper that file, opened
+//      afresh at its start. A Wine pipe has no Unix descriptor and would,
+//      by the same mechanism, reach the helper as /dev/null (inferred;
+//      measured for standard output only). Anything
+//      else (a console, NUL, an unknown handle) is passed on as it is. The
+//      limits: the filter starts only once its input has ended, so it
+//      cannot follow input that never ends (`ping -t | find "x"`) and does
+//      not interleave with its producer; interactive input from a console
+//      is passed through, not spooled. Commands that do not read standard
+//      input never wait for it.
 //   2. Asked with --turshim-trailer as its first argument, the helper
 //      (winshell/tur-winshim) first takes a
 //      POSIX lock on one byte of that file, at offset 2^40, which it holds
@@ -38,11 +56,15 @@
 // The lock probe relies on Wine applying byte-range locks to the Unix file
 // with fcntl(F_SETLK) (server/fd.c, set_unix_lock), so that the wineserver's
 // attempt conflicts with the helper's lock. That is how Wine's source reads;
-// it is UNPROVEN until a CI run shows it.
+// run 48331062472 is consistent with it (the report, section 5, item 1)
+// without proving it directly.
 //
-// Known limit: standard input is passed through as it is. A Wine pipe as
-// input (`echo x | tasklist`) reaches the helper as /dev/null, for the same
-// reason as above.
+// The verbatim command line: Wine splits the command line it is given into
+// argv for a Linux program by its own rules. turshim passes its own command
+// line after its name a second time, as --turshim-cmdline=<UTF-16 code units
+// in hexadecimal>, when that fits (TS_RAW_MAX characters), so that a command
+// for which the exact characters matter (`find /c /v ""`) can split it the
+// way a Windows program does (winshell/wincmdline.py).
 //
 // Built in CI with mingw-w64 (x86_64-w64-mingw32-gcc -O2 -Wall, no extra
 // libraries: kernel32 and user32 only); a prototype, not shipped.
@@ -58,12 +80,18 @@
 #define TS_MARK_LEN 12
 #define TS_LOCK_HIGH 0x100         // the lock byte: offset 2^40 = 0x100 << 32
 #define TS_NAME_ROOM 64            // "turshim-" + three 8-digit numbers + extension
+#define TS_RAW_MAX 4096            // longest command line also passed verbatim (4 hex digits each)
 
 static WCHAR self[1024];
 static WCHAR helper[2048];
 static WCHAR cmdline[32768];
 static WCHAR out_path[MAX_PATH + TS_NAME_ROOM];
 static WCHAR err_path[MAX_PATH + TS_NAME_ROOM];
+static WCHAR in_path[MAX_PATH + TS_NAME_ROOM];
+
+// The commands that read standard input; must match shims.READS_STDIN
+// (test_wincli.py compares the two lists).
+static const WCHAR *const reads_input[] = { L"find", L"findstr", L"sort", L"xcopy", NULL };
 static char buf[TS_HOLD + TS_CHUNK];
 static DWORD held;              // bytes in buf not yet forwarded
 static int out_ok = 1;          // 0 once our standard output refuses data
@@ -225,6 +253,61 @@ static int helper_gone(HANDLE file)
     return 0;
 }
 
+static int reads_stdin(const WCHAR *name)
+{
+    int i;
+    for (i = 0; reads_input[i]; i++)
+        if (!lstrcmpiW(name, reads_input[i])) return 1;
+    return 0;
+}
+
+// Read `from` to its end into a new temporary file; an inheritable handle
+// to that file, opened afresh at its start, or INVALID_HANDLE_VALUE (and
+// in_path[0] == 0) if that could not be done. A pipe ends with
+// ERROR_BROKEN_PIPE once every writer has closed it; a disk file with a
+// read of 0 bytes.
+static HANDLE spool_input(HANDLE from)
+{
+    SECURITY_ATTRIBUTES sa;
+    HANDLE w, r;
+    DWORD got, done, off;
+    int ok = 1;
+
+    w = create_temp(in_path, L".in");
+    if (w == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+    for (;;)
+    {
+        if (!ReadFile(from, buf, TS_CHUNK, &got, NULL) || !got) break;
+        for (off = 0; off < got; off += done)
+        {
+            if (!WriteFile(w, buf + off, got - off, &done, NULL) || !done)
+            {
+                ok = 0;
+                break;
+            }
+        }
+        if (!ok) break;
+    }
+    CloseHandle(w);
+    if (!ok)
+    {
+        DeleteFileW(in_path);
+        in_path[0] = 0;
+        return INVALID_HANDLE_VALUE;
+    }
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+    r = CreateFileW(in_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (r == INVALID_HANDLE_VALUE)
+    {
+        DeleteFileW(in_path);
+        in_path[0] = 0;
+    }
+    return r;
+}
+
 // Copy the standard-error file to our standard error.
 static void copy_err(HANDLE err)
 {
@@ -250,8 +333,8 @@ int main(void)
     PROCESS_INFORMATION pi;
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
-    HANDLE wf, rf, ef = INVALID_HANDLE_VALUE, child_err;
-    WCHAR *name, *dot, *p;
+    HANDLE wf, rf, ef = INVALID_HANDLE_VALUE, sf = INVALID_HANDLE_VALUE, child_err, child_in;
+    WCHAR *name, *dot, *p, *q;
     DWORD got, code = 253, at, t0, last, now, type;
     int started = 0;
 
@@ -274,15 +357,30 @@ int main(void)
     lstrcatW(cmdline, helper);
     lstrcatW(cmdline, L"\" ");
     // The request for the start marker, the lock and the trailer goes on the
-    // command line: Wine starts a Linux program with the environment Wine
-    // itself was started with, so a variable set here does not arrive (run
-    // 48325848305: SetEnvironmentVariableW in the trace, "not asked" in the
-    // helper).
+    // command line, not in a variable. Observed in run 48325848305: a
+    // variable set here just before CreateProcessW (SetEnvironmentVariableW
+    // in the +process trace) did not arrive in the helper ("not asked").
+    // Why not is not established.
     lstrcatW(cmdline, L"--turshim-trailer ");
+    p = (WCHAR *)skip_argv0(GetCommandLineW());
+    if (lstrlenW(p) <= TS_RAW_MAX)
+    {
+        lstrcatW(cmdline, L"--turshim-cmdline=");
+        q = cmdline + lstrlenW(cmdline);
+        for (dot = p; *dot; dot++)
+        {
+            static const WCHAR hex[] = L"0123456789abcdef";
+            *q++ = hex[(*dot >> 12) & 15];
+            *q++ = hex[(*dot >> 8) & 15];
+            *q++ = hex[(*dot >> 4) & 15];
+            *q++ = hex[*dot & 15];
+        }
+        *q++ = L' ';
+        *q = 0;
+    }
+    if (lstrlenW(cmdline) + lstrlenW(name) + 1 + lstrlenW(p) + 1 >= 32768) return 253;
     lstrcatW(cmdline, name);
     lstrcatW(cmdline, L" ");
-    p = (WCHAR *)skip_argv0(GetCommandLineW());
-    if (lstrlenW(cmdline) + lstrlenW(p) + 1 >= 32768) return 253;
     lstrcatW(cmdline, p);
 
     // Standard output: a temporary file, and our own reader of it.
@@ -301,9 +399,9 @@ int main(void)
         return 253;
     }
 
-    // Standard error: ours if Wine can hand it to a Linux program as it is.
+    // Standard error: ours only if it is a disk file (see 1. above).
     type = GetFileType(err);
-    if (type == FILE_TYPE_DISK || type == FILE_TYPE_CHAR)
+    if (type == FILE_TYPE_DISK)
     {
         child_err = err;
         SetHandleInformation(err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
@@ -314,12 +412,23 @@ int main(void)
         child_err = ef != INVALID_HANDLE_VALUE ? ef : err;
         if (ef == INVALID_HANDLE_VALUE) SetHandleInformation(err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     }
-    SetHandleInformation(in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    // Standard input: spooled for a command that reads it (see 1a. above).
+    child_in = in;
+    if (reads_stdin(name))
+    {
+        type = GetFileType(in);
+        if (type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK)
+        {
+            sf = spool_input(in);
+            if (sf != INVALID_HANDLE_VALUE) child_in = sf;
+        }
+    }
+    if (child_in == in) SetHandleInformation(in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
 
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = in;
+    si.hStdInput = child_in;
     si.hStdOutput = wf;
     si.hStdError = child_err;
     ZeroMemory(&pi, sizeof(pi));
@@ -335,12 +444,18 @@ int main(void)
             CloseHandle(ef);
             DeleteFileW(err_path);
         }
+        if (sf != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(sf);
+            DeleteFileW(in_path);
+        }
         return 253;
     }
     // The helper has descriptors of its own now (Wine converted the handles
     // while starting it). A process handle, if there is one, is not used.
     CloseHandle(wf);
     if (ef != INVALID_HANDLE_VALUE) CloseHandle(ef);
+    if (sf != INVALID_HANDLE_VALUE) CloseHandle(sf);
     if (pi.hThread) CloseHandle(pi.hThread);
     if (pi.hProcess) CloseHandle(pi.hProcess);
 
@@ -418,5 +533,6 @@ int main(void)
     if (err_path[0]) copy_err(err);
     DeleteFileW(out_path);
     if (err_path[0]) DeleteFileW(err_path);
+    if (in_path[0]) DeleteFileW(in_path);
     return (int)code;
 }

@@ -1007,6 +1007,17 @@ Initialize-TurEnvironment
 Initialize-TurDrives
 Initialize-TurAliases
 Initialize-TurCommands
+# The Windows view of files (TurWinView.ps1): line ends, path separators,
+# case, the Get-ChildItem table, batch files. In a separate file and inside
+# try/catch: if it fails to parse or to start, the module stays as it is
+# without it, and says so on standard error.
+try {
+    . (Microsoft.PowerShell.Management\Join-Path $PSScriptRoot 'TurWinView.ps1')
+    Initialize-TurWinView
+}
+catch {
+    Write-TurNote 'note' "TurWinCompat: the Windows view (TurWinView.ps1) is not active: $($_.Exception.Message)"
+}
 Microsoft.PowerShell.Utility\Update-TypeData -TypeName 'Tur.Service' -DefaultDisplayPropertySet Status, Name, DisplayName -Force
 Microsoft.PowerShell.Utility\Update-TypeData -TypeName 'Tur.NetAdapter' -DefaultDisplayPropertySet Name, InterfaceDescription, ifIndex, Status, MacAddress, LinkSpeed -Force
 Microsoft.PowerShell.Utility\Update-TypeData -TypeName 'Tur.LocalUser' -DefaultDisplayPropertySet Name, Enabled, Description -Force

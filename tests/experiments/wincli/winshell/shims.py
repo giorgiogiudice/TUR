@@ -718,3 +718,25 @@ SHIMS = {
 }
 for _name in ("format", "diskpart", "bcdedit", "bcdboot", "bootrec", "bootsect"):
     SHIMS[_name] = (lambda argv, env, _n=_name: refused(argv, env, _n))
+
+# Windows' text filters and file tools, where Wine's programs of the same
+# name differ from Microsoft's documentation (textshims.py, fileshims.py).
+import fileshims  # noqa: E402
+import textshims  # noqa: E402
+
+SHIMS.update({
+    "find": textshims.find, "findstr": textshims.findstr, "sort": textshims.sort,
+    "certutil": fileshims.certutil, "xcopy": fileshims.xcopy, "robocopy": fileshims.robocopy,
+})
+
+# The commands that read standard input. turshim.exe spools its standard
+# input into a file for these, and only these (win32/turshim.c, READS_INPUT;
+# test_wincli.py checks that the two lists agree): Wine hands a Linux program
+# a Wine pipe as /dev/null, and a command that does not read its input must
+# not wait for the end of it.
+READS_STDIN = frozenset({"find", "findstr", "sort", "xcopy"})
+
+# The commands that take their arguments from the verbatim command line when
+# turshim.exe passes it (wincmdline.parse_cmdline): an empty argument ("")
+# and quotes inside arguments matter to them.
+RAW_ARGS = frozenset({"find", "findstr", "sort", "certutil", "xcopy", "robocopy"})

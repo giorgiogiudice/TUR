@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
+<!-- TurWinCompat: Select-String's matches shown with the file's path relative
+     to the current folder, as PowerShell does on Windows. PowerShell's own
+     view passes (Get-Location).Path, which in the Windows view is C:\...,
+     while the match's Path is the Linux path of the file: nothing would be
+     relative. This view passes the location's provider path (the Linux one).
+     Loaded by TurWinView.ps1 with Update-FormatData -PrependPath, on its own. -->
+<Configuration>
+  <ViewDefinitions>
+    <View>
+      <Name>TurWinMatchInfo</Name>
+      <ViewSelectedBy>
+        <TypeName>Microsoft.PowerShell.Commands.MatchInfo</TypeName>
+      </ViewSelectedBy>
+      <CustomControl>
+        <CustomEntries>
+          <CustomEntry>
+            <CustomItem>
+              <ExpressionBinding>
+                <ScriptBlock>$here = (Microsoft.PowerShell.Management\Get-Location).ProviderPath; if ($_.PSObject.Methods['ToEmphasizedString']) { $_.ToEmphasizedString($here) } else { $_.ToString($here) }</ScriptBlock>
+              </ExpressionBinding>
+            </CustomItem>
+          </CustomEntry>
+        </CustomEntries>
+      </CustomControl>
+    </View>
+  </ViewDefinitions>
+</Configuration>

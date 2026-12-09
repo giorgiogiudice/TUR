@@ -205,6 +205,8 @@ def paths() -> None:
 def bridge() -> None:
     fixture.build(FIX)
     (FIX / "usesshim.bat").write_bytes(b"@echo off\r\ngetmac\r\necho after-getmac\r\n")
+    (FIX / "errlev.bat").write_bytes(b"@echo off\r\ntaskkill /f /im nosuchproc_tur.exe 2>nul\r\n"
+                                     b"echo rc=%errorlevel%\r\n")
     tests = [
         ("pipe: tree /f /a | findstr deep", "tree /f /a | findstr deep", lambda c, o, e: "deep.txt" in o),
         ("pipe: ipconfig | findstr /i IPv4", "ipconfig | findstr /i IPv4", lambda c, o, e: "IPv4 Address" in o),
@@ -217,8 +219,38 @@ def bridge() -> None:
          lambda c, o, e: "after" in o and o.index("Physical Address") < o.rindex("after")),
         ("exit code through the bridge: taskkill of nothing", "taskkill /f /im nosuchproc_tur.exe",
          lambda c, o, e: c == 128),
-        ("errorlevel after a TUR command", "taskkill /f /im nosuchproc_tur.exe 2>nul & call echo rc=%errorlevel%",
+        # %errorlevel% after a TUR command. cmd.exe expands %...% when it
+        # reads a line, before any command on it runs (`set /?`), so the
+        # value must be read on a later line (a batch file) or with delayed
+        # expansion (cmd /v:on, !errorlevel!). The one-line form of runs
+        # 48325848305 and 48331062472 tested cmd's parsing, not the bridge.
+        ("errorlevel after a TUR command, on the next line of a batch file", "errlev.bat",
          lambda c, o, e: "rc=128" in o),
+        ("errorlevel after a TUR command, delayed expansion",
+         'cmd /v:on /c "taskkill /f /im nosuchproc_tur.exe 2>nul & echo rc=!errorlevel!"',
+         lambda c, o, e: "rc=128" in o),
+        # 2>nul on a TUR command: its standard error goes to a temporary
+        # file that turshim copies to NUL (runs of 9 December: it reached
+        # the router's standard error).
+        ("2>nul discards a TUR command's standard error", "taskkill /f /im nosuchproc_tur.exe 2>nul",
+         lambda c, o, e: c == 128 and "nosuchproc_tur" not in e),
+        ("standard error of a TUR command still arrives without 2>nul", "taskkill /f /im nosuchproc_tur.exe",
+         lambda c, o, e: "nosuchproc_tur" in e),
+        # Standard input of a TUR command that reads it: a pipe and a
+        # redirected file, spooled by turshim (win32/turshim.c, 1a).
+        ("standard input from a pipe: type notes.txt | sort", "type notes.txt | sort",
+         lambda c, o, e: o.split() == ["alpha", "Alpha", "Beta", "beta", "gamma"]),
+        ("standard input from a file: sort < notes.txt", "sort < notes.txt",
+         lambda c, o, e: o.split() == ["alpha", "Alpha", "Beta", "beta", "gamma"]),
+        ("standard input from a TUR command: getmac | find /c \"-\"", 'getmac | find /c "-"',
+         lambda c, o, e: c == 0 and o.strip().isdigit() and int(o.strip()) > 0),
+        # The verbatim command line: an empty argument reaches find.
+        ('verbatim command line: echo a| find /c /v ""', 'echo a| find /c /v ""',
+         lambda c, o, e: o.strip() == "1" and c == 0),
+        # A filter with nothing piped in does not wait (its input is the
+        # harness's /dev/null, not a pipe).
+        ("a filter without piped input ends: find /c \"x\" (no file)", 'find /c "x"',
+         lambda c, o, e: c == 1 and o.strip() == "0"),
     ]
     for name, line, check in tests:
         code, out, err = router("cmd", line)
