@@ -139,7 +139,7 @@ def cmd_wait(args) -> int:
             return 3
         if runs and all(run["status"] == "completed" for run in runs):
             break
-        time.sleep(20)
+        time.sleep(60)  # not more often: AGENTS.md, "Never overload GitHub"
     else:
         print(f"timed out after {args.timeout}s; runs still in progress:")
         for run in runs:
