@@ -162,9 +162,14 @@ jobs:
   candidates:
     name: Candidates on Linux (Fedora 45, Fedora's Wine)
     runs-on: ubuntu-24.04
-    # Realistic about 25 minutes; the per-candidate budgets in fedora-run.sh
-    # bound the worst case at about 70.
-    timeout-minutes: 80
+    # Run 48304479446: the candidates took 7 minutes (timings.txt), about 10
+    # with the packages and the Windows environment; integration is capped
+    # at 15 by its own timeout (fedora-run.sh). Realistic about 20 minutes
+    # in all. The per-candidate budgets in fedora-run.sh are larger than
+    # what was measured; when everything hangs at once this limit is what
+    # stops the job (the steps marked always() still run, as they did in
+    # that run).
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -239,10 +244,36 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      # Each artifact of this run by name, into a directory of its name. A
+      # download with `name:` puts the artifact's files directly in `path`.
+      # A download without `name:` (all artifacts, or a pattern) makes one
+      # directory per artifact only when it finds more than one: with
+      # candidates_only, this run has a single artifact of its own, which
+      # landed directly in `a` and left `a/wincli-candidates` missing (run
+      # 48304479446, a scorecard with no candidate rows).
+      - name: This run's candidates
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          path: ${{ runner.temp }}/a
+          name: wincli-candidates
+          path: ${{ runner.temp }}/a/wincli-candidates
 
+      - name: This run's ground truth, Windows Server 2025
+        if: ${{ needs.truth.result != 'skipped' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wincli-truth-windows-2025
+          path: ${{ runner.temp }}/a/wincli-truth-windows-2025
+
+      - name: This run's ground truth, Windows Server 2022
+        if: ${{ needs.truth.result != 'skipped' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wincli-truth-windows-2022
+          path: ${{ runner.temp }}/a/wincli-truth-windows-2022
+
+      # Two artifacts match, so each gets a directory of its name. Were only
+      # one left, it would land directly in `a`, and the check in the next
+      # step stops the job.
       - name: Ground truth of an earlier run (candidates_only)
         if: ${{ needs.truth.result == 'skipped' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -256,10 +287,18 @@ jobs:
         env:
           TRUTH_FROM: ${{ needs.truth.result == 'skipped' && format('run {0} (reused)', inputs.truth_run) || 'this run' }}
         run: |
-          ls -R "$RUNNER_TEMP/a" | head -n 80
+          echo "== what was downloaded, two levels deep"
+          find "$RUNNER_TEMP/a" -mindepth 1 -maxdepth 2 | sort
           for f in wincli-truth-windows-2025/truth/shapes.json wincli-truth-windows-2022/truth/shapes.json; do
             [ -s "$RUNNER_TEMP/a/$f" ] || { echo "::error::ground truth missing: $f"; exit 1; }
           done
+          shopt -s nullglob
+          shapes=("$RUNNER_TEMP"/a/wincli-candidates/*/shapes.json)
+          if [ "${#shapes[@]}" -eq 0 ]; then
+            echo "::error::no candidate results: no */shapes.json under a/wincli-candidates"
+            exit 1
+          fi
+          echo "candidate results: ${#shapes[@]}"
           echo "Ground truth: $TRUTH_FROM" >> "$GITHUB_STEP_SUMMARY"
           python3 -I tests/experiments/wincli/score.py \
             --truth "$RUNNER_TEMP/a/wincli-truth-windows-2025" \

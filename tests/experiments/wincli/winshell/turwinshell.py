@@ -259,20 +259,40 @@ def main(argv: list[str]) -> int:
 
 
 def shim_main(argv: list[str]) -> int:
-    """Entry for win32/turshim.c: NAME ARGS, with the exit-code trailer."""
-    name = rules.head_of(argv[0]) if argv else ""
-    env = WinEnv()
+    """Entry for win32/turshim.c: NAME ARGS, with the exit-code trailer.
+
+    With TURSHIM_TRAILER=1 the trailer (0x1e TURSHIM-RC=<n> 0x1e) is the
+    last thing written to standard output, however this ends: normally, by
+    sys.exit in a shim, by an exception, or by an interrupt (code 1, and the
+    interrupt goes on). turshim.exe has no other way to learn the code."""
+    name, code = "", 1
     try:
+        name = rules.head_of(argv[0]) if argv else ""
+        env = WinEnv()
         if name in shims.SHIMS:
             code = shims.SHIMS[name](argv[1:], env)
         else:
             explain(name)
             code = 9009
+    except SystemExit as stop:
+        if stop.code is None or isinstance(stop.code, int):
+            code = stop.code or 0
+        else:
+            sys.stderr.write(f"{stop.code}\n")
+            code = 1
     except Exception as err:  # noqa: BLE001 - a shim must not take the shell down
         sys.stderr.write(f"tur-winshell: {name}: {type(err).__name__}: {err}\n")
         code = 1
-    sys.stdout.flush()
-    if os.environ.get("TURSHIM_TRAILER") == "1":
-        sys.stdout.buffer.write(b"\x1eTURSHIM-RC=%d\x1e" % (code & 0xFFFFFFFF))
-        sys.stdout.buffer.flush()
+    finally:
+        if not isinstance(code, int):
+            code = 1
+        try:
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
+        if os.environ.get("TURSHIM_TRAILER") == "1":
+            try:
+                os.write(1, b"\x1eTURSHIM-RC=%d\x1e" % (code & 0xFFFFFFFF))
+            except OSError:
+                pass
     return code & 0xFF

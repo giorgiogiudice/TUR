@@ -5,7 +5,40 @@ import os
 import sys
 
 
-def _diagnose() -> None:
+def _announce() -> str:
+    """With TURSHIM_TRAILER=1 (started by turshim.exe, whose temporary file is
+    our standard output), before anything else: lock one byte of standard
+    output, at offset 2^40, for as long as this process lives (the kernel
+    drops the lock however it ends; turshim.exe tries the same byte through
+    Wine to learn whether we still run, since Wine gives it no process to
+    wait for), then write the start marker. Failures are ignored: turshim
+    then reports what it sees. Returns what happened to the lock, for the
+    diagnostic line."""
+    if os.environ.get("TURSHIM_TRAILER") != "1":
+        return "not asked"
+    try:
+        import fcntl
+        try:
+            fcntl.lockf(1, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 1 << 40, os.SEEK_SET)
+            lock = "exclusive"
+        except OSError as first:
+            # A descriptor not open for writing cannot take a write lock; a
+            # read lock still conflicts with turshim's exclusive probe.
+            try:
+                fcntl.lockf(1, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, 1 << 40, os.SEEK_SET)
+                lock = f"shared (exclusive failed: {type(first).__name__} {first.errno})"
+            except OSError as second:
+                lock = f"failed: {type(second).__name__} {second.errno}"
+    except (ImportError, ValueError, OverflowError) as err:
+        lock = f"failed: {type(err).__name__}"
+    try:
+        os.write(1, b"\x1eTURSHIM-UP\x1e")
+    except OSError:
+        pass
+    return lock
+
+
+def _diagnose(lock: str) -> None:
     """With TURSHIM_DIAG set (the wincli harness), one line per start: what
     this helper's standard input, output and error are, and its session.
     Run 43557334087 saw every TUR command reached through turshim.exe end
@@ -22,12 +55,12 @@ def _diagnose() -> None:
     try:
         with open(target, "a", encoding="utf-8") as log:
             log.write(f"pid={os.getpid()} ppid={os.getppid()} sid={os.getsid(0)} pgid={os.getpgrp()} "
-                      f"fd0={fds[0]} fd1={fds[1]} fd2={fds[2]} argv={sys.argv[1:4]}\n")
+                      f"fd0={fds[0]} fd1={fds[1]} fd2={fds[2]} lock={lock} argv={sys.argv[1:4]}\n")
     except OSError:
         pass
 
 
-_diagnose()
+_diagnose(_announce())
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import turwinshell  # noqa: E402
 

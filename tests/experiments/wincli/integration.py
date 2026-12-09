@@ -232,12 +232,15 @@ def bridge() -> None:
     code, out, err = router("cmd", "hidden.bat")
     record("bridge", "a batch file that calls format is stopped by the refusing program on PATH",
            "tur-winshell: refused:" in err and "rc=5" in out, f"exit={code} out={out.strip()[-100:]!r} err={err.strip()[-200:]!r}")
-    # Diagnostics for run 43557334087, where every TUR command reached through
-    # cmd.exe ended with turshim's 253 and no output at all.
+    # Diagnostics for runs 43557334087 and 48304479446, where every TUR command
+    # reached through cmd.exe ended with turshim's 253 and no output at all.
+    # The helper's side of the protocol (win32/turshim.c): the start marker
+    # first, the trailer last.
     helper = str(HERE / "winshell" / "tur-winshim")
     code, out, err = run([sys.executable, helper, "getmac"], 60, env={**ENV, "TURSHIM_TRAILER": "1"})
-    record("bridge", "diagnostic: the helper run directly from Linux (getmac, with the trailer)",
-           "TURSHIM-RC=" in out, f"exit={code} out={out.strip()[-160:]!r} err={err.strip()[-300:]!r}")
+    record("bridge", "diagnostic: the helper run directly from Linux (getmac, start marker and trailer)",
+           out.startswith("\x1eTURSHIM-UP\x1e") and "\x1eTURSHIM-RC=" in out[-24:] and out.endswith("\x1e"),
+           f"exit={code} head={out[:40]!r} tail={out.strip()[-160:]!r} err={err.strip()[-300:]!r}")
     trace = {**ENV, "WINEDEBUG": "+process,+timestamp,+pid,fixme-all"}
     code, out, err = run([sys.executable, WINSHELL, "--shell", "cmd", "-c", "getmac"], 120, env=trace)
     try:

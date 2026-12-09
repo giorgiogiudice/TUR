@@ -49,6 +49,9 @@ mem_pid=""
 finish() {
     local rc=$?
     set +e
+    # The memory logger first: nothing below may wait for it (run 48304479446
+    # sat 70 minutes in a bare `wait` that was waiting for it).
+    [ -n "${mem_pid}" ] && kill "${mem_pid}" 2>/dev/null
     stamp "fedora-run.sh ends with ${rc}"
     {
         echo "== free -m"; free -m
@@ -56,7 +59,6 @@ finish() {
         echo "== dmesg, last 80 lines"; dmesg 2>&1 | tail -n 80
         echo "== out-of-memory lines in dmesg"; dmesg 2>&1 | grep -i -E 'out of memory|oom-kill|oom_reaper|killed process' || echo none
     } >"${ev}/system-after.txt" 2>&1
-    [ -n "${mem_pid}" ] && kill "${mem_pid}" 2>/dev/null
     chmod -R a+rX "${ev}" 2>/dev/null
     exit "${rc}"
 }
@@ -78,9 +80,15 @@ for attempt in 1 2 3; do
 done
 [ "${installed}" = 1 ] || { tail -n 60 "${ev}/dnf.log"; exit 1; }
 # Memory every ten seconds, for a candidate that dies (run 43557334087).
-( while sleep 10; do
+# It never ends by itself before 75 minutes, so nothing may `wait` for it
+# (only for the PIDs it means, below); finish() kills it, and the cap makes
+# sure it cannot outlive the script whatever happens. Its output goes to its
+# own file, never to the container's standard output, and its standard input
+# is /dev/null, so no pipe or command substitution can be held open by it.
+( end=$((SECONDS + 4500))
+  while [ "${SECONDS}" -lt "${end}" ] && sleep 10; do
     echo "$(date -u +%H:%M:%S) $(free -m | awk '/^Mem:/ {printf "used=%sM avail=%sM ", $3, $7} /^Swap:/ {printf "swap_used=%sM", $3}')"
-  done ) >"${ev}/memory.log" 2>&1 &
+  done ) </dev/null >"${ev}/memory.log" 2>&1 &
 mem_pid=$!
 # The judge's language, now that the locale is installed.
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
@@ -191,7 +199,11 @@ else
 fi
 
 # candidate NAME plain|shims BUDGET-SECONDS. The budget is run.py's (commands
-# not started by then are recorded as not run); timeout(1) is the backstop.
+# not started by then are recorded as not run; it counts from the start, so
+# it includes the bring-up); timeout(1) is the backstop: the budget plus the
+# longest timeout of one command in corpus.py (300 s, winget install) plus
+# 60 s to kill it and save. run.py saves after every command, so the
+# backstop loses at most the command it interrupts.
 candidate() {
     local name="$1" kind="$2" budget="$3"
     local prefix="${base}/p/${name}"
@@ -201,7 +213,7 @@ candidate() {
         return 0
     fi
     stamp "candidate ${name}: start (budget ${budget} s)"
-    WINCLI_PREFIX="${prefix}" timeout -k 30 $((budget + 600)) "${isolate[@]}" \
+    WINCLI_PREFIX="${prefix}" timeout -k 30 $((budget + 360)) "${isolate[@]}" \
         python3 -I "${src}/run.py" --candidate "${name}" --out "${ev}" --budget "${budget}" ${only:+--only "${only}"} \
         >"${ev}/${name}.log" 2>&1 || echo "candidate ${name} ended with $?" | tee -a "${ev}/${name}.log"
     WINEPREFIX="${prefix}" timeout 60 wineserver -k </dev/null >/dev/null 2>&1 || true
@@ -215,10 +227,26 @@ echo "== candidates"
 # run 43557334087 was each environment's first Wine command, not running
 # side by side, but they are the heaviest and nothing is lost by waiting);
 # the others, in their own environments, beside them.
-( candidate wine-cmd plain 900; candidate wine-pwsh plain 1200 ) &
-( candidate pwsh-native plain 300; candidate pwsh-compat shims 600; candidate router shims 600
-  candidate bash-shims shims 600 ) &
-wait || true
+#
+# Budgets, from run 48304479446 (seconds the candidate took there): wine-cmd
+# 300 (28); wine-pwsh 600 (5, it did not start; if it does, 179 PowerShell
+# starts under Wine are unmeasured, and what does not fit is recorded as not
+# run); pwsh-native 240 (54); pwsh-compat 300 (76); router 480 (120, with
+# the bridge's 31 commands answered at once by its 253; now they do their
+# work, about 110 s in bash-shims for all its 237, and a bridge that never
+# starts costs 30 s per command before turshim gives up); bash-shims 300
+# (111). Stream B: 1320 s of budgets for about 360 s measured.
+#
+# Wait for exactly these two: a bare `wait` also waits for the memory
+# logger, which does not end (run 48304479446 lost integration and 70
+# runner-minutes to that).
+( candidate wine-cmd plain 300; candidate wine-pwsh plain 600 ) &
+stream_a=$!
+( candidate pwsh-native plain 240; candidate pwsh-compat shims 300; candidate router shims 480
+  candidate bash-shims shims 300 ) &
+stream_b=$!
+wait "${stream_a}" || true
+wait "${stream_b}" || true
 
 echo "== integration and safety"
 stamp "integration: copy the environment"
