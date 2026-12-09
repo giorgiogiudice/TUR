@@ -10,13 +10,21 @@ on:
       - "installer/**"
       - "catalogue/**"
       - "schemas/**"
-      - "docs/architecture/**"
+      # The design notes that the components' tests read (include_str! or
+      # a file read). Other documents are not read by any test.
+      - "docs/architecture/app-install-backend.md"
+      - "docs/architecture/catalogue-and-routing.md"
+      - "docs/architecture/device-manager.md"
+      - "docs/architecture/installer.md"
+      - "docs/architecture/storage.md"
+      - "docs/architecture/update-manager.md"
       # The application centre's fixtures are the router's recorded output;
       # services/tur-catalogue/tests/desktop_fixtures.rs checks them.
       - "desktop/apps/tur-centre/fixtures/**"
       - "rust-toolchain.toml"
       - "rustfmt.toml"
       - ".github/workflows/rust.yml"
+      - "scripts/dev/rust_components.py"
   pull_request:
     paths:
       - "crates/**"
@@ -24,13 +32,21 @@ on:
       - "installer/**"
       - "catalogue/**"
       - "schemas/**"
-      - "docs/architecture/**"
+      # The design notes that the components' tests read (include_str! or
+      # a file read). Other documents are not read by any test.
+      - "docs/architecture/app-install-backend.md"
+      - "docs/architecture/catalogue-and-routing.md"
+      - "docs/architecture/device-manager.md"
+      - "docs/architecture/installer.md"
+      - "docs/architecture/storage.md"
+      - "docs/architecture/update-manager.md"
       # The application centre's fixtures are the router's recorded output;
       # services/tur-catalogue/tests/desktop_fixtures.rs checks them.
       - "desktop/apps/tur-centre/fixtures/**"
       - "rust-toolchain.toml"
       - "rustfmt.toml"
       - ".github/workflows/rust.yml"
+      - "scripts/dev/rust_components.py"
   workflow_dispatch:
 
 permissions:
@@ -44,25 +60,50 @@ jobs:
   discover:
     name: Find components
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       components: ${{ steps.find.outputs.components }}
     steps:
+      # A pull request's checkout is GitHub's merge commit; with a depth of
+      # 2 its first parent, the base commit, comes in the same fetch. If the
+      # checkout is not a merge commit, the event's base commit is used; if
+      # that is not in the fetch, the diff fails and every component is
+      # checked.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
       - id: find
-        # A component is a directory whose Cargo.toml declares its own workspace.
+        # A component is a directory whose Cargo.toml declares its own
+        # workspace. On a pull request only the components it changed, and
+        # those that depend on them, are checked; every component when it
+        # changed something they share. scripts/dev/rust_components.py says
+        # how. Any other event: every component.
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          list=$(git ls-files '*Cargo.toml' | xargs grep -l '^\[workspace\]' | xargs -n1 dirname | sort \
-                 | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+          if [ "$EVENT" = pull_request ]; then
+            # The merge commit's first parent is the base the pull request
+            # was merged with for this run; the event's base commit can be
+            # older and then is not in a fetch of depth 2.
+            if git rev-parse -q --verify 'HEAD^2' >/dev/null; then BASE='HEAD^1'; fi
+            list=$(python3 scripts/dev/rust_components.py --event "$EVENT" --base "$BASE")
+          else
+            list=$(python3 scripts/dev/rust_components.py --event "$EVENT")
+          fi
           echo "components=${list}" >> "$GITHUB_OUTPUT"
           echo "components: ${list}"
 
   component:
     name: ${{ matrix.dir }}
     needs: discover
+    # Nothing to check (no component changed): skipped, not failed.
+    if: needs.discover.outputs.components != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         dir: ${{ fromJson(needs.discover.outputs.components) }}
     defaults:
