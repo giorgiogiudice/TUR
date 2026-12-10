@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+# Plain sealed material must never be committed by accident. sealed/ is
+# where the bench puts the device under test at run time; devices/*/sealed/
+# is a designer's plain working copy of a sealed device. c0's sealed files
+# are already tracked (they are public), so this does not touch them; a
+# new file there, or a stage's publication, needs `git add -f`.
+/sealed/
+/devices/*/sealed/

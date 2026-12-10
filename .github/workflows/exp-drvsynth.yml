@@ -8,8 +8,14 @@
 # One device per run (input `device`: a directory under
 # tests/experiments/drvsynth/devices/, described by its device.json; see
 # bench/manifest.py). The device's sealed directory is put at
-# tests/experiments/drvsynth/sealed/ in the job's checkout.
+# tests/experiments/drvsynth/sealed/ in the job's checkout, owned by root
+# and readable by root only: copied for c0 (public), decrypted with
+# bench/seal.py for a sealed device. The secret DRVSYNTH_SEAL_PRIVATE_KEY is
+# in the environment of that one step only, and only for a sealed device.
 #
+# unit     the bench's own unit tests (sealing with a throw-away key, the
+#          hand-off lint, the timeline noise, the solver audit); the other
+#          jobs need it.
 # capture  builds the device's Windows KMDF driver and program (on the
 #          KMDF runtime and Wine patch set of the windows-drivers
 #          experiment, cached), plugs the emulated device into the runner's
@@ -64,8 +70,22 @@ env:
   BENCH: tests/experiments/drvsynth
 
 jobs:
+  unit:
+    name: Bench unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Unit tests
+        timeout-minutes: 5
+        run: |
+          gpg --version | head -n 1
+          python3 -m py_compile "$BENCH"/bench/*.py
+          python3 -m unittest discover -s "$BENCH/tests" -v
+
   capture:
     name: Windows driver in Wine, scripted sessions, usbmon captures
+    needs: unit
     if: inputs.capture
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -80,9 +100,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/drvsynth"/{build,work/handoff,run} "$RUNNER_TEMP/drvsynth-cache"
           echo "D=$RUNNER_TEMP/drvsynth" >> "$GITHUB_ENV"
 
-      - name: The device's sealed material
-        run: cp -a "$BENCH/devices/$DEVICE/sealed" "$BENCH/sealed"
-
       # The KMDF runtime and Wine overlay take about 25 minutes to build and
       # change only with their inputs; saved as soon as they are built, so a
       # later failure in this job does not lose them.
@@ -91,6 +108,19 @@ jobs:
         with:
           path: ${{ runner.temp }}/drvsynth-cache
           key: drvsynth-kmdf-runtime-v1-${{ hashFiles('third-party/wdf/**', 'third-party/wine-patches/**', 'tests/windows-drivers/kmdf/build-wine.sh', 'tests/windows-drivers/kmdf/build-wdf.sh', 'tests/windows-drivers/kmdf/link-wdf.sh', 'tests/windows-drivers/kmdf/implibs.sh', 'tests/windows-drivers/kmdf/incmap.py', 'tests/windows-drivers/kmdf/salgen.py') }}
+
+      - name: The device's sealed material (the key is in this step's environment only)
+        timeout-minutes: 3
+        env:
+          DRVSYNTH_SEAL_PRIVATE_KEY: ${{ env.SEALED == 'true' && secrets.DRVSYNTH_SEAL_PRIVATE_KEY || '' }}
+        run: |
+          if [ "$SEALED" = true ]; then
+            python3 -I "$BENCH/bench/seal.py" decrypt "$DEVICE" --dest "$BENCH/sealed"
+          else
+            cp -a "$BENCH/devices/$DEVICE/sealed" "$BENCH/sealed"
+          fi
+          sudo chown -R root:root "$BENCH/sealed"
+          sudo chmod -R go-rwx "$BENCH/sealed"
 
       - name: Build (Fedora 45; KMDF runtime from the cache or built)
         id: build
@@ -182,6 +212,7 @@ jobs:
 
   score:
     name: Hidden scoring suite (reference, wrong drivers, candidates)
+    needs: unit
     if: inputs.score
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -196,8 +227,18 @@ jobs:
           echo "D=$RUNNER_TEMP/drvsynth" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/drvsynth/run" "$RUNNER_TEMP/drvsynth/score"
 
-      - name: The device's sealed material
-        run: cp -a "$BENCH/devices/$DEVICE/sealed" "$BENCH/sealed"
+      - name: The device's sealed material (the key is in this step's environment only)
+        timeout-minutes: 3
+        env:
+          DRVSYNTH_SEAL_PRIVATE_KEY: ${{ env.SEALED == 'true' && secrets.DRVSYNTH_SEAL_PRIVATE_KEY || '' }}
+        run: |
+          if [ "$SEALED" = true ]; then
+            python3 -I "$BENCH/bench/seal.py" decrypt "$DEVICE" --dest "$BENCH/sealed"
+          else
+            cp -a "$BENCH/devices/$DEVICE/sealed" "$BENCH/sealed"
+          fi
+          sudo chown -R root:root "$BENCH/sealed"
+          sudo chmod -R go-rwx "$BENCH/sealed"
 
       - name: Tools and an unprivileged user for the drivers under test
         run: |
@@ -257,7 +298,7 @@ jobs:
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$D/score" || true
           for f in "$D"/score/score-*.md; do cat "$f" >> "$GITHUB_STEP_SUMMARY"; echo >> "$GITHUB_STEP_SUMMARY"; done
-          python3 -I "$BENCH/sealed/score.py" validate --out "$D/score" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo python3 -I "$BENCH/sealed/score.py" validate --out "$D/score" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Unplug
         if: always()
