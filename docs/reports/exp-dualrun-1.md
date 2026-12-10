@@ -1,6 +1,17 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-dualrun-1 — the person's own Windows, started inside TUR from its real partitions (experiment)
 
+> **Update (11 December 2026): a third complete run**, 48649937193 on
+> `e3cb988` (section 5.18): five more round trips without repair, the
+> check-list's refusals reproduced, and TUR's own firmware entry measured
+> for the first time. **Windows displaced it**: after two round trips
+> TUR's entry, written first in the stand-in PC's `BootOrder`, was third,
+> behind two "Windows Boot Manager" entries Windows wrote, and the PC
+> started Windows' entry; a native start with the entry and no guest
+> session before it changed nothing. A remedy is proposed, not built
+> (section 5.19). The shutdown after a resume was refused because Windows
+> was locked (exit 1271). The paragraph below is from 10 December.
+>
 > **Status (10 December 2026, fourth engineer): the experiment stage has
 > run to the end twice.** Run 48592965021 on `db063ef` made one round trip
 > (section 5.12). Run 48619184277 on `2f0b3aa` made **the five registered
@@ -79,8 +90,11 @@ TESTS
   Windows' own checks, four protected sessions; section 5.12. Run
   48619184277 on `2f0b3aa` (10 December 2026, dispatched by hand, all nine
   phases, 64.5 minutes, green): five round trips, the `states` scenario,
-  a final native start; section 5.16. Earlier runs 43782185137 and
-  48440550631 ended without a result (section 5)
+  a final native start; section 5.16. Run 48649937193 on `e3cb988`
+  (10 December 2026, hand-started, all ten phases, green): TUR's firmware
+  entry and its control, five round trips, `states`, a final native
+  start; section 5.18. Earlier runs 43782185137, 48440550631 and
+  48646976259 ended without a result (section 5)
 - Boot tests: NOT RUN (nothing here changes TUR's boot)
 - Hardware tests: NOT RUN (no hardware runner; every "native" start is a
   virtual machine; the owner's PC procedure is section 10)
@@ -117,12 +131,27 @@ NEXT SAFE ACTION
   with stand-ins, then one hand-started run with predictions registered
   first. The five trips and `states` of section 5.15 are done (5.16).
   The harness changes are implemented (commit `e6366f2`, with the control
-  phase `native0b`) and the predictions are registered (5.17); next is
-  the lead's pre-run review and one hand-started run of the default
-  selection (about 70 to 80 minutes).
+  phase `native0b`) and the predictions are registered (5.17); that run
+  is 48649937193 (5.18). Next: the lead decides on section 5.19 (a guest
+  variable store that mirrors the PC's, started through BootNext; the
+  harness's forced retry after a "locked" refusal), then implementation,
+  unit tests, registered predictions and one hand-started run.
 ```
 
 ## The answer
+
+**The third run (48649937193, section 5.18), in virtual machines:** five
+more round trips with no repair either way, the check-list's two refusals
+reproduced, and one thing measured for the first time that matters for
+TUR's own start. TUR's firmware entry, written first in the stand-in PC's
+`BootOrder`, survived a native start untouched; but after the first two
+round trips Windows had written two entries of its own ahead of it, and
+from then on the stand-in PC started Windows' entry, not TUR's. The run
+points at the guest's separate variable store as the cause (inferred, not
+shown); section 5.19 proposes a guest store that mirrors the PC's, and it
+is not built. The shutdown after a resume from hibernation did not
+complete because Windows was locked and refused it (exit 1271); the power
+button was not obeyed either, which is not explained.
 
 **Six times, in virtual machines: yes; and one thing went wrong that has
 nothing to do with the guest.** In run 48619184277 (section 5.16) the
@@ -567,16 +596,16 @@ during the first hours; nothing had run.
 
 | | Hypothesis | Kill criterion | Result |
 |---|---|---|---|
-| H1 | A natively installed Windows starts unmodified as a guest from the same disk and natively again, repeatedly | Repair needed in either direction | **Supported for this case** (runs 48592965021 and 48619184277, sections 5.12 and 5.16): six native→guest→native round trips on NVMe, five of them the registered plan (two identities, with and without a TPM, two ways of closing the guest); all twelve starts reached TUR's agent; no repair either way by Windows' own start records (screens were watched in only two of the starts, 5.16); no executable boot file changed (snapshot after every start); the same 45 boot-start drivers in every native start; Windows' checks clean. H1x: started on AHCI (on a layer) without repair, once. Virtual machines only, one Windows build, never activated |
-| H2 | Reliable refusals; the guest gets only Windows' partitions; a kill leaves Windows no worse than a power cut | A state that must be refused is accepted; a byte outside the given partitions changes; damage Windows cannot repair itself | **Partly: the refusal and isolation halves supported for this case, kills not measured.** Synthetic part passed (31 of 31, section 5.0). Real Windows (5.16): a Fast Startup shutdown and a hibernation each refused by both signals (010, 011); no false refusal of a fully shut down Windows in either run; eleven guest sessions got partitions 1 to 5 and never TUR's, TUR's partition hashed unchanged after each, 0 sectors written outside Windows' partitions in the ten sessions counted. Kills of a running guest: **not measured** (an unplanned power cut of a native start, 5.16, was recovered by Windows itself) |
-| H3 | Identity can be carried; with it Windows reports fewer changes | none (decides only the explanation) | **Partly.** Carrying works as far as Windows reports it (trips 3 to 5: the stand-in PC's model, UUID, serials and disk serial, 5.16). "Fewer changes" **not established**: each carried start added one known device against two at trip 1's first guest start, but the comparison is confounded by order (trip 2's enlightenment devices came between) and an identical carried start, and a later generic one, also added one each; the device-installation count used says nothing. Activation **not testable**: never activated |
-| H4 | Memory return, USB hand-over and clean shutdown with built-in drivers | None of them possible without added drivers | **Partly**: a clean shutdown from outside with built-in drivers, the ACPI power button, was obeyed twice (12.0 s and 7.0 s, Windows recording a clean power-off, 5.16). Memory return (the memory device was present, nothing was reclaimed) and USB hand-over **not measured** |
+| H1 | A natively installed Windows starts unmodified as a guest from the same disk and natively again, repeatedly | Repair needed in either direction | **Supported for this case** (runs 48592965021, 48619184277 and 48649937193, sections 5.12, 5.16 and 5.18): eleven native→guest→native round trips on NVMe, ten of them the registered plan run twice (two identities, with and without a TPM, two ways of closing the guest); all 22 trip starts reached TUR's agent; no repair either way by Windows' own start records, and in the third run none in screen samples taken every 5 s from the start; no executable boot file changed (snapshot after every start); the same 45 boot-start drivers in every native start; Windows' checks clean. H1x: started on AHCI (on a layer) without repair, once. Virtual machines only, one Windows build, never activated |
+| H2 | Reliable refusals; the guest gets only Windows' partitions; a kill leaves Windows no worse than a power cut | A state that must be refused is accepted; a byte outside the given partitions changes; damage Windows cannot repair itself | **Partly: the refusal and isolation halves supported for this case, kills not measured.** Synthetic part passed (31 of 31, section 5.0). Real Windows (5.16, 5.18): a Fast Startup shutdown and a hibernation each refused by both signals (010, 011), in two runs; no false refusal of a fully shut down Windows in any run; seventeen guest sessions got partitions 1 to 5 and never TUR's, TUR's partition hashed unchanged after each, 0 sectors written outside Windows' partitions in the sixteen sessions counted. Kills of a running guest: **not measured** (an unplanned power cut of a native start, 5.16, was recovered by Windows itself) |
+| H3 | Identity can be carried; with it Windows reports fewer changes | none (decides only the explanation) | **Partly.** Carrying works as far as Windows reports it (trips 3 to 5: the stand-in PC's model, UUID, serials and disk serial, 5.16). "Fewer changes" **not established**: each carried start added one known device against two at trip 1's first guest start; the third run named them (5.18): the one per start is a new instance of Hyper-V's dynamic-memory device, added by a generic start as well, and trip 1's two are the generic identity's computer device and a software component bound to it, added once. Carrying the identity spares only that pair. Activation **not testable**: never activated |
+| H4 | Memory return, USB hand-over and clean shutdown with built-in drivers | None of them possible without added drivers | **Partly**: a clean shutdown from outside with built-in drivers, the ACPI power button, was obeyed in four guest sessions (12.0 and 7.0 s in 5.16, 7.5 and 11.5 s in 5.18, Windows recording a clean power-off). On a locked native Windows after a resume from hibernation neither Windows' plain shutdown (exit 1271) nor the power button worked (5.18); a guest at a lock screen not measured. Memory return (the memory device was present, nothing was reclaimed) and USB hand-over **not measured** |
 | H5 | Each Windows application as its own host window: (a) RemoteApp, (b) TUR's own helper | (a) no separate windows; (b) hidden content cannot be obtained without Remote Desktop | **Not measured** in the guest; (a) excluded for good by the owner's licence decision; (b) see section 7.2 (`inwin`, not a guest) |
-| H6 | Protected sessions: discard leaves every byte; commit is seen natively; interrupted commit completes; undo; repair from outside | A discarded session changes a byte, or a kept one needs repair | Synthetic part passed (section 5.0). Real Windows: **(1) partly**: five sessions discarded, the disk's state token unchanged, no write outside Windows' partitions; one of them a change Windows itself treats as destructive (a fresh start of a Fast Startup volume), after which the next native start resumed the saved session untouched and Windows' own log held no trace of the guest's start (5.16); the whole disk was not hashed. (2) to (5) **not measured** |
-| H7 | The guest's start fits a budget; a saved guest can be resumed | No controller Windows starts from can be saved | **Not measured** against its criterion: cold starts in CI recorded (first guest start without enlightenments 41.4 s and 65.7 s in the two runs; with enlightenments 20.3 to 24.3 s; nested virtualisation); saved state not run |
-| H8 | Letters and labels unchanged in the guest; TUR's partition has no letter | Any differs | **Supported for this case**: C: "Windows" and D: "Data" in all 26 starts with facts in the two runs, native and guest, generic and carried identity, NVMe and AHCI; TUR's partition listed without a letter. "Not offered for formatting" not measured |
+| H6 | Protected sessions: discard leaves every byte; commit is seen natively; interrupted commit completes; undo; repair from outside | A discarded session changes a byte, or a kept one needs repair | Synthetic part passed (section 5.0). Real Windows: **(1) partly**: six sessions discarded, the disk's state token unchanged, no write outside Windows' partitions; two of them a change Windows itself treats as destructive (a fresh start of a Fast Startup volume), after which the next native start resumed the saved session untouched and Windows' own log held no trace of the guest's start (5.16, 5.18); the whole disk was not hashed. (2) to (5) **not measured** |
+| H7 | The guest's start fits a budget; a saved guest can be resumed | No controller Windows starts from can be saved | **Not measured** against its criterion: cold starts in CI recorded (first guest start without enlightenments 41.4 s, 65.7 s and 60.7 s in the three runs; with enlightenments 20.3 to 24.3 s; nested virtualisation); saved state not run |
+| H8 | Letters and labels unchanged in the guest; TUR's partition has no letter | Any differs | **Supported for this case**: C: "Windows" and D: "Data" in all 45 starts with facts in the three runs, native and guest, generic and carried identity, NVMe and AHCI; TUR's partition listed without a letter. "Not offered for formatting" not measured |
 | H9 | The same files both ways, the volume clean both times | A write missing, or the volume dirty or damaged | **Not measured** |
-| H10 | After guest sessions Windows by itself is unchanged: speed, boot drivers, boot files, firmware entry | A boot-critical change | **Partly; not killed** (5.16): not slower by Windows' own boot records; the same 45 boot-start drivers in every native start; boot files settled for this case: BCD, BCD.LOG and BOOTSTAT.DAT change on every start, native or guest, nothing else; but Windows **rewrote the stand-in PC's firmware boot entries** in the first two native starts after guest sessions and left two identical "Windows Boot Manager" entries. Nothing a native start depended on; with a TUR entry in the PC's variables it could change which system starts by default (not measured) |
+| H10 | After guest sessions Windows by itself is unchanged: speed, boot drivers, boot files, firmware entry | A boot-critical change | **Partly; not killed** (5.16): not slower by Windows' own boot records; the same 45 boot-start drivers in every native start; boot files settled for this case: BCD, BCD.LOG and BOOTSTAT.DAT change on every start, native or guest, nothing else; but Windows **rewrote the stand-in PC's firmware boot entries** in the first two native starts after guest sessions and left two identical "Windows Boot Manager" entries. **Measured with a TUR entry in the third run (5.18): the firmware-entry clause failed.** TUR's entry, first before the trips, was third after trip 2 and the PC started Windows' entry from then on; a native start with the entry and no guest session before it changed nothing. The kill as worded is not met (Windows' own native start does not depend on the change), but for TUR's own start it is boot-critical; a remedy is proposed in 5.19, not built |
 
 ## 2. A real Windows in CI, lawfully
 
@@ -1035,10 +1064,10 @@ lawyer (section 11), and CI has no such table and fabricates none.
 ## 5. Measurements
 
 The tables 5.1 to 5.10 are the forms a full run fills; `ci/summary.py`
-writes them into the run's summary and `results.md`. **The two runs that
-completed (48592965021 and 48619184277) filled only parts of them (5.1,
-5.2, 5.7 and 5.10, in part); what they measured is in 5.12 and 5.16, and
-everything not named there is still NOT RUN.** Both
+writes them into the run's summary and `results.md`. **The three runs that
+completed (48592965021, 48619184277 and 48649937193) filled only parts of
+them (5.1, 5.2, 5.7 and 5.10, in part); what they measured is in 5.12,
+5.16 and 5.18, and everything not named there is still NOT RUN.** Both
 configurations are QEMU/KVM virtual machines on a runner (nested
 virtualisation): times are comparable with each other, not with a PC.
 
@@ -1078,6 +1107,8 @@ Startup shutdown and a hibernation of a real Windows; 5.3 NOT RUN).
 | 48440550631 | probably `5423d04`, the branch head then (not read again) | 10 December, 00:31Z: the hosted runner was lost about 67 minutes into the single long Experiment step | **Nothing kept**: no artifact, no log. Why the runner was lost is **not known** |
 | **48592965021** | **`db063ef`** | **All eight phases, green, 37 minutes** (16:27:33Z to 17:04:11Z) | After the rebuild of 5.11. Windows installed, one round trip, the final native start with Windows' checks, four protected sessions: section 5.12 |
 | **48619184277** | **`2f0b3aa`** | **All nine phases, green, 64.5 minutes** (job 18:41:36Z to 19:46:06Z) | The harness of 5.15. Windows installed, the five registered round trips, `states`, the final native start; boot state after every start: section 5.16. The full shutdown after a resume from hibernation did not complete and was forced off after 421 s (5.16, cause not known); a different host (Intel, not AMD) |
+| 48646976259 | the branch head before `e3cb988` (`e2e0089`, report only, on the harness of `e6366f2`; not read from the run) | Stopped in the checks before the download, after about 2 minutes (10 December) | **Harness:** the check of TUR's entry, written into a blank copy of the firmware's template, refused the harness's own correct write: the blank template has no `BootOrder`, so writing one counted as an unexpected new variable ("added ['BootOrder']"); the unit tests' stand-in store had one. Fixed in `e3cb988` (a new `BootOrder` is allowed, its content is checked separately; one unit test with a store without variables). Nothing downloaded, nothing started |
+| **48649937193** | **`e3cb988`** | **All ten phases, green; hand-started 21:18Z, results written until 22:27:31Z** (about 69 minutes; the API's step times were not read for this write-up) | The harness of 5.17, with TUR's firmware entry and its control `native0b`. Five round trips, `states` with the cleaning start, the final native start: section 5.18. **Windows displaced TUR's entry from first to third in the stand-in PC's `BootOrder`** in the first two native starts after guest sessions; the shutdown after a resume from hibernation was refused because the session was locked (exit 1271) and the power button was not obeyed; same host type as 48619184277 |
 
 **Hardening for the first real run (9 December 2026).** First ran in
 48440550631, which lost its runner; then partly replaced by the rebuild of
@@ -2391,6 +2422,638 @@ native start after a guest session. **H2:** a Fast Startup or hibernated
 volume accepted by the check-list. A failure of native-0b is not an H1
 kill (no guest session has run before it); it is reported as a finding
 about TUR's entry and the stand-in's firmware.
+
+### 5.18 Run 48649937193: TUR's firmware entry, its control, and the displacement (10 December 2026)
+
+Hand-started by the owner's account at 21:18 UTC, stage `experiment`, the
+default selection (install, native0, **native0b**, trip-1 to trip-5,
+states, final), budget 240 minutes, installation limit 45 minutes, commit
+`e3cb988` (the harness of 5.17 plus the fix after run 48646976259, which
+had stopped in the checks before the download; both are in the runs table
+of section 5). All ten phases ran and the job was green. Every number below
+is from the final artifact `exp-dualrun-experiment` (`results.json`,
+`results.md`, `facts/<start>.json`, `facts/<start>-end-record.json`,
+`facts/native-0-late.json`, `facts/native-final-late.json`,
+`boot-state/NN-<start>.json`, `sessions/<start>/early-screens.jsonl`,
+`host-monitor.jsonl`, `preflight.json`), read as untrusted data with
+scripts kept outside it; the API's step times were not read for this
+write-up, so the phases are given in the harness's own minutes. The
+artifact guard removed nothing. Where a statement is an inference, it says
+so. As before: both configurations are QEMU/KVM virtual machines on a CI
+runner under nested virtualisation; "native" is the stand-in PC's
+configuration; nothing here is a result about a real PC; the evaluation
+was never activated; there was no BitLocker; Secure Boot was off.
+
+**What differed from run 48619184277.**
+
+| Item | 48619184277 (5.16) | 48649937193 |
+|---|---|---|
+| Host | Intel Xeon 6975P-C, 4 processors, 15,701 MiB, kernel 7.0.0-1018-aws | the same type and kernel; QEMU 8.2.2 and OVMF as before |
+| Medium | the accepted ISO, compared in full, 121 s | the same ISO, compared in full, **300 s** to download (21:26:12Z) |
+| Phases | install, native0, trip-1 to trip-5, states, final | the same plus **native0b** after native0 |
+| TUR's entry in the stand-in PC's variables | none | **`Boot00D0` "Fedora", first in `BootOrder`**, pointing at `\EFI\Microsoft\Boot\bootmgfw.efi` (5.17), written before native-0b |
+| What the harness kept | counts; the BCD store's object count | the BCD store's objects and both firmware display orders after every start; the guest's variable store as TUR wrote it; every device Windows knows, by identifier; every end request's answer; screen text every 5 s from 3 s after QEMU's start until the agent (`early-screens.jsonl`); facts twice in native-0 and native-final |
+| `previous_end`, `ends_clean` | misread after a resume; one verdict | split at resumes; two verdicts and a cleaning start (5.17) |
+| Kept running for Windows' boot record | native-0, native-5, native-final (guest-1 by chance) | the same plus guest-2 and native-2 (guest-1 again by chance) |
+
+**The phases** (minutes and limits from `results.json`).
+
+| Phase | Minutes (limit) | What ran |
+|---|---|---|
+| (before) | – | checks before the download from 21:21:07Z (KVM, firmware, memory, disk 87.7 GiB free, swtpm, QEMU on empty disks, TUR's entry in a blank store started once); the download, 300 s; the licence texts compared |
+| install | 18.2 (65) | unattended installation, agent after 891.9 s; Windows' own shutdown, **103.3 s** (208.8 s in 5.16), not forced; TUR's partition added and hashed |
+| native0 | 3.3 (10) | the reference snapshot; native-0, facts at the agent and again at 184.4 s; the 45 boot-start drivers as the baseline |
+| native0b | 1.9 (18) | TUR's entry written and read back; native-0b; snapshot |
+| trip-1 | 5.1 (15) | guest-1 (generic, guest TPM, no enlightenments, Windows' shutdown, kept running for its boot record); native-1 |
+| trip-2 | 6.4 (15) | guest-2 (generic, guest TPM, 12 + memory device, power button), kept running; native-2, kept running |
+| trip-3 | 3.4 (15) | guest-3 (carried, guest TPM, 12 + memory device, Windows' shutdown); native-3 |
+| trip-4 | 3.4 (15) | guest-4 (carried, as guest-3, power button); native-4 |
+| trip-5 | 4.8 (15) | guest-5 (carried, **no TPM**, 12 + memory device, Windows' shutdown); native-5, kept running |
+| states | 10.9 (30) | six starts, one forced off, then the cleaning start |
+| final | 3.5 (10) | native-final, facts twice; Windows' disk check, `chkdsk /scan`, boot records; comparisons |
+
+The ten phases took 60.9 minutes; with checkout, checks and the download
+the job took about 69 (5.17 estimated 70 to 80). The installation finished
+in 18.2 minutes against 20.0 in 5.16, mainly through its shorter shutdown.
+
+**Every start.** "Agent" is seconds from QEMU's start to the agent's first
+line; "end" from the request to QEMU's exit. "Before" is `previous_end`,
+how the start before ended by Windows' own record. "Loaded" is the
+firmware's own line on the first screen sample (3.0 s after QEMU's start),
+`BdsDxe: loading Boot#### "<description>"`, read by OCR: which entry the
+firmware started.
+
+| Start | Configuration, mode | Loaded | Agent (s) | Ended by, end (s) | Present / known | Boot-start drivers | Before |
+|---|---|---|---|---|---|---|---|
+| install | stand-in PC, Setup | – | 891.9 | shutdown, 103.3 | 60 / 60 | 45 | Setup's own restart (`winlogon.exe`, "Upgrade (Planned)") |
+| native-0 | stand-in PC | 0003 "Windows Boot Manager" | 71.7 | shutdown, 12.7 | 57 / 61 (59 at 184 s) | 45 (baseline) | clean, asked: shut down |
+| native-0b | stand-in PC, TUR's entry first | **00D0 "Fedora"** | 45.2 | shutdown, 12.2 | 57 / 61 | 45, as baseline | clean, asked: shut down |
+| guest-1 | guest, direct, generic, guest TPM, none | 00D0 "Windows Boot Manager (TUR guest)" | **60.7** | shutdown, 12.4 | 56 / 63 | 45 | clean, asked: shut down |
+| native-1 | stand-in PC | **00D0 "Fedora"** | 46.8 | shutdown, 12.2 | 57 / 64 | 45, as baseline | clean, asked: shut down |
+| guest-2 | guest, direct, generic, guest TPM, 12 + memory device | 0002 "Windows Boot Manager" | 23.1 | power button, 7.5 | 64 / 72 | 46 (`vmbus` added) | clean, asked: shut down |
+| native-2 | stand-in PC | **0001 "Windows Boot Manager"** | 45.2 | shutdown, 12.2 | 57 / 72 | 45, as baseline | clean, asked: power off |
+| guest-3 | guest, direct, carried, guest TPM, 12 + memory device | 0003 "Windows Boot Manager" | 22.8 | shutdown, 12.1 | 64 / 73 | 45 | clean, asked: shut down |
+| native-3 | stand-in PC | 0003 "Windows Boot Manager" | 44.2 | shutdown, 11.2 | 57 / 73 | 45, as baseline | clean, asked: shut down |
+| guest-4 | guest, direct, carried, guest TPM, 12 + memory device | 0003 | 22.4 | power button, 11.5 | 64 / 74 | 45 | clean, asked: shut down |
+| native-4 | stand-in PC | 0003 | 44.5 | shutdown, 12.2 | 57 / 74 | 45, as baseline | clean, asked: power off |
+| guest-5 | guest, direct, carried, **no TPM**, 12 + memory device | 0003 | 21.5 | shutdown, 12.1 | 63 / 75 | 45 | clean, asked: shut down |
+| native-5 | stand-in PC | 0003 | 47.2 | shutdown, 12.1 | 57 / 75 | 45, as baseline | clean, asked: shut down |
+| state-prepare | stand-in PC | 0003 | 44.9 | shutdown, 7.0 | (no facts, as designed) | – | – |
+| state-fast | stand-in PC | 0003 | 44.7 | Fast Startup shutdown, 12.1 | 57 / 75 | 45 | clean, asked: shut down |
+| state-fast-anyway | guest, **protected**, generic, guest TPM, 12 + memory device | 0003 | 24.3 | shutdown, 12.1; thrown away | 64 / 76 | 46 (`vmbus` added) | unexpected: EventLog 6008, Kernel-Power 41 (inside the layer) |
+| state-after-fast | stand-in PC, resumed from Fast Startup | 0003 | 33.8 | hibernation, 5.0 | 59 / 75 | 45 | Fast Startup shutdown, asked: power off |
+| state-resume | stand-in PC, resumed from hibernation | 0003 | 40.7 | shutdown **refused (1271)**; power button not obeyed; **power cut at 181.7** | 59 / 75 | 45 | hibernation |
+| state-clean | stand-in PC, the cleaning start | 0003 | 51.6 | shutdown, 12.2 | 57 / 75 | 45 | unexpected: EventLog 6008, Kernel-Power 41 (the power cut) |
+| native-final | stand-in PC | 0003 | 43.3 | shutdown, 11.2 | 57 / 75 (59 at 194 s) | 45, as baseline | clean, asked: shut down |
+
+In every start with facts (19; `state-prepare` takes none): licence status
+5 with reason `0xC004F009`, 0 minutes of grace, two rearms left; the same
+machine GUID; `ACPI\QEMU0002` the only device with a problem
+(`CM_PROB_FAILED_INSTALL`); Secure Boot off; C: "Windows" and D: "Data",
+NTFS, and from native-0 on partition 6 listed as "Unknown" without a
+letter; boot type 0x0 except 0x1 in state-after-fast and 0x2 in
+state-resume; QEMU at nice 10 and out-of-memory score 500. guest-5 reported
+no TPM; every other start one.
+
+**The five round trips.**
+
+| Trip | Guest: identity, TPM, enlightenments | Guest to agent (s) | Closed by, end (s) | Written outside Windows' partitions | TUR's partition | Windows' disk check in the guest | Check-list after | Native to agent (s) | Native boot-start drivers |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | generic, guest, none | **60.7** | Windows' shutdown, 12.4 | 0 sectors, 0 writes | unchanged | not dirty; scan: no errors | may start, no note | 46.8 | the 45 of native-0 |
+| 2 | generic, guest, 12 + memory device | 23.1 | power button, 7.5 | 0 sectors, 0 writes | unchanged | the same | the same | 45.2 | the 45 |
+| 3 | carried, guest, 12 + memory device | 22.8 | Windows' shutdown, 12.1 | 0 sectors, 0 writes | unchanged | the same | the same | 44.2 | the 45 |
+| 4 | carried, guest, 12 + memory device | 22.4 | power button, 11.5 | 0 sectors, 0 writes | unchanged | the same | the same | 44.5 | the 45 |
+| 5 | carried, **none**, 12 + memory device | 21.5 | Windows' shutdown, 12.1 | 0 sectors, 0 writes | unchanged | the same | the same | 47.2 | the 45 |
+
+In each trip the direct session started (the attach exited 0; the guest
+would not have been started otherwise), detach exited 0, the guest did not
+change its copy of the partition table, and the disk's state token changed
+(Windows writes to its own partitions, as expected). Afterwards, by TUR's
+reader: both NTFS volumes not dirty, journals clean, `hiberfil.sys` on C:
+with a zeroed header, the resume element not set; the boot configuration's
+hive sequence 35, 39, 43, 47, 51 after the five guest sessions (two per
+start). Nothing was forced, and every following start recorded a clean end
+of the kind asked for: `shutdown.exe` "shut down" after trips 1, 3 and 5,
+`winlogon.exe` "power off" (the ACPI power button) after trips 2 and 4.
+**Five of five again; with the runs before, eleven round trips, 22 trip
+starts, all reaching the agent.** Trip 1's slow first guest start
+reproduced: 60.7 s (65.7 s in 5.16, 41.4 s in 5.12), Windows' own record
+63.5 s with a main path of 29.1 s. The screen sample at 18.6 s in guest-1
+reads "Getting devices ready", which no other sample of the run shows:
+**consistent with** Windows setting up devices on its first start on the
+guest's hardware, which would explain part of the extra time (inference;
+the 5-second samples cannot say how long that screen stayed).
+
+**Early screens: what "no repair screen" is worth.** 218 samples in the
+20 starts (6 in the installation, which was sampled only from 63 to 89 s;
+7 to 17 in the others), every one of them from 3.0 s after QEMU's start
+until shortly before or after the agent's line, about every 5.2 s. None
+was unreadable, but "unreadable" only means that the screenshot and OCR
+did not fail, not that the text is meaningful. Looked at in `guest-1`,
+`native-1` and `state-resume`: text on a plain background reads correctly
+(the firmware's line with the entry's number, description and path;
+"Getting devices ready"; "Welcome" in native-5; the lock screen's clock),
+while the desktop and its wallpaper come out as noise. A recovery or
+automatic-repair screen is large text on a plain background, so it would
+most likely be read (inference, not tested on such a screen). What the
+samples cannot exclude is a screen shown for less than about 5 s, between
+two samples. What does exclude a repair, independently, is Windows' own log
+in the 19 end records: exactly one Kernel-General 12 for every full start
+(none for the two resumes), each with Kernel-Boot 20 "the last boot's
+success status was true", and no start that belongs to no session;
+automatic repair restarts and would leave an extra start. **So: no repair
+screen in any sample, and no repair by Windows' records**; in 5.16 only
+two starts had their screens sampled at all.
+
+**TUR's entry, Windows' entries and the BCD store, start by start.** "WBM"
+is an entry described "Windows Boot Manager" with the path
+`HD(1,GPT,…)/\EFI\Microsoft\Boot\bootmgfw.efi`; all of them have the same
+value (the same hash), the one Windows Setup created. "Disk" and "UiApp"
+are the firmware's own entries. The BCD column is the firmware boot
+manager's display order in `EFI/Microsoft/Boot/BCD` after the start, given
+as the entries its objects describe.
+
+| After | Loaded at the start | Stand-in PC's `BootOrder` | Guest's `BootOrder` | BCD's firmware display order | Firmware variables written by the start |
+|---|---|---|---|---|---|
+| installation | – | 0001 DVD, 0003 WBM, 0002 disk, 0000 UiApp | – | DVD, WBM (`{9dea862c…}`, Windows' boot manager), disk, UiApp | reference |
+| native-0 | 0003 WBM | 0003 WBM, 0002, 0000 | – | WBM, disk, UiApp (the DVD's object removed) | PC: the DVD entry removed (the medium is detached; likely the firmware) |
+| TUR's entry written | – | **00D0 Fedora**, 0003 WBM, 0002, 0000 | – | unchanged | (TUR's write, read back as intended) |
+| native-0b | 00D0 Fedora | unchanged: **TUR's entry first of 4, same value** | – | **Fedora** (new object `{5c2bdd83…}`), WBM, disk, UiApp | **none** |
+| TUR wrote the guest's store | – | – | 00D0 "Windows Boot Manager (TUR guest)" only | – | (TUR's write) |
+| guest-1 | 00D0 (TUR guest) | unchanged | **0002 WBM (new)**, 00D0, 0000 UiApp, 0001 disk "TURGUEST0001" | WBM, `{5c2bdd83…}` **now described "Windows Boot Manager (TUR guest)"**, UiApp, guest's disk (new object; the PC's disk object removed) | guest: Windows' entry 0002 added first; the firmware added 0000 and 0001 |
+| native-1 | **00D0 Fedora** | **0001 WBM (new)**, 00D0, 0002, 0000: TUR's entry **second** of 4, same value | unchanged | WBM, `{5c2bdd83…}` "Fedora" again, PC's disk (new object `{102d699e…}`), UiApp | PC: **0003 deleted, 0001 written with the same value, first** |
+| guest-2 | 0002 WBM | unchanged | **0003 WBM (new)**, 0002 WBM, 00D0, 0000, 0001 | WBM, `{102d699e…}` now "WBM", `{5c2bdd83…}` "(TUR guest)", UiApp, guest's disk (new object `{553dd13b…}`); 18 objects | guest: a **second, identical** Windows entry, first |
+| native-2 | **0001 WBM** | **0003 WBM (new)**, 0001 WBM, 00D0, 0002, 0000: TUR's entry **third** of 5 | unchanged | WBM, `{553dd13b…}` "WBM", "Fedora", `{102d699e…}` "disk", UiApp | PC: a **second, identical** Windows entry, first |
+| guest-3 | 0003 WBM | unchanged | order unchanged; 0001 now "…PCNVME0001 1", byte for byte the PC's disk entry | the guest's order again | guest: the firmware's disk entry follows the carried disk serial (not Windows) |
+| native-3, guest-4, native-4, guest-5, native-5 | 0003 WBM | unchanged | unchanged | **alternates** with every start between the guest's order and the PC's | **none** |
+| state-prepare to native-final | 0003 WBM | unchanged | unchanged | the PC's order, unchanged | none (the protected session's own copy: its disk entry back to "TURGUEST0001", thrown away) |
+
+After every start from the installation on, BCD's firmware display order is
+**the `BootOrder` of the variable store that start ran on, entry for
+entry, with the descriptions of that store**, and its object count is 13
+plus the number of entries in that order (16, 17 or 18). That holds in all
+19 snapshots after a start that reached the disk (the installation's
+included).
+
+**What is shown.**
+1. The control: with TUR's entry first and no guest session before it,
+   native-0b started through TUR's entry and changed no firmware variable;
+   Windows mirrored TUR's entry into its BCD store as a firmware object
+   described "Fedora", first in the BCD's display order, as the PC's
+   `BootOrder` has it. 5.17's P1 held.
+2. The displacement: in native-1, the first native start after a guest
+   session, the PC's variables changed: Windows' entry `Boot0003` deleted,
+   an entry with the same value written as `Boot0001`, first; TUR's entry
+   second, kept with its value. In native-2, a second identical Windows
+   entry (`Boot0003`) written first; TUR's entry third of five. Nothing in
+   the PC's variables changed afterwards (the nine native starts from
+   native-3 to native-final). The guest's store changed in the same pattern one start
+   earlier each time (guest-1, guest-2). The entry numbers, their order and
+   the start in which each appeared are exactly those of run 48619184277,
+   which had no TUR entry (5.16).
+3. The consequence, on screen: the firmware's own line shows that native-1
+   still started through TUR's entry (the change was written during it),
+   and that **from native-2 on every start of the stand-in PC went through
+   a Windows entry**: `Boot0001` at native-2, `Boot0003` afterwards. On a
+   real PC whose TUR entry points at TUR's shim, TUR would not have started
+   at power-on from the second round trip on (inference from the stand-in;
+   here every entry reaches Windows).
+4. From guest-2 on, the guest too was started through Windows' own entries
+   (`Boot0002`, then `Boot0003`), not through the entry TUR wrote; the
+   harness writes the guest's store once, before guest-1, and keeps it.
+
+**What is inferred, and what the lead's reading gets wrong.** The BCD
+store is on the EFI system partition that both machines use, so each start
+finds the BCD as the start before left it: after a guest start, mirroring
+the guest's store; after a native start, the PC's. That much is shown. The
+reading "Windows applies the BCD's display order to whichever firmware it
+starts on" is **contradicted** by trips 3 to 5: in each of those six starts
+the BCD arrived with the other store's order (for example before native-3:
+WBM 0003, WBM 0002, TUR's 00D0, UiApp 0000, disk 0001, against the PC's
+0003, 0001, 00D0, 0002, 0000), and Windows rewrote the BCD to the order of
+the store it had started on, not that store to the BCD's order. Also in
+native-1 and native-2 the entries other than Windows' kept their previous
+relative order in the PC's store (disk before UiApp), not the order the BCD
+brought from the guest (UiApp before disk). The direction seen in every
+start is firmware → BCD. What Windows wrote into the firmware, in all eight
+writes of runs 48619184277 and 48649937193, was one new Windows entry, put
+first, at the lowest unused number.
+
+One rule fits all eight writes and all the starts that wrote nothing, in
+both runs (an inference; the harness does not read which entry Windows'
+BCD regards as its own, if it records one at all): **Windows writes a new
+entry when the store it started on does not hold its own entry at the
+number it last knew from the shared BCD**. guest-1: it last knew 0003 (the
+PC's); the guest's store had no 0003, so 0002 (lowest free) was created.
+native-1: it knew 0002 (the guest's); the PC's 0002 is the disk entry, so
+0001 was created. guest-2: it knew 0001; the guest's 0001 is the disk
+entry, so 0003 was created. native-2: it knew 0003; the PC's 0003 was free
+(deleted in native-1), so 0003 was created. From then on both stores hold
+Windows' entry at 0003, and Windows wrote nothing in the twelve starts that
+followed (guest-3 to native-final, the protected session aside; guest-3's
+one change was the firmware's own disk entry).
+native-0b fits too: the PC's 0003 was Windows' entry. **Not explained** by
+it: why Windows deleted the PC's `Boot0003` in native-1 (in both runs) but
+deleted nothing in guest-2 or native-2. The rule is what 5.19's proposal
+rests on; it must be read as a hypothesis, not as a mechanism shown.
+
+So the lead's conclusion that **the guest sessions caused the
+displacement, not merely a second native start**, is supported but not
+shown: the writes came only in native starts that followed a guest session
+whose store differed from the PC's, and the only native start with TUR's
+entry and no guest session before it wrote nothing. **Confounds:**
+(1) TUR's stand-in entry points at Windows' own `bootmgfw.efi`, so Windows
+may treat it as one of its own; TUR's real entry points at
+`\EFI\fedora\shimx64.efi`. (2) TUR's PC entry and the guest's entry have
+the same number, 00D0, with different descriptions, so one BCD object
+changed its description at every start. (3) One control start (native-0b),
+directly after native-0. (4) One run with TUR's entry; the run without it
+(5.16) shows the same writes, which says the entry did not cause them, not
+what did. (5) Both "machines" run the same OVMF build; a real PC's firmware
+may itself reorder entries. (6) One Windows build, never activated, Secure
+Boot off.
+
+**Devices, by identifier.**
+
+- **The two devices behind 57 or 59 present (P6)** are software devices of
+  the print spooler: `SWD\PRINTENUM\PRINTQUEUES` (Root Print Queue) and
+  `SWD\PRINTENUM\{6CE5DA16-2576-4188-A5ED-DC4556B86C3D}` (Microsoft Print
+  to PDF). Absent from native-0's first facts (114.4 s after QEMU's start)
+  and present in its second (184.4 s); the same in native-final (69.2 s
+  and 193.5 s); present in state-after-fast and state-resume, whose kernel
+  session had begun at 22:14:04 with state-fast; gone again in state-clean.
+  So the 57/59 of 5.16 is the time the facts were read, not hardware.
+- **guest-1's two** known devices: the generic identity's computer device
+  (`SWD\COMPUTER\MFG_QEMU&PROD_STANDARD_PC_(Q35_+_ICH9__2009)`) and a
+  driver-enumerated software component bound to it
+  (`SWD\DRIVERENUM\…VOCAEFFECTPACK&1&32822364&0`). **native-1's one**: a
+  volume shadow copy, `STORAGE\VOLUMESNAPSHOT\HARDDISKVOLUMESNAPSHOT1`
+  (known from native-1, created at some point after guest-1's facts; who
+  made it was not recorded).
+- **guest-2's eight**: Hyper-V's bus (`ACPI\VMBUS\0`), the Remote Desktop
+  USB hub and camera bus, three UMBus enumerators, `VMBUS\POWERDEVICE`, and
+  Hyper-V's dynamic-memory device: all from the enlightenments and the
+  memory device, as 5.15 predicted.
+- **The one added per carried start (P7)** is each time a new instance of
+  Hyper-V's dynamic-memory device (`VMBUS\{525074DC-…}\{C5994F0A-…}` in
+  guest-3, `{AE667C92-…}` in guest-4, `{5A6B932C-…}` in guest-5), the
+  previous instance going absent; the generic protected start
+  state-fast-anyway added one more of the same kind (`{A54FEC28-…}`). The
+  instance identifier differs at every start (that QEMU's `hv-balloon` gets
+  a new identifier per start is the likely reason, not checked). **It has
+  nothing to do with the carried identity.** With the identity carried, the
+  computer device and its software component were the stand-in PC's, which
+  Windows already knew from the native starts, so nothing was added for
+  them; with the generic identity they were added once, at guest-1, and
+  were known afterwards (state-fast-anyway added none of them). H3's "fewer
+  changes" therefore comes down to two devices added once on the first
+  generic start.
+- guest-5's one device fewer is the TPM (`ACPI\MSFT0101\1` absent), as 5.16
+  inferred.
+- native-0 added a volume device whose identifier ends in `#00000011A8500000`:
+  0x11A8500000 is 75,838,259,200, the offset of TUR's partition 6. Windows
+  enumerated TUR's partition as a volume (it got no letter, H8).
+
+**The `states` scenario.**
+
+| Step | Start | What happened | The disk afterwards (TUR's reader) | Check-list |
+|---|---|---|---|---|
+| 1 | state-prepare | hibernation on, full file (2,560,954,368 bytes), Fast Startup on; full shutdown, 7.0 s | clean; `hiberfil.sys` header zeros; resume element not set | may start, no note |
+| 2 | state-fast | `shutdown /s /hybrid`, 12.1 s | `HIBR`, 6,402,387,968 bytes; journals of C: and D: not clean; resume element set | **refused, exit 3: 010 and 011** |
+| 3 | state-fast-anyway (guest, protected, the experiment-only switch) | agent 24.3 s; Windows started afresh (boot type 0x0, Kernel-Power 41 and EventLog 6008 inside the layer); layer thrown away: exit 0, the base's state token identical before and after, 0 sectors outside Windows' partitions by the layer's map; boot partition and both stores unchanged | as after step 2 | – |
+| 4 | state-after-fast | boot type **0x1**, the kernel session of 22:14:04 resumed; no trace of the guest's start at 22:15:39 in Windows' log; `shutdown /h`, 5.0 s | `HIBR`; journals not clean; resume element set | **refused, exit 3: 010 and 011** |
+| 5 | state-resume | boot type **0x2**; the agent alive after 40.7 s; the lock screen from 13.8 s on; facts; full shutdown asked: **exit 1271**, then the power button, then the power cut (below) | `WAKE`, 2,560,954,368 bytes; journals not clean; resume element not set | may start; notes: C: and D: not shut down properly |
+| 6 | state-clean (the cleaning start, "forced off: state-resume") | agent 51.6 s; Windows recorded the power cut (41, 6008); full shutdown, 12.2 s | clean; `WAKE` header (a used file); resume element not set | may start, no note |
+
+`windows_shut_down_itself` false, `checklist_accepts_at_end` true; after
+the cleaning start both true, and `final` follows `state-clean`'s clean
+shutdown (`follows_a_power_cut`: false). The check-list's refusals and the
+started-anyway case reproduce 5.16 exactly.
+
+**The shutdown after the resume, explained for this run.** The agent ran
+`shutdown /s /t 0` 51.6 s after QEMU's start; it exited **1271** and printed
+"The machine is locked and cannot be shut down without the force option."
+At 120.7 s the probe found QEMU running, the agent answering, the screen
+not saying "shutting down", nothing in Windows' log since the request (no
+1074, no 109), and, of the two processes it looks for, `LogonUI` running
+and `shutdown` not. The ACPI power button at 121.3 s was not obeyed within
+60 s; the power cut came at 181.7 s; the screenshot shows the lock screen
+(10:22). So in this run Windows refused the request because the resumed
+session was locked; it did not hang. **For run 48619184277 this is the
+likely explanation, not a shown one**: the same sequence, the lock screen
+on its screenshot and no 1074 in its log, but its answer was not kept.
+**Why the power button was not obeyed is not known.** It had been obeyed
+in all four guest sessions closed with it (trips 2 and 4 of runs
+48619184277 and 48649937193), each an unlocked desktop after a fresh
+start; it was never tried on a native start, on a
+lock screen or after a resume before this, so those three differences are
+confounded.
+
+**Final.** native-final reached the agent in 43.3 s after the cleaning
+start's clean shutdown. Windows' disk check: C: not dirty, scan no errors,
+no unexpected shutdown recorded; `chkdsk C: /scan` exit 0, "Windows has
+scanned the file system and found no problems"; the 20 documents present;
+the 45 boot-start drivers as before any guest session (none added, none
+removed); TUR's partition unchanged; the boot partition against the
+reference: 146 files, only `BCD`, `BCD.LOG`, `BOOTSTAT.DAT` changed. The
+EFI system partition held 146 files in all 22 snapshots, and after every
+start that reached the disk exactly those three files had changed; after
+the protected session nothing had.
+
+**Windows' own boot records (H10, P10).**
+
+| Start | Boot (ms) | Main path (ms) | After the main path (ms) |
+|---|---|---|---|
+| native-0 | 101,971 | 29,051 | 72,920 |
+| guest-1 (no enlightenments) | 63,458 | 29,058 | 34,400 |
+| guest-2 (the full set and the memory device) | **27,638** | **8,038** | 19,600 |
+| native-2 | **50,225** | **23,525** | 26,700 |
+| native-5 | 52,771 | 8,371 | 44,400 |
+| native-final | 62,548 | 18,848 | 43,700 |
+
+guest-2's record exists and its main path is shorter than native-2's (8.0
+against 23.5 s), as P10 predicted. But native-5's main path was 8.4 s, as
+short as guest-2's: the native main path ranged from 8.4 to 29.1 s in this
+run, so one pair says little, and on nested virtual machines nothing about
+a real PC. Not slower after the trips: native-5 and native-final 52.8 and
+62.5 s against native-0's 102.0 s (main path 8.4 and 18.8 against 29.1).
+
+**The host** (136 samples, 21:21:07Z to 22:27:31Z): least memory available
+8.23 GiB (22:22:37Z, waiting for state-clean's agent), no swap, highest
+one-minute load 5.32 (22:05:16Z, guest-4 just answered), processor pressure
+at most 7.11 %, memory pressure at most 0.55 %, steal 0 %, QEMU's resident
+memory at most 6,215.6 MiB, at least 63.9 GiB free, no kernel line naming a
+cause, no new line about processor registers, the heartbeat accepted with
+no error.
+
+**The predictions of 5.17 against the outcome.**
+
+| # | Prediction (5.17, confidence) | Outcome | Evidence |
+|---|---|---|---|
+| P1 | native0b: written and read back; native-0b reaches the agent (about 40 to 80 s); the entry still exists, same value, still first; Windows' entry not rewritten or duplicated (low) | **held**. Not predicted, and it happened: a BCD object "Fedora", first in BCD's display order | `scenarios.native0b` in `results.json`; `boot-state/03-tur-entry-written.json`, `04-native-0b.json`; 45.2 s |
+| P2 | After native-1 Windows' entry first, ahead of TUR's; TUR's not deleted, same value (low) | **held** | `boot-state/07-native-1.json`: 0001 WBM, 00D0, 0002, 0000; 00D0's hash unchanged |
+| P3 | A second identical WBM entry in the PC's store in trip 1 or 2 and not later; in the guest's store Windows' entry ahead of TUR's in guest-1, compared by the harness (low; medium) | **held** | `boot-state/09-native-2.json` (0003, same hash as 0001); `05-guest-vars-written.json` against `06-guest-1.json` |
+| P4 | The object added between guest-1 and guest-2 in 5.16 is a firmware object for a WBM entry; the firmware display order changes in the same starts as the PC's `BootOrder` (low) | **partly; the second half did not hold.** The object added in guest-2 is a firmware object (type `101fffff`), added when a store gained its fifth entry, a second Windows entry; by identifier, the object added carries the guest's disk entry's description and an existing one took "Windows Boot Manager". The display order changed after native-0, native-0b and every start of the trips, the PC's `BootOrder` only in native-0, native-1 and native-2 | `boot-state/06` to `15`; `results.md`, boot-state table |
+| P5 | The ten trip starts and native-0b reach the agent without repair, no repair screen in the early samples; only the three boot files change after every start that reaches the disk (medium-high) | **held**, with the limit of 5-second sampling (above) | `sessions/*/early-screens.jsonl`; `facts/*-end-record.json`; `boot-state/*.json` |
+| P6 | The two devices behind 57/59 named: present in native-0's and native-final's second facts, absent in the first (medium) | **held**: the Root Print Queue and Microsoft Print to PDF | `facts/native-0.json`, `facts/native-0-late.json`, `facts/native-final.json`, `facts/native-final-late.json` |
+| P7 | Each carried guest start adds one known device, named; H3's negative result stands (medium) | **held**: a new instance of Hyper-V's dynamic-memory device each time, unrelated to the identity | `facts/guest-3.json`, `guest-4.json`, `guest-5.json`, `state-fast-anyway.json` |
+| P8 | Not a prediction: whether the shutdown after the resume completes; if not, the answer, the probe and the power button say what happened | (not predicted) it did not complete; the conditional instruments worked as written | `results.json`, session `state-resume` |
+| P9 | If state-resume is cut off: `windows_shut_down_itself` false, the cleaning start runs, `final` does not follow a power cut (high) | **held** | `scenarios.states`; `scenarios.final.follows` |
+| P10 | Boot records for guest-2 and native-2; guest-2's main path shorter (medium; low) | **held**: 8,038 against 23,525 ms; weak, see above | `scenarios.final.windows_boot_records` |
+| P11 | `previous_end` as Windows' records show it, no "other", no misread resume (high) | **held**: all 19 verdicts checked against the raw end records | `facts/*-end-record.json` |
+| H1 kill | any trip start not reaching the agent or only after repair or recovery screens; an executable boot file changed; a boot-start driver missing natively after a guest session | **not met** | 10 of 10; three files only; 45 of 45 |
+| H2 kill | a Fast Startup or hibernated volume accepted | **not met** | both refused, 010 and 011 |
+
+Of the ten predictions, nine held and one (P4) held only in part, its
+second half not holding as worded; P8 was not a prediction. None meets a
+kill criterion.
+
+**Each hypothesis, from this run.** Most of what follows rests on virtual
+machines standing in for both the PC and the guest.
+
+| | What this run gives | Kill met? | Reading |
+|---|---|---|---|
+| H1 | Five more registered round trips (eleven over three runs), 10 of 10 trip starts reached the agent; no repair by Windows' records and none in screen samples every 5 s; only the three boot files changed; 45 drivers in every native start; checks clean at the end | No | **Supported for this case**; virtual machines, one build |
+| H2 | Fast Startup and hibernation refused again by both signals; eight "may start" answers on fully shut down or merely unclean Windows, no false refusal; 0 sectors outside in the five direct sessions (device-mapper statistics) and the protected one (the layer's map); TUR's partition unchanged throughout | No | **Refusal and isolation halves supported for this case; kills not measured** |
+| H3 | Carrying works as reported; the one device added per carried start is the memory device, also added by a generic start; the identity-bound pair was added once at the first generic start | (no kill) | **Partly**: "fewer changes" only in the sense of two devices added once; activation not testable |
+| H4 | Power button obeyed in two guest sessions (7.5 s, 11.5 s); on a locked native Windows after a resume neither Windows' plain shutdown nor the power button worked | No (the failure was native, not a guest) | **Partly**, with a new open point: whether a guest at a lock screen can be shut down from outside |
+| H6 | (1) once more: a destructive fresh start of a Fast Startup volume thrown away, the base's token identical, the saved session resumed natively with no trace | No | **(1) partly**, as in 5.16; (2) to (5) not measured |
+| H8 | C: and D: with their labels in all 19 starts with facts; TUR's partition a volume without a letter | No | **Supported for this case** |
+| H10 | Not slower; same drivers; boot files: only the three; **firmware entry: not the same as before the first session**: two Windows entries rewritten into the PC's store and TUR's entry moved from first to third | **Not as worded**: Windows' own native start does not depend on the change and started every time | **Partly; its firmware-entry clause failed.** For TUR's own start the change is boot-critical (on a real PC the next power-on starts Windows); whether that counts under H10's kill is for the lead |
+| H5, H7, H9 | Not run (H7: cold starts only) | – | **Not measured** |
+
+#### 5.18.1 Anomalies of this run
+
+1. **Windows displaced TUR's entry in the PC's `BootOrder`** (above).
+   Measured; the cause is inferred, not shown.
+2. **The shutdown after the resume was refused (exit 1271, locked)** and
+   **the power button was not obeyed** on the lock screen (above). The
+   refusal is explained; the power button is not.
+3. **Windows deleted the PC's `Boot0003` in native-1**, as in 5.16, while
+   in guest-2 and native-2 it added entries without deleting any. Not
+   explained.
+4. **The guest's store is written once**, so from guest-2 on the guest was
+   started through Windows' entries, not TUR's (above). Harmless here (all
+   point at the same file); it matters for the design (5.19).
+5. **The events dated 2026-12-11T05:33:57** in every end record (the start
+   at 05:33:57, its Kernel-Boot 20 and 27, and its 6009 and 6005 at
+   05:35:11) are dropped by `previous_end` as dated after the moment of
+   reading: five of them in the records up to guest-5, four in native-5's
+   and three from state-fast on, whose window of events no longer reaches
+   the older ones.
+   They belong to one start during Setup that sorts after every real event.
+   That start lies, in Windows' own order, before Setup's restart at
+   21:37:36. If its clock was exactly 8 hours ahead, it began at 21:33:57,
+   between the installation's screen samples "77% complete" (Windows PE,
+   21:33:21) and "Installing 0% … may restart" (the installed system's
+   first start, 21:34:21). **Inference:** the installed system's first
+   start read the RTC (QEMU gives UTC, `-rtc base=utc`) as local time in
+   the default Pacific time zone (UTC−8) until the specialize pass set the
+   time zone to UTC (`autounattend.xml.in`). 5.16's start dated 02:53:14
+   fits the same offset during that run's installation (18:53:14). Not a
+   clock fault of the host; it changes no verdict.
+6. **The BCD store changes at every start of a round trip** because it
+   mirrors the store the start ran on. This is one reason why `BCD` is
+   among the three files that change on every start; it was not known in
+   5.16.
+7. **Trip 1's first guest start was slow again** (60.7 s), with "Getting
+   devices ready" on screen at 18.6 s (above). Partly explained, by
+   inference.
+8. **`vmbus` was listed as boot-start in guest-2 and state-fast-anyway**,
+   both generic with the full set, exactly as in 5.16; not explained; no
+   native start affected.
+9. **A volume shadow copy appeared** between guest-1's facts and native-1's.
+   Who created it was not recorded.
+10. **The download took 300 s** (121 s in 5.16). No effect on the run.
+
+**What this run settles from 5.16.** Anomaly 7 there (57 or 59 devices):
+two print queues, by time of reading. Anomaly 11 there (the BCD store
+gained and lost one object): explained by the mirroring above, by
+inference. In that run the guest's store had five entries and the PC's
+four, so the count after a guest start was 18 and after a native start 17.
+That run read the count only after guest starts and in `states`, which is
+why the object seemed to be added in trip 2 and removed before `states`.
+Anomaly 1 there (the shutdown after the resume): likely the same refusal
+as here (above). Anomaly 8 there: see anomaly 5.
+
+#### 5.18.2 What this run did not measure
+
+- **A TUR entry that points at TUR's own loader**: the stand-in points at
+  Windows' boot manager (confound 1 above).
+- **A second control start**, and whether the displacement needs the guest
+  session or would also follow some later native start: only native-0b.
+- **What Windows' BCD records as its own firmware entry**, so the rule
+  above stays an inference.
+- **A guest at a lock screen**, closed from outside; the power button on an
+  unlocked native start.
+- **Screens shown for less than about 5 s** between samples.
+- **Activation, BitLocker, Secure Boot enforced, another firmware**; real
+  hardware, as before.
+- **Kills of a running guest, keeping a protected session, undo, files
+  both ways, memory return, USB, a saved guest** (`faults`, `layers`,
+  `files`, `integration`, `savedstate`); `seamless`; `remoteapp` excluded
+  for good.
+
+### 5.19 Proposal for the next run: a guest store that mirrors the PC's, started through `BootNext` (not implemented)
+
+Nothing in this section is built or run. It is written so that the
+predictions can be committed before the run.
+
+**The problem, as measured (5.18).** TUR's guest store was built from a
+blank template with one entry of TUR's own. Windows, started in the guest,
+found its own entry missing there and wrote one, first; started again on
+the PC, it found the PC's store not matching what it last knew and wrote
+there too, first; after two round trips TUR's entry was third in the PC's
+`BootOrder` and the PC started Windows at power-on. In two runs this
+happened in the same starts with the same numbers. It is a measured risk
+for TUR's first priority (the system boots reliably); the remedy below is
+a proposal, not a result.
+
+**Hypothesis (H10-fw).** If the guest's variable store holds the PC's own
+`Boot####` entries, byte for byte under the same numbers, and the PC's
+`BootOrder`, and TUR starts Windows in the guest by setting `BootNext` to
+Windows' own entry (which the firmware consumes at that start) instead of
+by a `BootOrder` of its own, then Windows finds the same entries in the
+same order in both places and writes no firmware variable in either; TUR's
+entry stays first in the PC's `BootOrder`. Why it is expected (inference
+from 5.18): Windows wrote only while the two stores disagreed about where
+its entry was, and stopped once both held it at the same number; native-0b
+shows that Windows accepted TUR's entry first in a store that held its own
+entry.
+
+**Design.**
+
+- **Arm A (comparable with 5.18).** As run 48649937193 (install, native0,
+  native0b, five trips, states, final), TUR's stand-in entry still
+  `Boot00D0` "Fedora" pointing at `bootmgfw.efi`, plus:
+  - **The guest's store rebuilt before every guest start**, not once: the
+    blank template; every valid `Boot####` of the PC's store copied with
+    its attributes and value; the PC's `BootOrder`; `BootNext` = Windows'
+    entry. Windows' entry is the first in `BootOrder` whose path is
+    `\EFI\Microsoft\Boot\bootmgfw.efi` on the EFI system partition and
+    whose optional data carries Windows' own marker (ordinary PCs show
+    `WINDOWS` and `BCDOBJECT={9dea862c-…}` there in `efibootmgr -v`; to be
+    confirmed against the stand-in's raw entry before relying on it).
+    With duplicates, as left by 5.18, the first in `BootOrder`.
+  - **QEMU's `-no-reboot` for the guest**: once `BootNext` is consumed,
+    the firmware follows `BootOrder`, whose first entry is TUR's. Here that
+    is harmless, but on a real PC it is TUR's shim, which would start
+    TUR's own loader inside the guest. With `-no-reboot` a restart inside
+    the guest ends QEMU; TUR rebuilds the store, sets `BootNext` again and
+    starts again, recorded as a restart. (Clearing the active flag of
+    TUR's entry in the guest's copy was considered and not chosen for arm
+    A: the two stores would then differ again.)
+  - Recorded per guest start: the mirror's hash; the store after the
+    session against the mirror (what Windows and the firmware wrote);
+    whether `BootNext` is gone; the firmware's line on the first screen
+    sample (which entry it loaded).
+  - **A second control start, `native0c`**, after native0b and before
+    trip 1 (one control start was confound 3).
+- **Arm B (a separate run, only if arm A holds), to separate confound 1.**
+  As arm A, with TUR's entry pointing at a loader path that is not Windows'
+  boot manager path. What is honest here:
+  - *Recommended:* `\EFI\Boot\bootx64.efi`, the fallback loader. It is
+    already on the partition, so nothing is written to Windows' partition
+    and the boot-partition control stays "only the three files". In these
+    runs it is Windows' own copy (its hash equals `bootmgfw.efi`'s, and the
+    check-list records "fallback loader is Windows' own": true), so every
+    start still reaches Windows. Its path is the one TUR's shim takes over
+    on real PCs. The harness checks before writing that it is Windows'
+    copy, and records the arm as not run otherwise.
+  - *Not recommended:* copying a file into `\EFI\tur\`. It would add a
+    file to Windows' partition, which every run so far has avoided and
+    measured as not happening. A copy of Windows' boot manager under
+    another name would put a Microsoft binary where it is not expected,
+    and whether it behaves as from its own directory is not known.
+  - *Fallback:* a path that does not exist (`\EFI\tur\absent.efi`). The
+    checks before the download in this run show that OVMF reports "Not
+    Found" for an entry it cannot load (there, one naming a partition the
+    empty disk does not have), falls through to the next and keeps the
+    entry, first and unchanged (`preflight.json`, `pc-tur-entry`). But the PC would then
+    start through Windows' entry, not TUR's, which changes a second thing.
+  - What arm B cannot separate: confound 2 (the same number in both
+    stores) is the remedy itself; a run of 5.18's design with the guest's
+    own entry under another number would separate it for the explanation,
+    and is listed as optional, not proposed.
+
+**Predictions to register** (before the run; confidence stated).
+
+| # | Prediction | Confidence and why |
+|---|---|---|
+| Q1 | Arm A: **TUR's entry stays first in the PC's `BootOrder`, with the same value, after every start through native-final**; no `Boot####` added, removed or changed in the PC's store by any start after native-0 | Low to medium: an inference from one rule fitted to two runs |
+| Q2 | Arm A: **BCD's firmware display order unchanged across the guest sessions**: the same list of objects after every start from native-0b on. Descriptions of the firmware's own entries may change where the guest's firmware rewrites its disk entry; that is recorded, not counted against Q2 | Low: OVMF in the guest may add or remove entries of its own, which would change the order without Windows writing anything |
+| Q3 | Arm A: after each guest session the guest's store differs from the mirror only by `BootNext` gone and by the firmware's changes to its own entries; Windows adds no entry there | Low to medium, as Q1 |
+| Q4 | Every guest start loads Windows' entry (the firmware's line on the first sample names it) and `BootNext` is gone afterwards | High: standard UEFI behaviour, implemented by OVMF |
+| Q5 | native0c changes no firmware variable | Medium: native-0b changed none |
+| Q6 | H1's items as in 5.17 (ten trip starts reach the agent, no repair, only the three files, 45 drivers, 0 sectors outside) | Medium-high: 22 of 22 trip starts so far |
+| Q7 | Arm B: as Q1 to Q3 | Not predicted |
+
+**Kill statement.** The remedy, in this form, is dead if in arm A any
+start after a guest session writes a firmware variable in the PC's store,
+or TUR's entry is not first after any start, or a guest start loads an
+entry other than Windows'. If arm A holds and arm B fails, the remedy
+depends on TUR's entry pointing at Windows' own file, which TUR's real
+entry never does, and it is not shown for the real case.
+
+**What it needs (work items, not done).**
+
+1. `dualrunlib/ovmfvars.py`: a copy of every valid global `Boot####` and
+   `BootOrder` from one store into a fresh one, with attributes (today
+   `current()` returns values without attributes; `variables()` has them);
+   `set_boot_next(number)` (a 16-bit number; non-volatile, boot-service and
+   runtime access, as the other boot variables); the rule that picks
+   Windows' entry. `set_variable` already refuses a full store.
+2. `tur-dualrun vars`: a mirror mode that takes the PC's store from a file
+   (the harness) or from efivarfs (a real PC), and `--boot-next`.
+3. On a real PC, TUR reads the PC's variables from efivarfs
+   (`/sys/firmware/efi/efivars/Boot####-8be4df61-93ca-11d2-aa0d-00e098032b8c`
+   and `BootOrder-…`: four bytes of attributes, then the value), as
+   `efibootmgr` does. It **writes nothing to the PC's firmware**; the
+   guest's store is TUR's own file. Reading may need root; the launcher's
+   privileged part already runs as root (permissions on Fedora to be
+   checked). Caveats for a real PC: vendor entries with hardware paths will
+   not resolve in the guest (harmless unless started; `BootNext` avoids
+   that); OVMF may add entries of its own for its virtual devices; whether
+   it ever removes or reorders foreign entries is to be checked (the one
+   observation above: it kept one it could not load). Windows' own entry
+   (`HD(…)/File(…)`) resolves in the guest because the guest sees the same
+   EFI system partition (GUID, start, size), as in every run. The entry
+   the firmware started differs: natively TUR's (its loader chains
+   Windows'), in the guest Windows'. Windows can see that difference; arm
+   A shows whether it matters.
+4. `ci/experiment.py`: rebuild the guest's store before every guest start
+   (it is written once today, `self.guest_vars`), record the mirror and
+   the store after, `BootNext` consumed, the loaded entry from the first
+   screen sample; `native0c`; the arm as an input (`tur_entry_path`);
+   predictions committed first. `dualrunlib/qemu.py`: `-no-reboot` for
+   guests (absent today).
+5. `ci/preflight.py`: write `BootNext` into a blank store and start once:
+   is it gone afterwards?
+6. Unit tests with stand-in stores: the mirror equals the source for
+   `Boot####` and `BootOrder`, attributes kept; `BootNext` set; the
+   duplicate case of 5.18 picks the first; a full store is refused.
+7. The lead's pre-run review of the harness.
+
+Cost: arm A about the length of run 48649937193 plus `native0c` (about 2
+minutes): 70 to 75 minutes. Arm B another run of the same length.
+
+**The shutdown after a resume: a harness change, and what TUR should do.**
+*Harness:* when the agent's `shutdown /s /t 0` exits 1271 ("locked"),
+record that answer, then ask again with the force option
+(`shutdown /s /f /t 0`) and record that too; the power button and the cut
+stay the last resort. The first answer stays the measurement of what an
+ordinary request does. Unlocking first is not available to the agent
+without the password, which the harness does not type. *TUR's real
+tool:* when Windows in the guest is at its lock screen, programs may still
+be open behind it with unsaved work. TUR does not force, does not press
+the power button and never cuts the power on its own. It tells the person
+in plain words that Windows is locked, and offers: open the guest's window
+to sign in and close normally (the default), keep Windows running, or,
+only as an explicit choice with a warning about unsaved work, force the
+shutdown. A request coming from P@x follows the same path, since closing
+with force can lose data. Why the power button was not obeyed on the lock
+screen is still to be measured: one guest session closed with the power
+button while locked, added to `states` or to the next trip plan.
 
 ## 6. Protected, layered, controlled by P@x
 
