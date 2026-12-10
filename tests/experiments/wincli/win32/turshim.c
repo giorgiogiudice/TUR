@@ -16,15 +16,25 @@
 // and 48304479446 (turshim-diag.log: fd1=/dev/null). A file has one. So:
 //
 //   1. The helper's standard output is a temporary file (CreateFileW,
-//      inheritable, FILE_SHARE_READ|WRITE|DELETE). Its standard error is
-//      turshim's own only when that is a disk file; otherwise a second
-//      temporary file, copied to turshim's standard error at the end. So
-//      `2>nul` discards it (a copy to NUL), which it did not when a
-//      character device was passed on as it is: runs 48325848305 and
-//      48331062472 showed the helper writing to the harness's pipe
-//      although cmd.exe had made its standard error NUL. The price: what
-//      the helper writes on standard error comes after all of its standard
-//      output, and only when it ends.
+//      inheritable, FILE_SHARE_READ|WRITE|DELETE).
+//   1b. Its standard error: a second temporary file, whose Windows path
+//      goes to the helper on the command line (--turshim-stderr=<UTF-16
+//      code units in hexadecimal>); the helper (winshell/tur-winshim,
+//      turshimargs.py) opens it and makes it descriptor 2 before anything
+//      else, and turshim copies it to its own standard error handle when
+//      the helper has ended, then deletes it. Passing the handle in
+//      hStdError does nothing: Wine's fork_and_exec
+//      (dlls/ntdll/unix/process.c, Wine 11.23) converts only hStdInput and
+//      hStdOutput to Unix descriptors and leaves descriptor 2 as the Wine
+//      process had it, which is why runs 48325848305 to 48379107269 showed
+//      the helper writing to the harness's pipe (fd2=pipe:[...]) although
+//      cmd.exe had made turshim's standard error NUL. Whatever cmd.exe made
+//      of our standard error (NUL for 2>nul, a file for 2>err.txt, our
+//      standard output for 2>&1, the console) receives the copy, so every
+//      redirection works. The price: what the helper writes on standard
+//      error comes after all of its standard output, and only when it ends
+//      (and anything it writes after its trailer, such as the traceback of
+//      an interrupt, may be lost).
 //   1a. Its standard input, for the commands that read it (reads_input
 //      below; shims.READS_STDIN on the Linux side): when turshim's own is
 //      a pipe or a disk file (GetFileType), turshim reads it to its end
@@ -38,8 +48,9 @@
 //      not interleave with its producer; interactive input from a console
 //      is passed through, not spooled. Commands that do not read standard
 //      input never wait for it.
-//   2. Asked with --turshim-trailer as its first argument, the helper
-//      (winshell/tur-winshim) first takes a
+//   2. Asked with --turshim-trailer (leading arguments, in any order:
+//      --turshim-trailer, --turshim-stderr=, --turshim-cmdline=; parsed by
+//      winshell/turshimargs.py), the helper (winshell/tur-winshim) takes a
 //      POSIX lock on one byte of that file, at offset 2^40, which it holds
 //      until it exits (the kernel drops it however the helper ends), then
 //      writes the start marker \x1e TURSHIM-UP \x1e. At the end it appends
@@ -65,6 +76,11 @@
 // in hexadecimal>, when that fits (TS_RAW_MAX characters), so that a command
 // for which the exact characters matter (`find /c /v ""`) can split it the
 // way a Windows program does (winshell/wincmdline.py).
+//
+// Everything goes on the command line because nothing else arrives: Wine
+// starts a Linux program with Wine's own Unix environment, not the Windows
+// environment block (so a variable set here is not seen), and with only
+// standard input and output mapped (so the standard error handle is not).
 //
 // Built in CI with mingw-w64 (x86_64-w64-mingw32-gcc -O2 -Wall, no extra
 // libraries: kernel32 and user32 only); a prototype, not shipped.
@@ -116,6 +132,22 @@ static const WCHAR *skip_argv0(const WCHAR *p)
     }
     while (*p == L' ' || *p == L'\t') p++;
     return p;
+}
+
+// UTF-16 code units of `src`, four lower-case hexadecimal digits each, at
+// `dst`; returns the end (terminated). turshimargs.decode_utf16_hex reads it.
+static WCHAR *append_utf16_hex(WCHAR *dst, const WCHAR *src)
+{
+    static const WCHAR hex[] = L"0123456789abcdef";
+    for (; *src; src++)
+    {
+        *dst++ = hex[(*src >> 12) & 15];
+        *dst++ = hex[(*src >> 8) & 15];
+        *dst++ = hex[(*src >> 4) & 15];
+        *dst++ = hex[*src & 15];
+    }
+    *dst = 0;
+    return dst;
 }
 
 static WCHAR *append_hex(WCHAR *dst, DWORD value)
@@ -334,7 +366,7 @@ int main(void)
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
     HANDLE wf, rf, ef = INVALID_HANDLE_VALUE, sf = INVALID_HANDLE_VALUE, child_err, child_in;
-    WCHAR *name, *dot, *p, *q;
+    WCHAR *name, *dot, *p;
     DWORD got, code = 253, at, t0, last, now, type;
     int started = 0;
 
@@ -353,36 +385,6 @@ int main(void)
         return 253;
     }
 
-    lstrcpyW(cmdline, L"\"");
-    lstrcatW(cmdline, helper);
-    lstrcatW(cmdline, L"\" ");
-    // The request for the start marker, the lock and the trailer goes on the
-    // command line, not in a variable. Observed in run 48325848305: a
-    // variable set here just before CreateProcessW (SetEnvironmentVariableW
-    // in the +process trace) did not arrive in the helper ("not asked").
-    // Why not is not established.
-    lstrcatW(cmdline, L"--turshim-trailer ");
-    p = (WCHAR *)skip_argv0(GetCommandLineW());
-    if (lstrlenW(p) <= TS_RAW_MAX)
-    {
-        lstrcatW(cmdline, L"--turshim-cmdline=");
-        q = cmdline + lstrlenW(cmdline);
-        for (dot = p; *dot; dot++)
-        {
-            static const WCHAR hex[] = L"0123456789abcdef";
-            *q++ = hex[(*dot >> 12) & 15];
-            *q++ = hex[(*dot >> 8) & 15];
-            *q++ = hex[(*dot >> 4) & 15];
-            *q++ = hex[*dot & 15];
-        }
-        *q++ = L' ';
-        *q = 0;
-    }
-    if (lstrlenW(cmdline) + lstrlenW(name) + 1 + lstrlenW(p) + 1 >= 32768) return 253;
-    lstrcatW(cmdline, name);
-    lstrcatW(cmdline, L" ");
-    lstrcatW(cmdline, p);
-
     // Standard output: a temporary file, and our own reader of it.
     wf = create_temp(out_path, L".out");
     if (wf == INVALID_HANDLE_VALUE)
@@ -398,20 +400,52 @@ int main(void)
         DeleteFileW(out_path);
         return 253;
     }
+    // Standard error: always a temporary file whose path the helper gets on
+    // its command line (see 1b. above). If none can be made, the helper's
+    // standard error stays where Wine leaves it (the old behaviour).
+    ef = create_temp(err_path, L".err");
+    child_err = ef != INVALID_HANDLE_VALUE ? ef : err;
+    if (ef == INVALID_HANDLE_VALUE) SetHandleInformation(err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
 
-    // Standard error: ours only if it is a disk file (see 1. above).
-    type = GetFileType(err);
-    if (type == FILE_TYPE_DISK)
+    lstrcpyW(cmdline, L"\"");
+    lstrcatW(cmdline, helper);
+    lstrcatW(cmdline, L"\" ");
+    // The request for the start marker, the lock and the trailer goes on the
+    // command line, not in a variable. Observed in run 48325848305: a
+    // variable set here just before CreateProcessW (SetEnvironmentVariableW
+    // in the +process trace) did not arrive in the helper ("not asked"):
+    // Wine starts a Linux program with Wine's own Unix environment.
+    lstrcatW(cmdline, L"--turshim-trailer ");
+    if (err_path[0])
     {
-        child_err = err;
-        SetHandleInformation(err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        lstrcatW(cmdline, L"--turshim-stderr=");
+        append_utf16_hex(cmdline + lstrlenW(cmdline), err_path);
+        lstrcatW(cmdline, L" ");
     }
-    else
+    p = (WCHAR *)skip_argv0(GetCommandLineW());
+    if (lstrlenW(p) <= TS_RAW_MAX)
     {
-        ef = create_temp(err_path, L".err");
-        child_err = ef != INVALID_HANDLE_VALUE ? ef : err;
-        if (ef == INVALID_HANDLE_VALUE) SetHandleInformation(err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        lstrcatW(cmdline, L"--turshim-cmdline=");
+        append_utf16_hex(cmdline + lstrlenW(cmdline), p);
+        lstrcatW(cmdline, L" ");
     }
+    if (lstrlenW(cmdline) + lstrlenW(name) + 1 + lstrlenW(p) + 1 >= 32768)
+    {
+        say("turshim: the command line is too long for the TUR helper\r\n");
+        CloseHandle(wf);
+        CloseHandle(rf);
+        DeleteFileW(out_path);
+        if (ef != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(ef);
+            DeleteFileW(err_path);
+        }
+        return 253;
+    }
+    lstrcatW(cmdline, name);
+    lstrcatW(cmdline, L" ");
+    lstrcatW(cmdline, p);
+
     // Standard input: spooled for a command that reads it (see 1a. above).
     child_in = in;
     if (reads_stdin(name))

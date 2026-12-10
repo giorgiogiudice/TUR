@@ -295,10 +295,14 @@ def shim_main(argv: list[str], raw_cmdline: str | None = None) -> int:
     finally:
         if not isinstance(code, int):
             code = 1
-        try:
-            sys.stdout.flush()
-        except (OSError, ValueError):
-            pass
+        # Standard error first: turshim.exe copies the standard-error file
+        # as soon as it sees the trailer, so whatever is still in Python's
+        # buffer then would be lost (tur-winshim, --turshim-stderr).
+        for stream in (sys.stderr, sys.stdout):
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
         if os.environ.get("TURSHIM_TRAILER") == "1":
             try:
                 os.write(1, b"\x1eTURSHIM-RC=%d\x1e" % (code & 0xFFFFFFFF))

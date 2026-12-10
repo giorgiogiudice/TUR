@@ -229,13 +229,28 @@ def bridge() -> None:
         ("errorlevel after a TUR command, delayed expansion",
          'cmd /v:on /c "taskkill /f /im nosuchproc_tur.exe 2>nul & echo rc=!errorlevel!"',
          lambda c, o, e: "rc=128" in o),
-        # 2>nul on a TUR command: its standard error goes to a temporary
-        # file that turshim copies to NUL (runs of 9 December: it reached
-        # the router's standard error).
+        # Standard error of a TUR command: the helper writes it to a
+        # temporary file whose path turshim passes on the command line
+        # (--turshim-stderr; Wine ignores hStdError for a Linux program,
+        # report section 5), and turshim copies it to whatever cmd.exe made
+        # its standard error. In run 48379107269 `2>nul` did not work.
         ("2>nul discards a TUR command's standard error", "taskkill /f /im nosuchproc_tur.exe 2>nul",
          lambda c, o, e: c == 128 and "nosuchproc_tur" not in e),
         ("standard error of a TUR command still arrives without 2>nul", "taskkill /f /im nosuchproc_tur.exe",
-         lambda c, o, e: "nosuchproc_tur" in e),
+         lambda c, o, e: "nosuchproc_tur" in e and "nosuchproc_tur" not in o),
+        ("2>err.txt puts a TUR command's standard error in the file",
+         "taskkill /f /im nosuchproc_tur.exe 2>err.txt & type err.txt",
+         lambda c, o, e: "nosuchproc_tur" in o and "nosuchproc_tur" not in e),
+        ("2>&1 puts a TUR command's standard error on standard output",
+         "taskkill /f /im nosuchproc_tur.exe 2>&1",
+         lambda c, o, e: c == 128 and "nosuchproc_tur" in o and "nosuchproc_tur" not in e),
+        # The documented limit: standard error after all standard output
+        # (the copy is made when the helper has ended). tree of a missing
+        # folder prints nothing on standard output, so use findstr, which
+        # prints the matches, then the error about the missing file.
+        ("2>&1 order: standard output first, then standard error",
+         "findstr alpha notes.txt nosuch_tur.txt 2>&1",
+         lambda c, o, e: "alpha" in o and "nosuch_tur" in o and o.index("alpha") < o.index("nosuch_tur")),
         # Standard input of a TUR command that reads it: a pipe and a
         # redirected file, spooled by turshim (win32/turshim.c, 1a).
         ("standard input from a pipe: type notes.txt | sort", "type notes.txt | sort",

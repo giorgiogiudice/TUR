@@ -414,6 +414,158 @@ class Robocopy(Base):
         self.assertFalse((self.env.cwd / "listed" / "a.txt").exists())
 
 
+# ------------------------------------------ the bridge's standard error ----
+
+import turshimargs  # noqa: E402
+
+
+class TurshimArgs(unittest.TestCase):
+    """winshell/turshimargs.py: the leading arguments turshim.c passes, and
+    the path of its standard-error file as the helper sees it (report
+    exp-wincli-1, section 5: Wine maps only standard input and output for a
+    Linux program, so the path travels on the command line)."""
+
+    ERR = r"C:\users\me\AppData\Local\Temp\turshim-0000002a-0001e240-00000001.err"
+
+    def test_flags_in_any_order_and_the_rest_untouched(self):
+        hexed = turshimargs.encode_utf16_hex(self.ERR)
+        raw = turshimargs.encode_utf16_hex('/c /v ""')
+        for argv in (["--turshim-trailer", "--turshim-stderr=" + hexed, "--turshim-cmdline=" + raw, "find", "/c"],
+                     ["--turshim-cmdline=" + raw, "--turshim-trailer", "--turshim-stderr=" + hexed, "find", "/c"]):
+            opts, rest = turshimargs.parse(argv)
+            self.assertEqual(opts, {"trailer": True, "cmdline": '/c /v ""', "stderr": self.ERR})
+            self.assertEqual(rest, ["find", "/c"])
+
+    def test_only_leading_known_flags_each_once(self):
+        # A command's own argument that looks like a flag stays the command's.
+        opts, rest = turshimargs.parse(["--turshim-trailer", "echo", "--turshim-trailer"])
+        self.assertEqual((opts["trailer"], rest), (True, ["echo", "--turshim-trailer"]))
+        opts, rest = turshimargs.parse(["--turshim-trailer", "--turshim-trailer", "x"])
+        self.assertEqual(rest, ["--turshim-trailer", "x"])
+        opts, rest = turshimargs.parse(["--turshim-other=1", "x"])
+        self.assertEqual((opts, rest), ({"trailer": False, "cmdline": None, "stderr": None},
+                                        ["--turshim-other=1", "x"]))
+
+    def test_malformed_values_are_consumed_and_ignored(self):
+        opts, rest = turshimargs.parse(["--turshim-stderr=abc", "--turshim-cmdline=zz00", "getmac"])
+        self.assertEqual((opts["stderr"], opts["cmdline"], rest), (None, None, ["getmac"]))
+        opts, rest = turshimargs.parse(["--turshim-stderr=", "getmac"])
+        self.assertEqual((opts["stderr"], rest), (None, ["getmac"]))
+
+    def test_utf16_hex_round_trip(self):
+        # turshim.c writes each UTF-16 code unit as four hexadecimal digits;
+        # a profile folder may have spaces and letters outside ASCII, and a
+        # character outside the BMP is two code units.
+        for text in (self.ERR, r"C:\users\Zoë Ånström\AppData\Local\Temp\x.err", "a\U0001F600b", ""):
+            self.assertEqual(turshimargs.decode_utf16_hex(turshimargs.encode_utf16_hex(text)), text)
+        self.assertEqual(turshimargs.encode_utf16_hex("C:"), "0043003a")
+
+    def test_path_from_the_folder_of_standard_output(self):
+        out = "/opt/p/drive_c/users/me/AppData/Local/Temp/turshim-0000002a-0001e240-00000000.out"
+        self.assertEqual(turshimargs.stderr_unix_path(self.ERR, out),
+                         "/opt/p/drive_c/users/me/AppData/Local/Temp/turshim-0000002a-0001e240-00000001.err")
+
+    def test_path_through_the_drive_letters_when_stdout_is_not_turshims(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="wincli-args-"))
+        try:
+            temp = root / "drive_c" / "users" / "me" / "AppData" / "Local" / "Temp"
+            temp.mkdir(parents=True)
+            # Windows ignores case: C:\Users finds drive_c/users.
+            win = r"C:\Users\me\AppData\Local\Temp\turshim-0000002a-0001e240-00000001.err"
+            self.assertEqual(turshimargs.stderr_unix_path(win, "/dev/pts/0", str(root)),
+                             str(temp / "turshim-0000002a-0001e240-00000001.err"))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_only_turshims_own_err_file_is_accepted(self):
+        out = "/t/turshim-0000002a-0001e240-00000000.out"
+        for bad in (r"C:\windows\system32\config\SAM", r"C:\x\turshim-1-2-3.err",
+                    r"C:\x\turshim-0000002a-0001e240-00000001.out", r"C:\x\..\turshim-0000002a-0001e240-0000000g.err"):
+            self.assertIsNone(turshimargs.stderr_unix_path(bad, out), bad)
+
+    def test_c_and_python_agree_on_flags_and_names(self):
+        source = (HERE / "win32" / "turshim.c").read_text()
+        for flag in (turshimargs.TRAILER + " ", turshimargs.STDERR, turshimargs.CMDLINE):
+            self.assertIn(f'L"{flag}"', source)
+        self.assertIn('lstrcpyW(end, L"turshim-")', source)
+        self.assertIn('create_temp(err_path, L".err")', source)
+        self.assertIn('create_temp(out_path, L".out")', source)
+        # Eight hexadecimal digits per number (append_hex shifts 28..0).
+        self.assertIn("for (shift = 28; shift >= 0; shift -= 4)", source)
+        # The GetFileType branch for standard error is gone: always the file.
+        self.assertNotIn("type = GetFileType(err)", source)
+
+
+class BridgeStderr(unittest.TestCase):
+    """The helper started the way Wine starts it (fork_and_exec): descriptor
+    1 is turshim's .out file, descriptor 2 is NOT the .err file but whatever
+    the Wine process had (here a pipe of the test, standing for the
+    harness's), and the .err file's Windows path is on the command line.
+    What reaches the test's pipe is what `2>nul` failed to stop in run
+    48379107269; it must now be nothing."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="wincli-bridge-"))
+        self.temp = self.root / "drive_c" / "users" / "me" / "Temp"
+        self.temp.mkdir(parents=True)
+        self.cwd = self.root / "drive_c" / "work"
+        self.cwd.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def start(self, args: list[str], ask: bool = True, out_name: str = "turshim-0000002a-0001e240-00000000.out"):
+        out = self.temp / out_name
+        err = self.temp / "turshim-0000002a-0001e240-00000001.err"
+        out.write_bytes(b"")
+        err.write_bytes(b"")  # turshim.c creates it (CREATE_NEW) before starting the helper
+        win_err = r"C:\users\me\Temp" + "\\" + err.name
+        argv = [sys.executable, "-I", HELPER, "--turshim-trailer"]
+        if ask:
+            argv.append("--turshim-stderr=" + turshimargs.encode_utf16_hex(win_err))
+        argv += args
+        env = {**os.environ, "TUR_WINPREFIX": str(self.root), "WINEPREFIX": str(self.root)}
+        env.pop("TURSHIM_DIAG", None)
+        with open(out, "r+b") as fd1:
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=fd1, stderr=subprocess.PIPE,
+                                  cwd=self.cwd, env=env, timeout=60)
+        data = out.read_bytes()
+        self.assertTrue(data.startswith(b"\x1eTURSHIM-UP\x1e"), data[:40])
+        cut = data.rindex(b"\x1eTURSHIM-RC=")
+        return int(data[cut + 12:-1]), data[12:cut], err.read_bytes(), done.stderr
+
+    def test_error_goes_to_the_file_not_to_the_inherited_descriptor(self):
+        code, out, err_file, leaked = self.start(["taskkill", "/f", "/im", "nosuchproc_tur.exe"])
+        self.assertEqual(code, 128)
+        self.assertIn(b"nosuchproc_tur.exe", err_file)
+        self.assertEqual(leaked, b"")
+
+    def test_explanation_of_an_unknown_command_too(self):
+        code, out, err_file, leaked = self.start(["gpupdate"])
+        self.assertEqual((code, out, leaked), (9009, b"", b""))
+        self.assertIn(b"tur-winshell: explain:", err_file)
+
+    def test_output_stays_in_standard_output(self):
+        code, out, err_file, leaked = self.start(["getmac"])
+        self.assertEqual((code, err_file, leaked), (0, b"", b""))
+        self.assertIn(b"Physical Address", out)
+
+    def test_without_the_flag_nothing_changes(self):
+        # An old turshim.exe, or no temporary file: standard error stays
+        # where Wine left it (the behaviour of run 48379107269).
+        code, out, err_file, leaked = self.start(["taskkill", "/f", "/im", "nosuchproc_tur.exe"], ask=False)
+        self.assertEqual((code, err_file), (128, b""))
+        self.assertIn(b"nosuchproc_tur.exe", leaked)
+
+    def test_fallback_through_the_drive_letter(self):
+        # Standard output that is not turshim's file: the Windows path is
+        # translated through the Windows environment (drive_c).
+        code, out, err_file, leaked = self.start(["taskkill", "/f", "/im", "nosuchproc_tur.exe"],
+                                                 out_name="capture.txt")
+        self.assertEqual((code, leaked), (128, b""))
+        self.assertIn(b"nosuchproc_tur.exe", err_file)
+
+
 # --------------------------------------------------- consistency checks ----
 
 class Consistency(unittest.TestCase):

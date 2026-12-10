@@ -38,7 +38,7 @@ def _announce() -> str:
     return lock
 
 
-def _diagnose(lock: str) -> None:
+def _diagnose(lock: str, stderr: str = "not asked") -> None:
     """With TURSHIM_DIAG set (the wincli harness), one line per start: what
     this helper's standard input, output and error are, and its session.
     Run 43557334087 saw every TUR command reached through turshim.exe end
@@ -55,33 +55,40 @@ def _diagnose(lock: str) -> None:
     try:
         with open(target, "a", encoding="utf-8") as log:
             log.write(f"pid={os.getpid()} ppid={os.getppid()} sid={os.getsid(0)} pgid={os.getpgrp()} "
-                      f"fd0={fds[0]} fd1={fds[1]} fd2={fds[2]} lock={lock} argv={sys.argv[1:4]}\n")
+                      f"fd0={fds[0]} fd1={fds[1]} fd2={fds[2]} lock={lock} stderr={stderr} argv={sys.argv[1:4]}\n")
     except OSError:
         pass
 
 
-# turshim.exe asks for the start marker, the lock and the trailer with a
-# first argument, not with a variable. Observed in run 48325848305: the
-# variable TURSHIM_TRAILER, which turshim.exe set in its own environment just
-# before starting this helper (SetEnvironmentVariableW in the +process trace),
-# did not arrive here. Why not (for instance, that Wine gives a Linux program
-# some other environment than the Windows process's) is not established.
-if len(sys.argv) > 1 and sys.argv[1] == "--turshim-trailer":
-    del sys.argv[1]
-    os.environ["TURSHIM_TRAILER"] = "1"
-# Then, when the command line was short enough, turshim.exe's own command
-# line after its name, verbatim, as UTF-16 code units in hexadecimal: Wine
-# splits a command line into argv for a Linux program by its own rules, and
-# a command such as `find /c /v ""` needs the empty argument.
-_raw = None
-if len(sys.argv) > 1 and sys.argv[1].startswith("--turshim-cmdline="):
-    try:
-        _raw = bytes.fromhex(sys.argv[1][len("--turshim-cmdline="):]).decode("utf-16-be", "surrogatepass")
-    except ValueError:
-        _raw = None
-    del sys.argv[1]
-_diagnose(_announce())
+# turshim.exe tells us what it wants with leading arguments, not with
+# variables (turshimargs.py): Wine gives a Linux program Wine's own Unix
+# environment, not the Windows process's (run 48325848305: TURSHIM_TRAILER,
+# set with SetEnvironmentVariableW just before CreateProcessW, never arrived;
+# Wine's fork_and_exec execs with the Unix environment), and maps only the
+# standard input and output handles, never the standard error handle
+# (report exp-wincli-1, section 5). So:
+#   --turshim-trailer          the start marker, the lock and the trailer;
+#   --turshim-cmdline=<hex>    turshim's command line after its name,
+#                              verbatim (`find /c /v ""` needs the empty
+#                              argument, which Wine's split loses);
+#   --turshim-stderr=<hex>     the Windows path of the file turshim made for
+#                              our standard error: it becomes descriptor 2
+#                              before anything else runs, and turshim copies
+#                              it to its own standard error (which cmd.exe has
+#                              pointed at NUL, a file or the console) at the
+#                              end. So `2>nul`, `2>err.txt` and `2>&1` work;
+#                              the limit is that standard error arrives after
+#                              all of standard output, not interleaved.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import turshimargs  # noqa: E402
+
+_opts, _rest = turshimargs.parse(sys.argv[1:])
+sys.argv[1:] = _rest
+if _opts["trailer"]:
+    os.environ["TURSHIM_TRAILER"] = "1"
+_raw = _opts["cmdline"]
+_stderr = turshimargs.redirect_stderr(_opts["stderr"])
+_diagnose(_announce(), _stderr)
 import turwinshell  # noqa: E402
 
 sys.exit(turwinshell.shim_main(sys.argv[1:], _raw))
