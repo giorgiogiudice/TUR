@@ -3,9 +3,9 @@ A patch to Wine (https://gitlab.winehq.org/wine/wine), under Wine's licence;
 see README.md and the COPYING.LIB named there. Applied with `git apply`,
 which ignores these lines. Written from what the windiff checks observed on
 Windows through the documented API and from Wine's source and tests; see
-docs/reports/exp-windiff-1.md, section 20.
+docs/reports/exp-windiff-1.md, sections 20 and 21.
 
-From 4e9d4932c6d4217420e7686ac006d3e3c2427135 Mon Sep 17 00:00:00 2001
+From 1b7d8bed4a4770628c13e2c565d95cc4c07fe473 Mon Sep 17 00:00:00 2001
 From: TUR experiment <tur-experiment@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 12:00:00 +0300
 Subject: [PATCH 5/6] server: Rename the other handles of a file opened through
@@ -15,8 +15,11 @@ After a file was renamed through one handle (MoveFileW() opens its own),
 GetFinalPathNameByHandleW(), NtQueryObject(ObjectNameInformation) and
 FileNameInformation on another handle opened before the rename still
 returned the old name: only the fd that did the rename got the new
-name. Wine's own test already expects the new name for the second
-handle (todo_wine in ntdll/tests/file.c, test_file_rename_information).
+name. Wine's own tests already expect the new name for such a handle,
+marked todo_wine: in ntdll/tests/file.c (test_file_rename_information,
+FileNameInformation on the second handle) and in kernel32/tests/file.c
+(test_GetFinalPathNameByHandleW, the two checks after MoveFileW()); both
+todo_wine are removed.
 
 Windows (Server 2025, observed by the windiff check programs) returns
 the new name for a handle opened with FILE_SHARE_DELETE before the file
@@ -26,16 +29,27 @@ keeps its name. Handles to files inside a renamed directory are not
 changed (not covered here). Sources: the windiff observation, Wine's
 own test, and Wine's source.
 ---
- dlls/kernel32/tests/file.c | 44 ++++++++++++++++++++++++++++++++++++++
+ dlls/kernel32/tests/file.c | 48 ++++++++++++++++++++++++++++++++++++--
  dlls/ntdll/tests/file.c    |  3 +--
- server/fd.c                | 31 +++++++++++++++++++++++++--
- 3 files changed, 74 insertions(+), 4 deletions(-)
+ server/fd.c                | 31 ++++++++++++++++++++++--
+ 3 files changed, 76 insertions(+), 6 deletions(-)
 
 diff --git a/dlls/kernel32/tests/file.c b/dlls/kernel32/tests/file.c
-index b447317..2844b72 100644
+index b2bf134..ae5beb5 100644
 --- a/dlls/kernel32/tests/file.c
 +++ b/dlls/kernel32/tests/file.c
-@@ -5901,6 +5901,49 @@ static void test_GetFinalPathNameByHandleW(void)
+@@ -5850,8 +5850,8 @@ static void test_GetFinalPathNameByHandleW(void)
+     ok(success, "got error %ld.\n", GetLastError());
+ 
+     count = pGetFinalPathNameByHandleW(file, result_path, ARRAY_SIZE(result_path), 0);
+-    todo_wine ok(count == lstrlenW(test_path) + 4, "Expected length %u, got %lu\n", lstrlenW(test_path), count);
+-    todo_wine ok(wcscmp(test_path, result_path + 4) == 0, "Expected %s, got %s\n",
++    ok(count == lstrlenW(test_path) + 4, "Expected length %u, got %lu\n", lstrlenW(test_path), count);
++    ok(wcscmp(test_path, result_path + 4) == 0, "Expected %s, got %s\n",
+        wine_dbgstr_w(test_path), wine_dbgstr_w(result_path));
+     CloseHandle(file);
+ 
+@@ -5903,6 +5903,49 @@ static void test_GetFinalPathNameByHandleW(void)
      ok(success, "got error %ld.\n", GetLastError());
  }
  
@@ -85,7 +99,7 @@ index b447317..2844b72 100644
  static void test_SetFileInformationByHandle(void)
  {
      FILE_ATTRIBUTE_TAG_INFO fileattrinfo = { 0 };
-@@ -7197,6 +7240,7 @@ START_TEST(file)
+@@ -7199,6 +7242,7 @@ START_TEST(file)
      test_file_access();
      test_GetFinalPathNameByHandleA();
      test_GetFinalPathNameByHandleW();

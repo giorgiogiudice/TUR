@@ -9,7 +9,11 @@
 # 0001-0003 were predicted in docs/reports/exp-windiff-1.md, section 16.1,
 # before run 48367695435, and all came true; they stay here so that every
 # run judges them again. 0004-0006: section 20, written on 10 December 2026
-# before any run with them.
+# before any run with them. Run 48452232023 judged them: all as predicted
+# except CopyFile-copies-attributes (0004 left HIDDEN out: a=0x21). 0004
+# was corrected after that run (report section 21); its prediction stays
+# as it was, and the two file.set rows below were added with the
+# correction, before any run of it.
 fsbasic.rename.MoveFile-null-target	0001	same	N1
 fsbasic.rename.MoveFileEx-null-target-no-flags	0001	same	N1 (master's e=2: the file was already deleted)
 fsbasic.rename.listing-after-null-target	0001	same	N1
@@ -21,7 +25,9 @@ fsbasic.io.SetEndOfFile-read-handle	0002	same	triaged I7; same server check
 fuzz.seq-9.steps-020	0002	same	sequence 9, step 35
 proc.resolve.unterminated-quote.start	0003	same	N11
 proc.resolve.unterminated-quote.ran	0003	same	N11
-fsbasic.rename.CopyFile-copies-attributes	0004	same	N8: the source keeps READONLY|HIDDEN through SetFileTime, the copy gets both (0x23)
+fsbasic.rename.CopyFile-copies-attributes	0004	same	N8: the source keeps READONLY|HIDDEN through SetFileTime, the copy gets both (0x23). Run 48452232023: NOT as predicted (0x21: HIDDEN was never stored on the read-only source); the corrected 0004 also stores HIDDEN on a read-only file
+fsbasic.attrs.file.set-0x7	0004	different	corrected 0004: Wine 0x21 -> 0x27 (HIDDEN and SYSTEM now kept with READONLY); Windows 0x7: still differs by ARCHIVE (K4)
+fsbasic.attrs.file.set-0x7fffffff	0004	different	corrected 0004: Wine 0x21 -> 0x27; Windows 0x1a3127: still differs (K4, I2)
 fsbasic.rename.CopyFile-copies-times	0004	different	N8's other half: on Linux Wine reports the write time as the creation time (ntdll/unix/file.c get_file_times), so the copy's creation time stays 'kept'; not fixable in CopyFile
 fsbasic.rename.CopyFile-onto-hidden	0004	different	I5: CREATE_ALWAYS over a hidden file, not touched by 0004
 fsbasic.rename.name-of-open-handle-after-rename	0005	same	N4

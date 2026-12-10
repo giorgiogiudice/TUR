@@ -56,7 +56,7 @@ wine="${w}/build/wine"
 server="${w}/build/server/wineserver"
 log "## Wine master ${WINE_MASTER:0:8} ($("${wine}" --version 2>&1 | head -n 1))"
 log ""
-log "- unpatched build: ok ($(since "${t0}"), including dnf, configure and make, or the reuse of a cached tree)"
+log "- unpatched build: ok ($(since "${t0}"), including dnf, configure and make; $(cut -c7- "${ev}/wine-tree.txt" 2>/dev/null | head -n 1))"
 
 t=$(date +%s)
 run_checks master "${wine}" "${server}" "${ev}"

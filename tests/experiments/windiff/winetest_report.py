@@ -9,6 +9,11 @@ DIR holds added.diff (git diff -U0 of the test sources the queue changed),
 tests.txt (lines "PROGRAM TEST SOURCE") and one PROGRAM.TEST.LABEL.txt per
 test: what the program printed when run on the machine LABEL names. Prints
 a Markdown table and writes DIR/report-LABEL.json.
+
+A "Test succeeded inside todo block" counts as a failure in Wine's summary
+line. One outside the added lines means the queue made an existing
+todo_wine pass (the patch should remove that todo_wine); run 48452232023
+had two that the table did not show, so they are now counted and listed.
 """
 
 from __future__ import annotations
@@ -45,8 +50,8 @@ def main() -> int:
     report = []
     print(f"### Wine conformance tests on {label}")
     print()
-    print("| Test | Added lines | Summary | Failures | of them in added lines | Todo successes in added lines |")
-    print("|---|---|---|---|---|---|")
+    print("| Test | Added lines | Summary | Failures | of them in added lines | Todo successes in added lines | Todo successes outside them |")
+    print("|---|---|---|---|---|---|---|")
     tests = (folder / "tests.txt").read_text().splitlines() if (folder / "tests.txt").exists() else []
     for entry in tests:
         if not entry.strip():
@@ -56,12 +61,12 @@ def main() -> int:
         mine = ranges.get(source, [])
         added = sum(end - start + 1 for start, end in mine)
         if not path.exists():
-            print(f"| {exe} {name} | {added} | NOT RUN | | | |")
+            print(f"| {exe} {name} | {added} | NOT RUN | | | | |")
             report.append({"test": f"{exe} {name}", "ran": False})
             continue
         text = path.read_text(errors="replace")
         basename = pathlib.Path(source).name
-        failures, in_added, todo_ok = [], [], []
+        failures, in_added, todo_ok, todo_elsewhere = [], [], [], []
         for line in text.splitlines():
             match = re.match(rf"^(?:[0-9a-f]+:)?{re.escape(basename)}:(\d+): (Test failed|Test succeeded inside todo block)", line)
             if not match:
@@ -74,16 +79,20 @@ def main() -> int:
                     in_added.append(line.strip())
             elif inside:
                 todo_ok.append(line.strip())
+            else:
+                todo_elsewhere.append(line.strip())
         summary = SUMMARY.findall(text)
         print(f"| {exe} {name} | {added} | {summary[-1] if summary else 'no summary line (crash or timeout)'} | "
-              f"{len(failures)} | {len(in_added)} | {len(todo_ok)} |")
+              f"{len(failures)} | {len(in_added)} | {len(todo_ok)} | {len(todo_elsewhere)} |")
         report.append({"test": f"{exe} {name}", "ran": True, "summary": summary[-1] if summary else None,
                        "failures": failures[:200], "failures_in_added_lines": in_added, "todo_successes_in_added_lines": todo_ok,
-                       "added_lines": added})
+                       "todo_successes_outside_added_lines": todo_elsewhere, "added_lines": added})
     print()
     for item in report:
         for line in item.get("failures_in_added_lines", [])[:20]:
             print(f"- {item['test']}: `{line[:300]}`")
+        for line in item.get("todo_successes_outside_added_lines", [])[:20]:
+            print(f"- {item['test']}, outside the added lines: `{line[:300]}`")
     (folder / f"report-{label}.json").write_text(json.dumps(report, indent=1))
     return 0
 

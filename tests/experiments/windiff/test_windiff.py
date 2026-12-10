@@ -116,6 +116,37 @@ class WinetestSummary(unittest.TestCase):
         line = "file: 10 tests executed (0 marked as todo, 1 failure), 0 skipped."
         self.assertEqual(len(winetest_report.SUMMARY.findall(line)), 1)
 
+    def test_todo_success_outside_the_added_lines_is_reported(self):
+        # Run 48452232023: patch 0005 made two todo_wine checks of
+        # kernel32/tests/file.c pass, outside its added lines; Wine's summary
+        # counted them as failures, the table did not show them.
+        import contextlib
+        import io
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / "added.diff").write_text("+++ b/dlls/kernel32/tests/file.c\n@@ -1247,0 +1248,3 @@ x\n")
+            (folder / "tests.txt").write_text("kernel32_test.exe file dlls/kernel32/tests/file.c\n")
+            (folder / "kernel32_test.exe.file.wine.txt").write_text(
+                "file.c:1249: Test failed: copy has attributes 0x21\n"
+                "file.c:5851: Test succeeded inside todo block: Expected length 48, got 52\n"
+                "file.c:5833: Test marked todo: Expected L\"a\", got L\"b\"\n"
+                "0010:file: 9 tests executed (2 marked as todo, 0 as flaky, 2 failures), 0 skipped.\n")
+            argv = sys.argv
+            sys.argv = ["winetest_report.py", str(folder), "wine"]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    winetest_report.main()
+            finally:
+                sys.argv = argv
+            report = json.loads((folder / "report-wine.json").read_text())[0]
+            self.assertEqual(len(report["failures_in_added_lines"]), 1)
+            self.assertEqual(report["todo_successes_in_added_lines"], [])
+            self.assertEqual(len(report["todo_successes_outside_added_lines"]), 1)
+            self.assertIn("| 1 | 1 | 0 | 1 |", out.getvalue())
+            self.assertIn("outside the added lines: `file.c:5851", out.getvalue())
+
 
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

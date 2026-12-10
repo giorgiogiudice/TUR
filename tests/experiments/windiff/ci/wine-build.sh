@@ -34,10 +34,17 @@ want="${WINE_MASTER} $(sha256sum /src/tests/experiments/windiff/ci/wine-build.sh
 git config --global --add safe.directory "${w}/src"
 
 if [ "$(cat "${w}/stamp" 2>/dev/null)" = "${want}" ] && [ -x "${w}/build/wine" ]; then
-    echo "wine: reusing the cached tree for ${WINE_MASTER}"
+    echo "wine: reusing the cached tree for ${WINE_MASTER}" | tee "${ev}/wine-tree.txt"
+    # The cache restore gives every file a new inode and ctime. Without a
+    # refresh of git's index, "checkout -- ." rewrites every file it thinks
+    # changed, make then sees all sources newer than their objects and
+    # configure newer than config.status (run 48452232023 rebuilt the whole
+    # tree this way). The refresh compares contents and touches no file.
+    git -C "${w}/src" update-index -q --refresh >/dev/null 2>&1 || true
     git -C "${w}/src" checkout -q -- . && git -C "${w}/src" clean -fdq
 else
-    echo "wine: building ${WINE_MASTER} from scratch (ccache: $(ccache -s 2>/dev/null | grep -E 'Hits|hit' | head -n 1))"
+    echo "wine: building ${WINE_MASTER} from scratch (ccache: $(ccache -s 2>/dev/null | grep -E 'Hits|hit' | head -n 1))" |
+        tee "${ev}/wine-tree.txt"
     rm -rf "${w}/src" "${w}/build" "${w}/stamp"
     git init -q "${w}/src"
     git -C "${w}/src" remote add origin "${WINE_REPO}"
@@ -48,8 +55,14 @@ else
         "${w}/src/configure"
     git -C "${w}/src" -c user.name=windiff -c user.email=windiff@invalid commit -q -am "windiff: tests for three modules only"
     mkdir -p "${w}/build"
-    (cd "${w}/build" && CC="ccache gcc" x86_64_CC="ccache x86_64-w64-mingw32-gcc" CFLAGS="-O2 -g0" CROSSCFLAGS="-O2 -g0" \
-        "${w}/src/configure" --enable-archs=x86_64 --disable-tests --disable-win16 \
+    # The compilers and flags are arguments, not environment: a later
+    # "config.status --recheck" (make runs it when configure is newer)
+    # repeats the arguments and only autoconf's precious variables, and
+    # x86_64_CC and CROSSCFLAGS are not precious; in run 48452232023 the
+    # recheck dropped them, and the PE side was built without ccache and
+    # with -g.
+    (cd "${w}/build" && "${w}/src/configure" CC="ccache gcc" x86_64_CC="ccache x86_64-w64-mingw32-gcc" \
+        CFLAGS="-O2 -g0" CROSSCFLAGS="-O2 -g0" --enable-archs=x86_64 --disable-tests --disable-win16 \
         --without-x --without-freetype --without-wayland --without-vulkan --without-opengl --without-gstreamer \
         --without-pulse --without-alsa --without-cups --without-sane --without-gphoto --without-v4l2 --without-krb5 \
         --without-netapi --without-pcap --without-sdl --without-udev --without-dbus --without-capi --without-ffmpeg \
