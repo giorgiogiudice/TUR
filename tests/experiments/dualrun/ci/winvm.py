@@ -67,11 +67,27 @@ def raise_oom_score(pid: int, value: int = QEMU_OOM_SCORE_ADJ) -> dict:
     except (OSError, ValueError):
         record["read_back"] = None
     record["ok"] = record["read_back"] == value
+    return record
+
+
+def read_priority(pid: int, proc: str | pathlib.Path = "/proc") -> dict:
+    """The process's nice value and its name, read at the same moment.
+
+    Run 48592965021 read the nice value right after `subprocess.Popen` returned, when `nice`
+    had not yet lowered its priority and executed QEMU: 0 in every start. Read after QEMU has
+    started, and with the process name, so that the record shows it was QEMU that was read."""
+    base = pathlib.Path(proc) / str(pid)
+    record: dict = {"nice": None, "process_name": None}
     try:
-        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+        stat = (base / "stat").read_text()
         record["nice"] = int(stat[stat.rindex(")") + 2:].split()[16])     # field 19
+        record["process_name"] = stat[stat.index("(") + 1:stat.rindex(")")]
     except (OSError, ValueError, IndexError):
-        record["nice"] = None
+        pass
+    try:
+        record["process_name"] = (base / "comm").read_text().strip() or record["process_name"]
+    except OSError:
+        pass
     return record
 
 
@@ -84,6 +100,9 @@ def bounded(timeout: float) -> float:
 
 class AgentError(Exception):
     """The agent did not answer, or the script it ran failed."""
+
+
+MACHINE_GONE = "the machine exited before the agent answered"
 
 
 class Agent:
@@ -149,8 +168,11 @@ class Agent:
                 return message
         return None
 
-    def ps(self, script: str, timeout: float = 180) -> str:
-        """Run a PowerShell script in the guest and return what it printed."""
+    def ps(self, script: str, timeout: float = 180, alive=None) -> str:
+        """Run a PowerShell script in the guest and return what it printed.
+
+        `alive`: a callable; when it says the machine has gone, stop waiting at once (run
+        48592965021 waited 60 s for an answer to `shutdown` from a QEMU that had already exited)."""
         if self.sock is None:
             raise AgentError("not connected")
         asked, timeout = timeout, bounded(timeout)
@@ -168,6 +190,8 @@ class Agent:
             try:
                 message = self.messages.get(timeout=1)
             except queue.Empty:
+                if alive is not None and not alive():
+                    raise AgentError(MACHINE_GONE)
                 continue
             if message.get("id") != number:
                 continue
@@ -215,6 +239,7 @@ class Machine:
         self.shots = 0
         self.hyperv_used: list[str] | None = None
         self.oom: dict | None = None             # QEMU's out-of-memory score and priority, as read back
+        self.exited_at: float | None = None      # when QEMU was first seen to have exited (time.time())
 
     # -- life cycle -------------------------------------------------------
 
@@ -254,15 +279,25 @@ class Machine:
                 cfg["balloon"] = False          # Hyper-V's memory device needs its bus, which needs these
             arguments = qemu.build(cfg)
             # `nice` execs QEMU: the PID stays QEMU's own.
-            command = (["nice", "-n", str(QEMU_NICE)] if shutil.which("nice") else []) + arguments
+            niced = shutil.which("nice") is not None
+            command = (["nice", "-n", str(QEMU_NICE)] if niced else []) + arguments
             (self.out / "qemu-command.txt").write_text(" ".join(command) + "\n")
             log = open(self.out / "qemu.log", "ab")
             self.process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
             self.started = time.time()
+            self.exited_at = None
             (self.run / "qemu.pid").write_text(f"{self.process.pid}\n")    # ci/cleanup.py finds it by this
+            # The out-of-memory score is written at once: it belongs to the process and survives the exec.
             self.oom = raise_oom_score(self.process.pid)
+            self.oom["nice_at_popen"] = read_priority(self.process.pid)    # still `nice` itself, usually
             time.sleep(3)
             if self.process.poll() is None:
+                # Now QEMU has started: its priority, and its name to show that QEMU (not `nice`) was read.
+                now = read_priority(self.process.pid)
+                self.oom.update(now, nice_asked=QEMU_NICE if niced else 0,
+                                read_after_s=round(time.time() - self.started, 1))
+                self.oom["nice_ok"] = (now["nice"] == self.oom["nice_asked"]
+                                       and str(now["process_name"] or "").startswith("qemu"))
                 self.hyperv_used = flags
                 self.cfg = cfg
                 LIVE.append(self)
@@ -275,7 +310,13 @@ class Machine:
         self.agent.connect()
 
     def alive(self) -> bool:
-        return self.process is not None and self.process.poll() is None
+        if self.process is None:
+            return False
+        if self.process.poll() is None:
+            return True
+        if self.exited_at is None:
+            self.exited_at = time.time()
+        return False
 
     def wait_exit(self, timeout: float) -> bool:
         deadline = time.time() + bounded(timeout)
@@ -291,6 +332,7 @@ class Machine:
         if self.process is not None and self.process.poll() is None:
             self.process.send_signal(signal.SIGKILL)
             self.process.wait()
+            self.exited_at = time.time()
         self._after_exit()
 
     def _stop_tpm(self) -> None:

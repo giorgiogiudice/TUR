@@ -83,6 +83,10 @@ DEAD_ENDS = [
     ("stop-error",
      r"your (device|pc) ran into a problem|stop code|inaccessible.boot.device",
      2, "Windows stopped with an error screen, and is still on it a minute later (or is in a loop)"),
+    ("resume-failed",
+     r"windows resume loader|delete restoration data|attempt to resume again"
+     r"|resume the system from its previous location",
+     2, "Windows' resume loader could not resume a saved session and waits for someone to choose"),
     ("recovery",
      r"automatic repair|preparing automatic repair|choose an option|startup repair|diagnosing your pc"
      r"|windows didn.?t load correctly",

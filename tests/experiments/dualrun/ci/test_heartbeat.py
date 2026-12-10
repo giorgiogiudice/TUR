@@ -180,6 +180,23 @@ class Behaviour(unittest.TestCase):
         self.assertNotIn("step 14 |", summary)
         self.assertTrue(all(r["method"] == "PATCH" and r["url"].endswith("/check-runs/7") for r in fake.requests))
 
+    def test_trail_carried_from_the_phases_before(self):
+        fake = heartbeat.OPENER = FakeGitHub()
+        before = [f"2026-12-10T16:{n:02d}:00Z install: step {n}" for n in range(50)] + [f"leaked {PASSWORD} {TOKEN}"]
+        hb = self.make(check_run_id=7, history=before)
+        self.assertEqual(len(hb.history), heartbeat.CARRY_LINES)          # only the last CARRY_LINES come in
+        self.assertNotIn(PASSWORD, "\n".join(hb.history))                  # redacted again on the way in
+        hb.note(doing="native0 begins")
+        hb.beat(hb.sample())
+        summary = fake.requests[-1]["body"]["output"]["summary"]
+        self.assertIn("install: step 49", summary)
+        self.assertIn("native0 begins", fake.requests[-1]["body"]["output"]["title"])
+        self.assertIn("leaked *** ***", summary)
+        self.assertNotIn(PASSWORD, json.dumps(fake.requests[-1]["body"]))
+        self.assertNotIn(TOKEN, json.dumps(fake.requests[-1]["body"]))
+        self.assertEqual(len(hb.carried()), heartbeat.CARRY_LINES)
+        self.assertEqual(hb.carried()[-1], hb.history[-1])
+
     def test_never_raises(self):
         failures = [urllib.error.HTTPError("u", 403, "Forbidden", {}, None), urllib.error.URLError("no route"),
                     socket.timeout("timed out"), TimeoutError(), ValueError("bad json"), OSError("reset"),

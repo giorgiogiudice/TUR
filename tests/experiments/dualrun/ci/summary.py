@@ -27,6 +27,48 @@ def table(header: list[str], rows: list[list]) -> list[str]:
     return lines + [""]
 
 
+def outside_writes(s: dict):
+    """Writes outside Windows' partitions: the direct session's count at detach, a protected one's in its layer."""
+    dropped = (s.get("detach") or {}).get("dropped_writes")
+    if dropped is None:
+        dropped = (s.get("discard") or {}).get("layer_outside_windows") or (s.get("commit") or {}).get("outside_windows")
+    if not isinstance(dropped, dict):
+        return None
+    if dropped.get("errors"):
+        return f"not counted: {dropped['errors'][0]}"
+    return f"{dropped.get('sectors')} sectors" + (f", {dropped['writes']} writes" if dropped.get("writes") is not None else "")
+
+
+def priority(s: dict):
+    p = s.get("qemu_priority") or {}
+    if not p:
+        return None
+    return f"{p.get('nice')} ({p.get('process_name')}), oom {p.get('read_back')}"
+
+
+def changes(entry: dict | None) -> str:
+    """One boot-state difference in a few words (the lists themselves are in results.json)."""
+    if not entry:
+        return ""
+    if entry.get("not_taken"):
+        return f"not taken: {entry['not_taken']}"
+    if "since" not in entry:
+        return "reference"
+    parts = []
+    if entry.get("esp_compared") is False:
+        parts.append("boot partition not compared")
+    for key, label in (("esp_added", "added"), ("esp_removed", "removed"), ("esp_changed", "changed")):
+        if entry.get(key):
+            parts.append(f"{label}: {', '.join(name.rsplit('/', 1)[-1] for name in entry[key])}")
+    for store, label in (("pc_vars", "PC variables"), ("guest_vars", "guest variables"), ("session_vars", "session's own variables")):
+        names = entry.get(f"{store}_changed")
+        if names:
+            parts.append(f"{label}: {', '.join(names[:8])}{' …' if len(names) > 8 else ''}")
+        if f"{store}_boot_after" in entry:
+            parts.append(f"{label}: boot entries changed")
+    return "; ".join(parts) or "nothing"
+
+
 def monitor_digest(out: pathlib.Path) -> list[str]:
     """The host monitor (ci/heartbeat.py) in a few figures: the least memory, the most swap, load and QEMU."""
     path = out / "host-monitor.jsonl"
@@ -112,11 +154,55 @@ def write(out: pathlib.Path) -> None:
             sum((facts.get("pnp_events") or {}).values()) if facts else None,
             s.get("tur_partition_unchanged"),
             (s.get("detach") or {}).get("partition_table", {}) and (s["detach"]["partition_table"] or {}).get("guest_changed_its_copy"),
+            outside_writes(s),
+            (s.get("previous_end") or {}).get("verdict") or (s.get("previous_end") or {}).get("error"),
+            ("restarted, asked again" if s.get("restarted_instead") else "")
+            + ("; power button not obeyed" if s.get("power_button_not_obeyed_after_s") else ""),
+            changes(s.get("boot_state_after")),
+            priority(s),
         ])
     lines += table(["Start", "Kind", "Mode", "Identity", "TPM", "Enlightenments (asked: ran)", "Start to agent (s)", "Ended by", "End (s)", "Forced",
                     "Refusals", "Model reported", "UUID reported", "Licence status", "Grace (min)",
                     "Devices present/known", "Devices with problems", "Device-install events",
-                    "TUR's partition unchanged", "Partition table written by guest"], rows)
+                    "TUR's partition unchanged", "Partition table written by guest",
+                    "Writes outside Windows' partitions", "How the start before ended (Windows' record)",
+                    "End anomalies", "Boot state changed by this start", "QEMU nice (process), oom score"], rows)
+
+    trips = [(name, scenarios[name]) for name in scenarios if name.startswith("trip-")]
+    if trips:
+        lines += ["## Round trips (H1)", ""]
+        rows = []
+        for name, trip in trips:
+            if "not_run" in trip:
+                rows.append([name, f"NOT RUN: {trip['not_run']}"] + [""] * 9)
+                continue
+            guest, native, h1 = trip.get("guest") or {}, trip.get("native") or {}, trip.get("h1") or {}
+            rows.append([name, f"{trip.get('identity')}, TPM {trip.get('tpm')}, {trip.get('hyperv_asked')}",
+                         ("via a committed layer; " if trip.get("via_layer") else "") + str(trip.get("guest_closed_by")),
+                         guest.get("start_to_agent_s"), guest.get("end_seconds"),
+                         outside_writes(guest) if guest else None,
+                         ((trip.get("check_after_guest") or {}).get("check") or {}).get("refusals"),
+                         native.get("start_to_agent_s"), native.get("end_seconds"),
+                         native.get("boot_drivers_same_as_baseline"),
+                         ("KILL MET" if h1.get("kill_criterion_met") else "no") + (f"; {trip['stops_the_later_trips']}"
+                                                                                  if trip.get("stops_the_later_trips") else "")])
+        lines += table(["Trip", "Identity, TPM, enlightenments", "Guest closed by", "Guest to agent (s)", "Guest end (s)",
+                        "Writes outside Windows' partitions", "Check-list after the guest", "Native to agent (s)",
+                        "Native end (s)", "Boot drivers as the baseline", "H1 kill criterion"], rows)
+
+    boot_state = results.get("boot_state") or []
+    if boot_state:
+        lines += ["## Boot state after each start (EFI system partition, both firmware variable stores)", "",
+                  "Each row is compared with the row before it, so every change belongs to exactly one start. "
+                  "The manifests are in boot-state/ (one small file each), not here.", ""]
+        lines += table(["After", "Compared with", "Files on the partition", "What changed"],
+                       [[e.get("after"), e.get("since"), e.get("esp_files"), changes(e)] for e in boot_state])
+
+    records = (scenarios.get("final") or {}).get("boot_records_by_start")
+    if records:
+        lines += ["## Windows' own boot records (H10)", ""]
+        lines += table(["Start", "Windows started (UTC)", "Boot record (ms)", "Why none"],
+                       [[r.get("start"), r.get("boot_utc"), r.get("boot_ms"), r.get("none")] for r in records])
 
     lines += ["## Volumes as Windows lists them", ""]
     rows = []

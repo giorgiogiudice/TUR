@@ -137,6 +137,17 @@ class Decide(unittest.TestCase):
         minute, verdict = first_verdict(samples)
         self.assertEqual((minute, verdict["pattern"]), (48, "desktop-no-agent"))
 
+    def test_resume_loader_menu(self):
+        # A Fast Startup volume started on other hardware (phase states, on a layer): the resume loader's menu.
+        samples = timeline([
+            {"minutes": 1, "disk": 50, "cpu": 1.0},
+            {"minutes": 3, "disk": 0, "cpu": 0.1, "text": "Windows Resume Loader The last attempt to resume the system "
+                                                          "from its previous location failed. Attempt to resume again? "
+                                                          "Continue with system restart Delete restoration data"},
+        ])
+        minute, verdict = first_verdict(samples)
+        self.assertEqual((minute, verdict["pattern"]), (3, "resume-failed"))
+
     def test_disk_full(self):
         samples = timeline([{"minutes": 5, "disk": 500, "cpu": 2, "free": int(0.5 * GIB)}])
         minute, verdict = first_verdict(samples)

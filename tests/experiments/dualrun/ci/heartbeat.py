@@ -9,7 +9,10 @@ ran, nothing was uploaded and the log could not be fetched. So, while a phase ru
              on the commit ("exp-dualrun heartbeat", created completed/neutral so that it
              never blocks or looks pending, then updated in place: output.title is the
              latest line, output.summary the last SUMMARY_LINES). A check run lives on
-             GitHub's side, so the last line before a lost runner survives it.
+             GitHub's side, so the last line before a lost runner survives it. Each phase is
+             a new process: the last CARRY_LINES lines of the phases before are handed in
+             (`history`, redacted again on the way in), so that the summary after a lost
+             runner shows the trail across phases, not only the phase that was running.
   monitor    every MONITOR_SECONDS: one JSON line appended to OUT/host-monitor.jsonl
              (the same numbers, the kernel's new messages, pressure stall figures, steal
              time). It is uploaded after every phase.
@@ -40,6 +43,7 @@ API_TIMEOUT = 8
 DMESG_TIMEOUT = 4
 CHECK_NAME = "exp-dualrun heartbeat"
 SUMMARY_LINES = 60
+CARRY_LINES = 40         # lines handed from one phase to the next (ci/experiment.py keeps them in its state file)
 SCREEN_CHARS = 100
 KERNEL_LINE_CHARS = 300
 
@@ -168,7 +172,8 @@ class Heartbeat:
     def __init__(self, phase: str, out: pathlib.Path, work: pathlib.Path, *, image=None,
                  check_run_id: int | None = None, env: dict | None = None, secrets=(),
                  machine=None, proc: str | pathlib.Path = "/proc", clock=time.time, run=None,
-                 beat_seconds: float | None = None, monitor_seconds: float | None = None, echo: bool = True):
+                 beat_seconds: float | None = None, monitor_seconds: float | None = None, echo: bool = True,
+                 history=()):
         env = os.environ if env is None else env
         self.phase = phase
         self.out = pathlib.Path(out)
@@ -190,7 +195,8 @@ class Heartbeat:
         self.check_run_id = check_run_id
         self.doing = "starting"
         self.screen = ""
-        self.history: list[str] = []
+        # The earlier phases' lines (already redacted when written; redacted again, they may come from a file).
+        self.history: list[str] = [self.redact(str(line)) for line in list(history or [])][-CARRY_LINES:]
         self.alarm = ""                         # the newest kernel line that names a cause, since this phase began
         self.errors = 0
         self.api_calls = 0
@@ -256,6 +262,10 @@ class Heartbeat:
             self.beat(sample)
         except Exception:  # noqa: BLE001
             self.errors += 1
+
+    def carried(self) -> list[str]:
+        """The lines to hand to the next phase."""
+        return list(self.history[-CARRY_LINES:])
 
     def redact(self, text: str) -> str:
         for secret in self.secrets:

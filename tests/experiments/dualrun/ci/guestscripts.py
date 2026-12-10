@@ -61,6 +61,65 @@ $rows = @(Get-WinEvent -LogName 'Microsoft-Windows-Diagnostics-Performance/Opera
 ConvertTo-Json -InputObject $rows -Depth 4 -Compress
 '''
 
+# Windows' own record of how its recent starts ended, across starts (FACTS looks only at the current
+# one). Run in every start, so that each start says how the one before it ended; and in the start
+# that follows an unexpected restart, before anything else is asked. The events, chosen from
+# Microsoft's public documentation of unexpected shutdowns and restarts ("Windows Kernel event ID 41
+# error", "Troubleshoot unexpected restarts or shutdowns", the Event Log and User32 event
+# references):
+#   User32 1074          a process asked for a restart or power off: which process, on whose behalf,
+#                        the reason and the type ("restart", "power off")
+#   User32 1076          the reason someone gave afterwards for an unexpected shutdown
+#   EventLog 6005, 6006  the event log service started (a start) / stopped (a clean shutdown)
+#   EventLog 6008        the previous shutdown was unexpected
+#   EventLog 6009        the system's version, written at every start
+#   Kernel-General 12/13 the system started / is shutting down, with the time
+#   Kernel-Power 41      the system restarted without shutting down cleanly first
+#   Kernel-Power 42/107  the system entered sleep or hibernation / resumed from it
+#   Kernel-Power 109     the kernel's power manager began a shutdown transition
+#   WER-SystemErrorReporting 1001 (source BugCheck)  the computer restarted after a stop error
+#   Kernel-Boot 20, 27   the last shutdown's and boot's success, and the boot type (0 a full start,
+#                        1 from Fast Startup, 2 a resume from hibernation); these two are named
+#                        after the provider's own event texts, not a Microsoft article
+# and anything from the evaluation's licence monitor (provider name matched loosely: 'WLMS'; an
+# expired evaluation is commonly said to shut itself down or restart periodically, and run
+# 48592965021's Windows showed "Windows License is expired"). Also: whether Windows restarts by
+# itself after a stop error, and how many crash dumps there are (counted, never copied).
+END_REASONS = r'''
+$ErrorActionPreference = 'SilentlyContinue'
+$since = (Get-Date).AddHours(-12)
+$wanted = [ordered]@{ 'User32'=@(1074,1076); 'EventLog'=@(6005,6006,6008,6009); 'Microsoft-Windows-Kernel-General'=@(12,13); 'Microsoft-Windows-Kernel-Power'=@(41,42,107,109); 'Microsoft-Windows-WER-SystemErrorReporting'=@(1001); 'Microsoft-Windows-Kernel-Boot'=@(20,27) }
+$rows = @()
+foreach ($p in $wanted.Keys) { $rows += @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName=$p; Id=$wanted[$p]; StartTime=$since} -MaxEvents 40) }
+$rows += @(Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=$since} -MaxEvents 4000 | Where-Object { $_.ProviderName -match 'WLMS' } | Select-Object -First 10)
+$events = @($rows | Sort-Object TimeCreated | Select-Object -Last 80 | ForEach-Object {
+  $m = ("$($_.Message)" -replace '\s+', ' ').Trim(); if ($m.Length -gt 280) { $m = $m.Substring(0, 280) }
+  @{ t=$_.TimeCreated.ToUniversalTime().ToString('o'); p=($_.ProviderName -replace '^Microsoft-Windows-', ''); id=$_.Id; m=$m } })
+$crash = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
+@{ boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o'); events=$events; restarts_after_stop_error=$crash.AutoReboot; minidumps=@(Get-ChildItem C:\Windows\Minidump -File).Count; memory_dump=(Test-Path C:\Windows\MEMORY.DMP) } | ConvertTo-Json -Depth 4 -Compress
+'''
+
+# What could make Windows restart when asked to shut down: work Windows itself has left pending for
+# the next start (servicing, Windows Update, files to replace at start, Setup's own state), commands
+# left to run once, and the evaluation's licence monitor. Asked before the installation's shutdown.
+PENDING_RESTART = r'''
+$ErrorActionPreference = 'SilentlyContinue'
+$cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
+$sm = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+$setup = Get-ItemProperty 'HKLM:\SYSTEM\Setup'
+$state = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State'
+@{
+  servicing_reboot_pending=(Test-Path "$cbs\RebootPending"); servicing_reboot_in_progress=(Test-Path "$cbs\RebootInProgress"); servicing_packages_pending=(Test-Path "$cbs\PackagesPending")
+  windows_update_reboot_required=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+  pending_file_renames=@($sm.PendingFileRenameOperations | Where-Object { $_ }).Count
+  updates_exe_volatile=(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Updates').UpdateExeVolatile
+  setup_in_progress=$setup.SystemSetupInProgress; oobe_in_progress=$setup.OOBEInProgress; setup_type=$setup.SetupType; image_state="$($state.ImageState)"
+  run_once=@((Get-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce').Property)
+  licence_monitor="$((Get-Service WLMS).Status)"
+  fast_startup=(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power').HiberbootEnabled
+} | ConvertTo-Json -Depth 3 -Compress
+'''
+
 # Windows' own disk check of C:, online, changing nothing.
 DISK_CHECK = r'''
 $ErrorActionPreference = 'SilentlyContinue'

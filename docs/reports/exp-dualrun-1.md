@@ -1482,6 +1482,114 @@ together took 6.4 minutes). The cheapest run that adds the most:
    commit, interrupted commit and undo, with a native start after), `files`
    (H9), `integration` (H4), `savedstate` (H7).
 
+**What was implemented for that run** (the commit after `296495a`; unit
+tests with stand-ins only, nothing run against Windows yet):
+
+- **QEMU's priority** is now read 3 s after QEMU started, together with the
+  process name read at the same moment (`qemu_priority.nice`,
+  `.process_name`, `.nice_ok`; the value at `Popen` is kept as
+  `nice_at_popen`). The out-of-memory record is unchanged.
+- **The direct session's `dropped_writes`** (the launcher's count at
+  `detach`) is kept in the session's record and shown in the results
+  table, beside a protected session's count from its layer.
+- **Boot state after every start.** After each start, native or guest,
+  direct or protected and thrown away, once QEMU has exited and no view is
+  attached, the harness takes the EFI system partition's manifest and reads
+  both firmware variable stores (boot entries, and each variable's name with
+  a short hash of its value; the stores themselves are never copied). Each
+  snapshot is compared with the one before it, so every change belongs to
+  exactly one start. The manifests are separate small files
+  (`boot-state/NN-<start>.json`); `results.json` and `results.md` hold only
+  the differences. For a protected session the comparison is a check of
+  discard, and its own copy of the guest's variables is compared too.
+- **Windows' own record of how the previous start ended**, in every start:
+  User32 1074 and 1076, EventLog 6005, 6006, 6008, 6009, Kernel-General 12
+  and 13, Kernel-Power 41, 42, 107, 109, the stop-error record 1001,
+  Kernel-Boot 20 and 27, and anything from the evaluation's licence monitor;
+  the full list per start in `facts/<start>-end-record.json`, a one-line
+  reading in the table. Before the installation's shutdown the harness
+  records what Windows has pending (servicing, Windows Update, file renames,
+  Setup's state, commands left to run once). Nothing in the answer file or
+  `setup.cmd` asks for a restart, so **no cause of the restart in 5.13 was
+  found in the harness**; it was not changed. If Windows starts again instead
+  of going down, the agent's new hello is noticed, the record is read in that
+  start, and Windows is asked once more, instead of idling to the limit.
+- **Shutdown times** are now from the request to the moment QEMU was seen to
+  exit; the agent no longer waits for an answer from a machine that has gone
+  (native-0's "60 s" in 5.13). If the ACPI power button is not obeyed within
+  120 s, Windows is asked to shut down itself before any power cut, and a
+  clean shutdown may run two minutes into the phase's margin.
+- **Boot records (H10)**: native-0, the last trip's native start and
+  native-final are kept running until QEMU has run 180 s, then Windows' boot
+  record is read; final lists every start's record, or why it has none.
+- **The heartbeat's last 40 lines** are carried from phase to phase in the
+  state file (redacted again on the way in), so the check run shows the trail
+  after a lost runner.
+- **Phases**: install, native0, trip-1 to trip-5, states, final (the default
+  selection), then guest-hv-basic, guest-hv-full and controller, which remain
+  selectable but are not in the default. Each trip is its own step with its
+  own guard and upload: a direct guest session (trips 1 and 2 generic
+  identity, 3 to 5 the PC's identity carried, trip 5 without a TPM; odd trips
+  closed by Windows' own shutdown, even trips by the power button, as section
+  5.1 plans), then a native start. The enlightenments are not registered:
+  trip 1 has none (as guest-plain, so the runs compare), trips 2 to 5 the full
+  set with Hyper-V's memory device (as guest-hv-full). A trip whose native
+  start does not reach the agent meets H1's kill and stops the later trips and
+  `states`; `final` still runs. Step limits from the measured times: install
+  65 (install_minutes now defaults to 45), native0 8, each trip 10, states 19,
+  final 8: 150, the default budget; final's 8 minutes are kept back from every
+  phase before it.
+
+**Registered prediction, written before the run** (nothing below has been
+measured; the run that tests it is the next hand-started one):
+
+- **Trip 1** (generic identity, guest TPM, no enlightenments, shutdown)
+  behaves as guest-plain did: the check-list lets the direct session start,
+  the guest reaches the agent in about 40 s, Windows' disk check is clean,
+  0 sectors are written outside Windows' partitions, TUR's partition is
+  unchanged, the check-list again says "may start", and native-1 reaches the
+  agent without repair. The guest's firmware variables gain Windows' own boot
+  entry after guest-1 only; the PC's variables change after every native start.
+- **The boot-state control**: `BCD`, `BCD.LOG` and `BOOTSTAT.DAT` change after
+  native starts as well as after guest starts (written by Windows on any
+  start); no executable file and no other file of the EFI system partition
+  changes after any start, and none is added or removed.
+- **Trip 2** (full set and memory device, power button): the guest is faster
+  than trip 1's (about 20 to 25 s), Windows knows about 8 more devices from
+  then on, and the power button is obeyed (no fallback, no power cut).
+- **Trips 3 and 4** (the PC's identity carried): Windows in the guest reports
+  the PC's model, UUID and serials and the disk serial `PCNVME0001`, and
+  re-detects fewer devices than in trip 1's first guest start.
+- **Trip 5** (no TPM): Windows 11 starts without a TPM (it checks for one at
+  installation, not at every start) and reports none; native-5 sees its TPM
+  again. Nothing uses the TPM here (no BitLocker), so nothing asks for a
+  recovery key.
+- **After the five trips**: final's disk check and `chkdsk` are clean, the 45
+  boot-start drivers are identical to native-0's, and the boot records of
+  native-5 and native-final are not slower than native-0's.
+- **states**: a Fast Startup shutdown and a hibernation are both refused by
+  the check-list (TUR-DUALRUN-010); the Fast Startup volume started anyway as
+  the guest either stops at the resume loader's menu or starts afresh,
+  discarding the saved session (not predicted which); Windows by itself then
+  starts from Fast Startup (boot type 1), hibernates, resumes with TUR's agent
+  answering, and the scenario ends with Windows fully shut down.
+- **The installation's restart** may or may not recur; if it does, the start
+  after it names the process that asked for the restart (a User32 1074) or
+  records a stop error. Which, is not predicted.
+
+**What would kill H1** (registered: "Windows needs repair or reinstallation of
+boot files, or a recovery environment, to start in either direction"): any of
+the ten starts of the five trips not reaching TUR's agent, or reaching it only
+after Windows' automatic repair or recovery screens; an executable boot file
+changed by a start; a boot-start driver missing in a native start after a guest
+session. **H3 has no kill criterion of its own**; the negative result would be
+that the carried identity gives no fewer device re-detections and
+hardware-change events than the generic one. **Activation cannot be tested
+here**: the evaluation is never activated (no network, by design), so the
+licence status is expected to stay 5 everywhere and says nothing about what a
+changed identity does to an activated Windows. A Fast Startup or hibernated
+volume that the check-list accepts would meet **H2's** kill.
+
 ## 6. Protected, layered, controlled by P@x
 
 ### 6.1 Protected: what TUR can do for a Windows that runs on top of it

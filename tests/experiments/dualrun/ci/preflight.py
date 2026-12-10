@@ -16,8 +16,9 @@
              capabilities, then stopped. Run 43782185137 failed here, 13 s into the
              installation, after the download.
   qemu       QEMU started as the harness starts it (winvm.Machine.start, with the sizes in
-             experiment.py and the options of the installation, of phase guest-plain (no
-             enlightenments), of guest-hv-full (the full set, Hyper-V's memory device, a
+             experiment.py and the options of the installation, of trip 1 (direct, no
+             enlightenments), of trips 2 to 5 (the full set, Hyper-V's memory device; trip 5
+             with the PC's identity carried and no TPM), of guest-hv-full (the same on a
              layer) and of controller (AHCI, a layer, the basic set)), on empty disks: this
              runner's QEMU accepts every option, the control and serial sockets answer, the
              screen can be pictured and read, QEMU's priority and out-of-memory score took.
@@ -25,7 +26,8 @@
              enlightenments is NOT caught here.
   heartbeat  (never fails the job) one heartbeat line, written to the GitHub check run
              "exp-dualrun heartbeat" (created here; its id is kept in WORK/vm/state.json for
-             the phases), and the host monitor's first sample in OUT/host-monitor.jsonl.
+             the phases, with this line as the first of the trail they carry on), and the host
+             monitor's first sample in OUT/host-monitor.jsonl.
 
 Every check runs; the result goes to OUT/preflight.json and, as Markdown, to standard
 output. Exit 1 if any check failed. On a TPM failure the record holds swtpm's own
@@ -72,7 +74,7 @@ EXTRA_GIB = {            # scenarios that write more (none of the phases does be
     "layers": 3,         # 640 MiB of kept files, committed, undone, and their layers
     "faults": 1,
 }
-ALL = ex.PHASES
+ALL = ex.DEFAULT_PHASES          # what the workflow runs when its input `phases` is empty
 
 KVM_GET_API_VERSION, KVM_CREATE_VM = 0xAE00, 0xAE01
 CMD_GET_CAPABILITY = 1          # swtpm's control channel (tpm_ioctl.h): 4-byte command, 8-byte answer
@@ -198,7 +200,7 @@ def check_tpm(work: pathlib.Path, out: pathlib.Path) -> dict:
 
 
 def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
-    """Start QEMU four times on empty disks, each as ci/experiment.py configures it, for a few seconds."""
+    """Start QEMU five times on empty disks, each as ci/experiment.py configures it, for a few seconds."""
     import watchdog
     try:
         found = qemu.firmware()
@@ -236,9 +238,14 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
              "balloon": False, "net": {"restrict": True, "mac": ex.GUEST_MAC}, "usb_disks": []}
     machines = [
         ("install", install, "tpm-pc"),
-        # Phase guest-plain: direct, no enlightenments, no memory device.
+        # Trip 1 (as guest-plain of run 48592965021): direct, no enlightenments, no memory device.
         ("guest-plain", dict(guest, vars=variables("guest"), disk={
             "path": str(disk), "format": "raw", "controller": "nvme", "serial": ex.GUEST_DISK_SERIAL}), "tpm-guest"),
+        # Trip 5: direct, the full set and the memory device, the PC's identity carried, NO TPM.
+        ("guest-trip-5", dict(guest, vars=variables("trip5"), identity=ex.PC_IDENTITY, hyperv=qemu.HYPERV_SETS[0],
+                              balloon=has_balloon, net={"restrict": True, "mac": ex.PC_MAC},
+                              disk={"path": str(disk), "format": "raw", "controller": "nvme",
+                                    "serial": ex.PC_DISK_SERIAL}), None),
         # Phase guest-hv-full: a protected session (a qcow2 layer), the full set, the memory device.
         ("guest-hv-full-layer", dict(guest, vars=variables("full"), hyperv=qemu.HYPERV_SETS[0], balloon=has_balloon,
                                      disk={"path": str(layer), "format": "qcow2", "controller": "nvme",
@@ -252,7 +259,7 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
         name = f"preflight-qemu-{tag}"
         logs, run = out / "sessions" / name, work / "vm" / "run" / name
         entry: dict = {"logs": str(logs.relative_to(out))}
-        machine = Machine(name, cfg, logs, run, vm / tpm)
+        machine = Machine(name, cfg, logs, run, vm / tpm if tpm else None)
         started = time.time()
         try:
             machine.start()
@@ -299,7 +306,8 @@ def check_heartbeat(work: pathlib.Path, out: pathlib.Path, env: dict) -> dict:
         record = beat.self_test()
         if beat.check_run_id is not None:
             state["check_run_id"] = beat.check_run_id
-            ex.save_state(work / "vm", state)
+        state["heartbeat_history"] = beat.carried()      # the first line of the trail (redacted)
+        ex.save_state(work / "vm", state)
     except Exception as error:  # noqa: BLE001
         record = {"error": f"{type(error).__name__}: {error}"[:300]}
     monitor = out / "host-monitor.jsonl"

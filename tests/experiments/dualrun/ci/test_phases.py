@@ -43,6 +43,7 @@ sys.dont_write_bytecode = True
 
 TOKEN = "ghs_FAKEtoken0123456789"
 FACTS_DRIVERS = ["stornvme", "storahci", "volmgr", "disk", "ntfs"]
+BASE_EPOCH = 1796860800          # 2026-12-10T00:00:00Z: the stand-in machines' Windows start 600 s apart
 
 
 # ---------------------------------------------------------------------------------------------
@@ -66,6 +67,23 @@ def drive(case_path: str, phase: str) -> int:
     def record(name: str, value) -> None:
         with open(tmp / f"{name}.jsonl", "a") as handle:
             handle.write(json.dumps(value, default=str) + "\n")
+
+    def lines(name: str) -> list:
+        path = tmp / f"{name}.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def iso(epoch: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%S.5000000Z", time.gmtime(epoch))
+
+    # How the stand-in Windows left its disk: "none" after a full shutdown, "hibernated" after Fast Startup
+    # (a hybrid shutdown, or the power button of the stand-in PC, which offers S4) or hibernation.
+    disk_state = tmp / "disk-state"
+
+    def left(state: str) -> None:
+        disk_state.write_text(state)
+
+    def windows_state() -> str:
+        return disk_state.read_text() if disk_state.exists() else "none"
 
     # -- GitHub ------------------------------------------------------------------------------
     class Response(io.BytesIO):
@@ -125,13 +143,17 @@ def drive(case_path: str, phase: str) -> int:
             state.mkdir(parents=True, exist_ok=True)
             return 0, {"device": f"/dev/mapper/{view}", "node": "/dev/dm-0", "state": str(state), "mode": mode,
                        "give": [3], "hide": [5], "hidden_as": "zero", "notes": []}, ""
+        volume = {"index": 3, "role": "windows-data", "content": {"kind": "ntfs", "label": "Windows", "ntfs": {
+            "dirty": False, "journal_clean": True, "hibernation": windows_state()}}}
         if verb == "detach":
-            return 0, {"after": {"partitions": [{"index": 3, "role": "windows-data", "content": {
-                "kind": "ntfs", "label": "Windows", "ntfs": {"dirty": False, "journal_clean": True}}}]},
+            dropped = knobs.get("dropped", {"counted_by": "dm-stats", "writes": 0, "sectors": 0, "areas": [], "errors": []})
+            return 0, {"after": {"partitions": [volume]}, "dropped_writes": dropped,
                        "partition_table": {"guest_changed_its_copy": False}}, ""
         if verb == "inspect":
-            return 0, {"partitions": []}, ""
+            return 0, {"partitions": [volume]}, ""
         if verb == "check":
+            if windows_state() == "hibernated":
+                return 3, {"decision": {"refusals": [{"code": "TUR-DUALRUN-010"}], "notes": []}}, ""
             return 0, {"decision": {"refusals": [], "notes": ["clean"]}}, ""
         if verb == "vars":
             pathlib.Path(argv[argv.index("--out") + 1]).write_bytes(b"\0" * 4096)
@@ -141,8 +163,10 @@ def drive(case_path: str, phase: str) -> int:
             dest.mkdir(parents=True, exist_ok=True)
             files = {"EFI/Microsoft/Boot/bootmgfw.efi": {"sha256": "aa", "bytes": 1},
                      "EFI/Microsoft/Boot/BCD": {"sha256": "bb", "bytes": 1}}
-            if knobs.get("esp_changes") and "after" in dest.name:
+            # The boot configuration changes once this machine has run (and stays changed).
+            if knobs.get("esp_change_after") in [m["name"] for m in lines("machines")]:
                 files["EFI/Microsoft/Boot/BCD"] = {"sha256": "cc", "bytes": 1}
+            record("esp_reads", {"phase": phase, "live": len(experiment.winvm.LIVE)})
             (dest / "manifest.json").write_text(json.dumps({"files": files}))
             return 0, {}, ""
         if verb in ("discard", "commit"):
@@ -158,7 +182,18 @@ def drive(case_path: str, phase: str) -> int:
             return None if self.machine.alive_ else 0
 
     class FakeQmp:
+        def __init__(self, machine):
+            self.machine = machine
+
         def command(self, name, **arguments):
+            if name == "system_powerdown":
+                record("ends", {"machine": self.machine.name, "how": "power button"})
+                if self.machine.name in knobs.get("power_button_ignored", []):
+                    self.machine.stay = True
+                else:
+                    self.machine.stay = False
+                    # The stand-in PC offers S4: its power button is a Fast Startup shutdown.
+                    left("hibernated" if self.machine.name.startswith("pc-") else "none")
             return {"status": "running"}
 
         def close(self):
@@ -170,22 +205,60 @@ def drive(case_path: str, phase: str) -> int:
             self.log = open(machine.out / "serial.log", "ab")
 
         def wait_hello(self, timeout, alive=lambda: True):
+            if self.machine.hello_again:              # Windows started again instead of going down
+                self.machine.hello_again = False
+                return {"ev": "hello", "boot": iso(self.machine.boot + 300)}
+            if self.machine.stay:
+                return None
             if self.machine.name in knobs.get("never_ready", []):
                 self.machine.alive_ = False         # QEMU ends: the wait ends at once
                 return None
-            return {"ev": "hello"}
+            return {"ev": "hello", "boot": iso(self.machine.boot)}
 
-        def ps(self, script, timeout=180):
+        def ps(self, script, timeout=180, alive=None):
+            m = self.machine
+            if script.startswith("shutdown"):
+                record("ends", {"machine": m.name, "how": script})
+                if m.name in knobs.get("exit_before_answer", []):
+                    m.alive_ = False                    # QEMU is gone before the agent could answer
+                    m.exited_at = time.time()
+                    left("none")
+                    if alive is None or alive():
+                        # As the real agent without a way to see the machine go: it waits out its timeout.
+                        raise experiment.AgentError(f"no answer within {timeout:.0f} s")
+                    raise experiment.AgentError(experiment.winvm.MACHINE_GONE)
+                if m.name in knobs.get("restart_on_shutdown", []) and not m.restarted:
+                    m.restarted, m.stay, m.hello_again = True, True, True
+                    return "ok\n"
+                m.stay = False
+                left("hibernated" if ("/hybrid" in script or "/h" in script.split()) else "none")
             return "ok\n"
 
         def json(self, script, timeout=180):
+            m = self.machine
             if script == gs.FACTS:
                 drivers = list(FACTS_DRIVERS)
-                if knobs.get("driver_added") and self.machine.name == "pc-native-final":
+                if knobs.get("driver_added") and m.name == "pc-native-final":
                     drivers.append("viostor")
-                return {"caption": "Windows 11 Enterprise Evaluation", "version": "10.0.26300",
+                carried = m.cfg.get("identity", {}).get("uuid")
+                return {"caption": "Windows 11 Enterprise Evaluation", "version": "10.0.26300", "boot": iso(m.boot),
                         "boot_drivers": drivers, "licence": {"status": "evaluation"}, "system_events": [],
-                        "power": {"sleep_states": "S0"}, "partitions": [], "volumes": [], "disks": []}
+                        "product": {"uuid": carried}, "power": {"sleep_states": "S0"}, "partitions": [],
+                        "volumes": [], "disks": [], "devices_present": 50, "devices_known": 60}
+            if script == gs.END_REASONS:
+                return {"boot": iso(m.boot), "events": [
+                    {"t": iso(m.boot - 650), "p": "Kernel-General", "id": 12, "m": "The operating system started"},
+                    {"t": iso(m.boot - 100), "p": "User32", "id": 1074,
+                     "m": "The process C:\\Windows\\system32\\shutdown.exe has initiated the power off of computer "
+                          "DUALRUN-PC on behalf of user DUALRUN-PC\\tester. Shutdown Type: power off"},
+                    {"t": iso(m.boot - 90), "p": "EventLog", "id": 6006, "m": "The Event log service was stopped."},
+                    {"t": iso(m.boot + 2), "p": "Kernel-General", "id": 12, "m": "The operating system started"}]}
+            if script == gs.PENDING_RESTART:
+                return {"servicing_reboot_pending": True, "pending_file_renames": 2}
+            if script == gs.BOOT_TIMES:
+                with open(tmp / "boot-records.jsonl", "a") as handle:     # Windows wrote one for this start
+                    handle.write(json.dumps({"time": iso(m.boot + 110), "boot_ms": "50000"}) + "\n")
+                return list(reversed(lines("boot-records")))
             if script == gs.DISK_CHECK:
                 return {"dirty": False, "scan": "no errors"}
             if script == gs.DOC_HASHES:
@@ -208,6 +281,9 @@ def drive(case_path: str, phase: str) -> int:
             self.started = 0.0
             self.hyperv_used = None
             self.oom = None
+            self.exited_at = None
+            self.stay = self.hello_again = self.restarted = False
+            self.boot = BASE_EPOCH
 
         def start(self):
             if self.name in knobs.get("crash_on_start", []):
@@ -218,25 +294,44 @@ def drive(case_path: str, phase: str) -> int:
             self.hyperv_used = flags
             if not flags:
                 self.cfg["balloon"] = False
-            self.alive_, self.started, self.qmp = True, time.time(), FakeQmp()
+            self.alive_, self.started, self.qmp = True, time.time(), FakeQmp(self)
             self.process = FakeProcess(self)
-            self.oom = {"asked": 500, "read_back": 500, "ok": True, "nice": 10}
+            self.oom = {"asked": 500, "read_back": 500, "ok": True, "nice": 10, "process_name": "qemu-system-x86",
+                        "nice_at_popen": {"nice": 0, "process_name": "nice"}, "nice_ok": True}
+            self.boot = BASE_EPOCH + 600 * len(lines("machines"))
+            # Windows writes into the firmware variables it starts with (OVMF's counter, at least).
+            store = pathlib.Path(self.cfg["vars"])
+            try:
+                count = json.loads(store.read_bytes()).get("MTC", 0)
+            except (OSError, ValueError):
+                count = 0
+            store.write_text(json.dumps({"MTC": count + 1}))
             experiment.winvm.LIVE.append(self)
             record("machines", {"phase": phase, "name": self.name, "cpus": self.cfg.get("cpus"),
                                 "memory_mb": self.cfg.get("memory_mb"), "hyperv": flags,
                                 "hyperv_auto": bool(self.cfg.get("hyperv_auto")), "balloon": bool(self.cfg.get("balloon")),
-                                "disk": self.cfg["disk"]})
+                                "disk": self.cfg["disk"], "uuid": (self.cfg.get("identity") or {}).get("uuid"),
+                                "tpm": str(self.tpm_dir) if self.tpm_dir else None,
+                                "mac": (self.cfg.get("net") or {}).get("mac")})
 
         def alive(self):
             return self.alive_
 
         def wait_exit(self, timeout):
+            if self.stay:
+                return False
+            if self.alive_:
+                self.exited_at = time.time()
             self.alive_ = False
             self._after_exit()
             return True
 
         def kill(self):
+            if self.alive_:
+                self.exited_at = time.time()
+                record("ends", {"machine": self.name, "how": "kill"})
             self.alive_ = False
+            self.stay = False
             self._after_exit()
 
         def _after_exit(self):
@@ -293,6 +388,17 @@ def drive(case_path: str, phase: str) -> int:
     experiment.sh = fake_sh
     experiment.tool = fake_tool
     experiment.Machine = FakeMachine
+    experiment.POWER_BUTTON_WAIT_S = 0.5           # the stand-in's ignored power button: half a second, not two minutes
+
+    # The firmware variable stores are the stand-in's JSON (see FakeMachine.start).
+    def fake_current(data: bytes) -> dict:
+        try:
+            return {k: str(v).encode() for k, v in json.loads(data).items()}
+        except ValueError:
+            return {}
+
+    experiment.ovmfvars.current = fake_current
+    experiment.ovmfvars.boot_entries = lambda data: {"boot_order": ["0001"], "entries": {}}
     time.sleep = lambda seconds: None
     # It presses a key for 60 s of wall-clock time; with no sleep between presses that is a busy minute.
     experiment.Experiment.press_boot_key = lambda self, machine, seconds=60: record("keys", machine.name)
@@ -355,6 +461,19 @@ class Phased(unittest.TestCase):
         self.addCleanup(run.remove)
         return run
 
+    def assert_no_secrets(self, run: Run) -> None:
+        password = run.state()["password"]
+        self.assertGreaterEqual(len(password), 14)
+        leaks = [str(p) for p in run.out.rglob("*") if p.is_file() and
+                 (password in p.read_text(errors="replace") or TOKEN in p.read_text(errors="replace"))]
+        self.assertEqual(leaks, [])
+        self.assertNotIn(password, run.stdout)
+        self.assertNotIn(TOKEN, run.stdout)
+        api = run.lines("api")
+        self.assertNotIn(password, json.dumps(api))
+        self.assertNotIn(TOKEN, json.dumps([r["body"] for r in api]))
+        self.assertNotIn(password, json.dumps(run.state().get("heartbeat_history")))
+
     def test_all_phases_in_order(self):
         import experiment
         run = self.make()
@@ -363,10 +482,13 @@ class Phased(unittest.TestCase):
         results, state = run.results(), run.state()
         self.assertEqual(list(results["phases"]), experiment.PHASES)
         self.assertEqual({p["status"] for p in results["phases"].values()}, {"ran"}, results["phases"])
-        # Cumulative: every phase's sessions are there, from separate processes.
+        # Cumulative: every phase's sessions are there, from separate processes, in order.
         tags = [s["tag"] for s in results["sessions"]]
-        for tag in ("install", "native-0", "guest-plain", "native-1", "native-final", "guest-hv-basic",
-                    "guest-hv-full", "on-ahci", "secure-boot-enforced"):
+        trips = ["guest-1", "native-1", "guest-2", "native-2", "guest-3", "native-3", "guest-4", "native-4",
+                 "guest-5", "native-5"]
+        self.assertEqual(tags[:2 + len(trips)], ["install", "native-0"] + trips)
+        for tag in ("state-prepare", "state-fast", "state-fast-anyway", "state-after-fast", "state-resume",
+                    "native-final", "guest-hv-basic", "guest-hv-full", "on-ahci", "secure-boot-enforced"):
             self.assertIn(tag, tags)
         self.assertEqual(results["meta"]["run"], "1")
         # The state file carried what the later phases need.
@@ -376,16 +498,47 @@ class Phased(unittest.TestCase):
         self.assertEqual(state["tur_partition"]["bytes"], 16 * 1024 * 1024)
         self.assertEqual(state["hyperv_works"], {"basic": True, "full": True})
         self.assertEqual(state["check_run_id"], 4242)
+        self.assertNotIn("trips_stopped", state)
         self.assertEqual(oct((run.work / "vm" / "state.json").stat().st_mode & 0o777), "0o600")
         final = results["scenarios"]["final"]
         self.assertTrue(final["boot_drivers_same_as_before_any_guest_session"])
         self.assertEqual(final["boot_partition_files"]["changed"], [])
         self.assertIs(final["boot_partition_files"]["compared"], True)
         self.assertTrue(final["tur_partition_unchanged"])
-        self.assertEqual(results["scenarios"]["guest-plain"]["guest"]["tur_partition_unchanged"], True)
         self.assertEqual(results["scenarios"]["controller"]["hyperv_chosen"], "full")
-        # The machines: sizes, and exactly the enlightenment set each phase asks for.
+
+        # The five trips as registered: identity, TPM, enlightenments, how the guest was closed, direct mode.
         machines = {m["name"]: m for m in run.lines("machines")}
+        order = [m["name"] for m in run.lines("machines")]
+        sets = experiment.qemu.HYPERV_SETS
+        # The registration (report section 5.1), written out here rather than read from experiment.py.
+        registered = {1: ("generic", "guest"), 2: ("generic", "guest"), 3: ("carried", "guest"),
+                      4: ("carried", "guest"), 5: ("carried", "none")}
+        self.assertEqual(experiment.TRIP_PLAN, registered)
+        for number in range(1, 6):
+            guest, native = machines[f"guest-guest-{number}"], machines[f"pc-native-{number}"]
+            self.assertLess(order.index(f"guest-guest-{number}"), order.index(f"pc-native-{number}"))
+            identity, tpm = registered[number]
+            self.assertEqual(guest["uuid"], experiment.PC_IDENTITY["uuid"] if identity == "carried"
+                             else experiment.GUEST_IDENTITY["uuid"], number)
+            self.assertEqual(guest["disk"]["serial"], experiment.PC_DISK_SERIAL if identity == "carried"
+                             else experiment.GUEST_DISK_SERIAL, number)
+            self.assertEqual(guest["tpm"] is None, tpm == "none", number)
+            self.assertEqual(guest["disk"]["format"], "raw", number)                  # direct
+            self.assertEqual((guest["hyperv"], guest["balloon"]), ([], False) if number == 1 else (sets[0], True), number)
+            self.assertEqual((native["cpus"], native["memory_mb"], native["hyperv"], native["uuid"]),
+                             (experiment.PC_CPUS, experiment.PC_MEMORY_MB, [], experiment.PC_IDENTITY["uuid"]))
+            trip = results["scenarios"][f"trip-{number}"]
+            self.assertEqual((trip["identity"], trip["tpm"]), (identity, tpm))
+            self.assertFalse(trip["h1"]["kill_criterion_met"])
+            self.assertEqual(trip["guest"]["detach"]["dropped_writes"]["sectors"], 0)       # kept, not thrown away
+            self.assertEqual(trip["guest"]["previous_end"]["verdict"], "clean, asked: power off")
+            self.assertEqual(trip["native"]["boot_drivers_same_as_baseline"], True)
+        ends = [(e["machine"], e["how"]) for e in run.lines("ends") if re.fullmatch(r"guest-guest-\d", e["machine"])]
+        self.assertEqual(ends, [("guest-guest-1", "shutdown /s /t 0"), ("guest-guest-2", "power button"),
+                                ("guest-guest-3", "shutdown /s /t 0"), ("guest-guest-4", "power button"),
+                                ("guest-guest-5", "shutdown /s /t 0")])
+        # The other configurations, exactly the set each phase asks for.
         for name, m in machines.items():
             if name.startswith("pc-"):
                 self.assertEqual((m["cpus"], m["memory_mb"], m["hyperv"]),
@@ -393,9 +546,6 @@ class Phased(unittest.TestCase):
             else:
                 self.assertEqual((m["cpus"], m["memory_mb"], m["hyperv_auto"]),
                                  (experiment.GUEST_CPUS, experiment.GUEST_MEMORY_MB, False), name)
-        sets = experiment.qemu.HYPERV_SETS
-        self.assertEqual((machines["guest-guest-plain"]["hyperv"], machines["guest-guest-plain"]["balloon"]), ([], False))
-        self.assertEqual(machines["guest-guest-plain"]["disk"]["format"], "raw")       # direct
         self.assertEqual((machines["guest-guest-hv-basic"]["hyperv"], machines["guest-guest-hv-basic"]["balloon"]),
                          (sets[1], False))
         self.assertEqual(machines["guest-guest-hv-basic"]["disk"]["format"], "qcow2")  # protected
@@ -403,27 +553,75 @@ class Phased(unittest.TestCase):
                          (sets[0], True))
         self.assertEqual(machines["guest-on-ahci"]["hyperv"], sets[0])
         self.assertEqual(machines["guest-on-ahci"]["disk"]["controller"], "ahci")
-        hv = {s["tag"]: s for s in results["sessions"]}
-        self.assertEqual(hv["guest-hv-full"]["hyperv"], sets[0])              # the set that actually ran
-        self.assertEqual(hv["guest-plain"]["hyperv_asked"], "none")
-        # The heartbeat: one check run, created once, then updated in place by every phase.
+
+        # Every start: QEMU's priority read after it started (with its name), Windows' record of the end before.
+        for s in results["sessions"]:
+            self.assertEqual(s["qemu_priority"]["process_name"], "qemu-system-x86", s["tag"])
+            self.assertEqual(s["qemu_priority"]["nice"], 10, s["tag"])
+            if s.get("facts"):
+                self.assertIn("verdict", s["previous_end"], s["tag"])
+                self.assertTrue((run.out / s["previous_end"]["file"]).exists())
+
+        # states, against the stand-in's disk state: Fast Startup and hibernation refused, ends clean.
+        states = results["scenarios"]["states"]
+        self.assertEqual(states["after_full_shutdown"]["check"]["refusals"], [])
+        self.assertTrue(states["fast_startup_refused"])
+        self.assertTrue(states["hibernation_refused"])
+        self.assertEqual(states["started_anyway_in_a_protected_session"]["discard"]["exit"], 0)
+        self.assertTrue(states["ends_clean"])
+        self.assertNotIn("cleaning_start", states)
+        self.assertEqual([e["how"] for e in run.lines("ends") if e["machine"] in ("pc-state-fast", "pc-state-after-fast")],
+                         ["shutdown /s /hybrid /t 0", "shutdown /h"])
+
+        # Boot state after every start, attributed to that start; the manifests in their own files only.
+        snapshots = results["boot_state"]
+        self.assertEqual([e["after"] for e in snapshots],
+                         ["installation", "native-0"] + trips + ["state-prepare", "state-fast", "state-fast-anyway",
+                                                                 "state-after-fast", "state-resume", "native-final",
+                                                                 "guest-hv-basic", "guest-hv-full", "on-ahci",
+                                                                 "secure-boot-enforced"])
+        by = {e["after"]: e for e in snapshots}
+        self.assertEqual(by["native-0"]["since"], "installation")
+        self.assertEqual(by["guest-3"]["since"], "native-2")
+        self.assertEqual((by["native-2"]["pc_vars_changed"], by["native-2"]["guest_vars_changed"]), (["MTC"], []))
+        self.assertEqual((by["guest-2"]["pc_vars_changed"], by["guest-2"]["guest_vars_changed"]), ([], ["MTC"]))
+        self.assertEqual((by["guest-hv-full"]["guest_vars_changed"], by["guest-hv-full"]["session_vars_changed"]),
+                         ([], ["MTC"]))                     # a protected session writes only its own copy
+        self.assertTrue(all(e.get("esp_changed") == [] for e in snapshots[1:]))
+        self.assertTrue(all(read["live"] == 0 for read in run.lines("esp_reads")))   # never with a machine running
+        files = sorted((run.out / "boot-state").glob("*.json"))
+        self.assertEqual(len(files), len(snapshots))
+        self.assertTrue(all("bootmgfw.efi" in f.read_text() for f in files))
+        for name in ("results.json", "results.md"):
+            self.assertNotIn("bootmgfw.efi", (run.out / name).read_text(), name)
+        markdown = (run.out / "results.md").read_text()
+        for heading in ("## Phases (one workflow step each)", "## The host while the phases ran",
+                        "## Round trips (H1)", "## Boot state after each start", "## Windows' own boot records (H10)"):
+            self.assertIn(heading, markdown)
+        self.assertIn("0 sectors, 0 writes", markdown)
+
+        # Windows' boot records: kept running where H10 compares them; the others say why they have none.
+        records = {r["start"]: r for r in final["boot_records_by_start"]}
+        for tag in ("native-0", "native-5", "native-final"):
+            self.assertEqual(records[tag].get("boot_ms"), "50000", tag)
+        self.assertTrue(records["native-1"]["none"].startswith("none: the start was ended"))
+        self.assertTrue(records["state-fast-anyway"]["none"].startswith("a protected session"))
+        self.assertNotIn("guest-hv-basic", records)          # it runs after final
+
+        # The heartbeat: one check run, created once, then updated in place by every phase, with the trail.
         api = run.lines("api")
         self.assertEqual([r["method"] for r in api].count("POST"), 1)
         self.assertEqual(api[0]["method"], "POST")
         self.assertTrue(all(r["url"].endswith("/check-runs/4242") for r in api[1:]))
         self.assertGreaterEqual(len(api), 2 * len(experiment.PHASES))
         self.assertEqual(api[0]["body"]["conclusion"], "neutral")
+        last = api[-1]["body"]["output"]["summary"]
+        self.assertIn(" trip-3: ", last)              # earlier phases' lines are still in the last summary
+        self.assertIn(" controller: ", last)
+        self.assertLessEqual(len(state["heartbeat_history"]), 40)
         monitor = (run.out / "host-monitor.jsonl").read_text().splitlines()
         self.assertEqual({json.loads(line)["phase"] for line in monitor}, set(experiment.PHASES))
-        # Nothing secret anywhere it could leave the runner.
-        password = state["password"]
-        self.assertGreaterEqual(len(password), 14)
-        leaks = [str(p) for p in run.out.rglob("*") if p.is_file() and password in p.read_text(errors="replace")]
-        self.assertEqual(leaks, [])
-        self.assertNotIn(password, run.stdout)
-        self.assertNotIn(TOKEN, run.stdout)
-        self.assertNotIn(password, json.dumps(api))
-        self.assertNotIn(TOKEN, json.dumps([r["body"] for r in api]))
+        self.assert_no_secrets(run)
         # The cleanup touched only what is ours.
         calls = [" ".join(c) for c in run.lines("cleanup")]
         self.assertTrue(any("losetup -d /dev/loop3" in c for c in calls))
@@ -432,10 +630,73 @@ class Phased(unittest.TestCase):
         self.assertTrue(any("dmsetup remove --force tur-dualrun-0123456789ab" in c for c in calls))
         for forbidden in ("remove_all", "losetup -D", "pkill"):
             self.assertFalse(any(forbidden in c for c in calls + [" ".join(c) for c in run.lines("sh")]))
-        # Step outputs for the workflow; the summary has the phases.
         self.assertEqual(run.outputs("install"), {"installed": "yes", "windows_ok": "yes", "harness_failed": "no"})
-        self.assertIn("## Phases (one workflow step each)", (run.out / "results.md").read_text())
-        self.assertIn("## The host while the phases ran", (run.out / "results.md").read_text())
+
+    def test_a_native_start_that_fails_stops_the_later_trips(self):
+        import experiment
+        run = self.make({"never_ready": ["pc-native-3"]})
+        codes = {name: run.phase(name) for name in experiment.DEFAULT_PHASES}
+        self.assertEqual(set(codes.values()), {0})
+        results = run.results()
+        trip = results["scenarios"]["trip-3"]
+        self.assertTrue(trip["h1"]["kill_criterion_met"])
+        self.assertFalse(trip["h1"]["native_reached_agent"])
+        self.assertTrue(trip["stops_the_later_trips"].startswith("H1's kill criterion met in trip 3"))
+        for name in ("trip-4", "trip-5", "states"):
+            self.assertTrue(results["scenarios"][name]["not_run"].startswith("not started: H1's kill criterion met in trip 3"),
+                            name)
+        self.assertEqual(results["phases"]["final"]["status"], "ran")             # final still runs
+        self.assertEqual(results["scenarios"]["final"]["start_to_agent_s"] is not None, True)
+        self.assertTrue(run.state()["windows_ok"])                               # the guest of trip 3 did start
+        self.assertNotIn("guest-guest-4", [m["name"] for m in run.lines("machines")])
+        self.assertIn("KILL MET", (run.out / "results.md").read_text())
+
+    def test_installation_that_restarts_is_asked_again(self):
+        run = self.make({"restart_on_shutdown": ["pc-install"]})
+        self.assertEqual(run.phase("install"), 0)
+        install = run.results()["scenarios"]["install"]
+        end = install["end"]
+        self.assertIn("restarted_instead", end)
+        self.assertEqual(end["restarted_instead"]["pending"]["servicing_reboot_pending"], True)
+        self.assertIn("verdict", end["restart_record"])
+        self.assertNotIn("forced_off", end)
+        self.assertEqual(install["pending_before_shutdown"]["pending_file_renames"], 2)
+        asked = [e["how"] for e in run.lines("ends") if e["machine"] == "pc-install"]
+        self.assertEqual(asked, ["shutdown /s /t 0", "shutdown /s /t 0"])          # once more, not a power cut
+        self.assertTrue((run.out / "facts" / "install-restarted-end-record.json").exists())
+
+    def test_end_time_is_when_qemu_exited(self):
+        run = self.make({"exit_before_answer": ["pc-native-0"]})
+        for name in ("install", "native0"):
+            self.assertEqual(run.phase(name), 0)
+        native = {s["tag"]: s for s in run.results()["sessions"]}["native-0"]
+        self.assertEqual(native["end_answer"], "QEMU exited before the agent answered")
+        self.assertNotIn("end_error", native)
+        self.assertLess(native["end_seconds"], 5)
+        self.assertNotIn("forced_off", native)
+
+    def test_power_button_not_obeyed_then_windows_is_asked(self):
+        run = self.make({"power_button_ignored": ["guest-guest-2"]})
+        for name in ("install", "native0", "trip-1", "trip-2"):
+            self.assertEqual(run.phase(name), 0)
+        guest = run.results()["scenarios"]["trip-2"]["guest"]
+        self.assertIn("power_button_not_obeyed_after_s", guest)
+        self.assertIsNone(guest["forced_off"])
+        self.assertEqual([e["how"] for e in run.lines("ends") if e["machine"] == "guest-guest-2"],
+                         ["power button", "shutdown /s /t 0"])
+
+    def test_states_leaves_windows_shut_down(self):
+        # No agent after the hibernation: the power button of the stand-in PC leaves Fast Startup behind,
+        # so states starts Windows once more and shuts it down fully.
+        run = self.make({"never_ready": ["pc-state-resume"]})
+        for name in ("install", "native0", "states", "final"):
+            self.assertEqual(run.phase(name), 0)
+        states = run.results()["scenarios"]["states"]
+        self.assertEqual(states["after_resume_and_full_shutdown"]["check"]["refusals"], ["TUR-DUALRUN-010"])
+        self.assertIn("cleaning_start", states)
+        self.assertTrue(states["ends_clean"])
+        self.assertEqual(states["after_cleaning_start"]["check"]["refusals"], [])
+        self.assertNotIn("left_not_shut_down", run.state())
 
     def test_installation_that_does_not_finish(self):
         run = self.make({"never_ready": ["pc-install"]})
@@ -452,51 +713,86 @@ class Phased(unittest.TestCase):
 
     def test_windows_that_no_longer_starts(self):
         run = self.make({"never_ready": ["pc-native-0"]})
-        for name in ("install", "native0", "guest-plain", "final"):
+        for name in ("install", "native0", "trip-1", "final"):
             self.assertEqual(run.phase(name), 0)
         results = run.results()
         self.assertFalse(run.state()["windows_ok"])
-        self.assertEqual(results["scenarios"]["guest-plain"], {"not_run": "Windows no longer starts; see the earlier phases"})
+        self.assertEqual(results["scenarios"]["trip-1"], {"not_run": "Windows no longer starts; see the earlier phases"})
         self.assertEqual(results["phases"]["final"]["status"], "ran")          # final runs anyway
         # No baseline was taken (native0 never reached the agent): no comparison is claimed.
         self.assertNotIn("boot_drivers_same_as_before_any_guest_session", results["scenarios"]["final"])
         self.assertEqual(results["phases"]["native0"]["windows_ok_after"], False)
 
     def test_harness_error_and_refused_set(self):
-        run = self.make({"crash_on_start": ["guest-guest-plain"], "refuse_start": ["guest-guest-hv-full"]})
-        codes = {name: run.phase(name) for name in ("install", "native0", "guest-plain", "native1",
+        run = self.make({"crash_on_start": ["guest-guest-1"], "refuse_start": ["guest-guest-hv-full"]})
+        codes = {name: run.phase(name) for name in ("install", "native0", "trip-1", "trip-2",
                                                     "guest-hv-basic", "guest-hv-full", "controller")}
-        self.assertEqual(codes["guest-plain"], 1)                  # a harness error fails its step...
-        self.assertEqual(run.outputs("guest-plain")["harness_failed"], "yes")
-        self.assertEqual(codes["native1"], 0)                      # ...and the next phase still runs
+        self.assertEqual(codes["trip-1"], 1)                       # a harness error fails its step...
+        self.assertEqual(run.outputs("trip-1")["harness_failed"], "yes")
+        self.assertEqual(codes["trip-2"], 0)                       # ...and the next phase still runs
         results = run.results()
-        self.assertEqual(results["phases"]["guest-plain"]["status"], "harness error")
-        self.assertIn("ZeroDivisionError", results["scenarios"]["guest-plain"]["harness_error"])
-        self.assertEqual(results["phases"]["native1"]["status"], "ran")
+        self.assertEqual(results["phases"]["trip-1"]["status"], "harness error")
+        self.assertIn("ZeroDivisionError", results["scenarios"]["trip-1"]["harness_error"])
+        self.assertEqual(results["phases"]["trip-2"]["status"], "ran")
         full = results["scenarios"]["guest-hv-full"]
         self.assertIn("QEMU did not start", full["start_error"])   # no fallback to another set
         self.assertEqual(codes["guest-hv-full"], 0)
         self.assertEqual(run.state()["hyperv_works"], {"basic": True, "full": False})
         self.assertEqual(results["scenarios"]["controller"]["hyperv_chosen"], "basic")
 
-    def test_findings_are_recorded(self):
-        run = self.make({"esp_changes": True, "driver_added": True})
-        for name in ("install", "native0", "final"):
+    def test_boot_state_changes_are_attributed_to_one_start(self):
+        run = self.make({"esp_change_after": "pc-native-2", "driver_added": True})
+        for name in ("install", "native0", "trip-1", "trip-2", "trip-3", "final"):
             self.assertEqual(run.phase(name), 0)
-        final = run.results()["scenarios"]["final"]
+        results = run.results()
+        changed = {e["after"]: e.get("esp_changed") for e in results["boot_state"]}
+        self.assertEqual(changed, {"installation": None, "native-0": [], "guest-1": [], "native-1": [], "guest-2": [],
+                                   "native-2": ["EFI/Microsoft/Boot/BCD"], "guest-3": [], "native-3": [],
+                                   "native-final": []})
+        final = results["scenarios"]["final"]
         self.assertEqual(final["boot_partition_files"]["changed"], ["EFI/Microsoft/Boot/BCD"])
         self.assertEqual(final["boot_drivers_added"], ["viostor"])
         self.assertFalse(final["boot_drivers_same_as_before_any_guest_session"])
+        session = {s["tag"]: s for s in results["sessions"]}["native-2"]
+        self.assertEqual(session["boot_state_after"]["esp_changed"], ["EFI/Microsoft/Boot/BCD"])
+        self.assertIn("changed: BCD", (run.out / "results.md").read_text())
+
+    def test_dropped_writes_are_kept(self):
+        dropped = {"counted_by": "dm-stats", "writes": 4, "sectors": 32, "errors": [],
+                   "areas": [{"partition": 6, "start_sector": 100, "area_sectors": 8, "sectors_written": 32, "writes": 4}]}
+        run = self.make({"dropped": dropped})
+        for name in ("install", "native0", "trip-1"):
+            self.assertEqual(run.phase(name), 0)
+        guest = {s["tag"]: s for s in run.results()["sessions"]}["guest-1"]
+        self.assertEqual(guest["detach"]["dropped_writes"], dropped)
+        self.assertEqual(run.results()["scenarios"]["trip-1"]["guest"]["detach"]["dropped_writes"]["sectors"], 32)
+        self.assertIn("32 sectors, 4 writes", (run.out / "results.md").read_text())
 
     def test_refused_direct_start_goes_through_a_committed_layer(self):
         run = self.make({"refuse_direct": True})
-        for name in ("install", "native0", "guest-plain"):
+        for name in ("install", "native0", "trip-1"):
             self.assertEqual(run.phase(name), 0)
-        plain = run.results()["scenarios"]["guest-plain"]
-        self.assertTrue(plain["via_layer"])
-        self.assertEqual(plain["direct_start_refused"]["refusals"], ["TUR-DUALRUN-011"])
-        self.assertEqual(plain["committed_layer"]["committed"], True)
+        trip = run.results()["scenarios"]["trip-1"]
+        self.assertTrue(trip["via_layer"])
+        self.assertEqual(trip["direct_start_refused"]["refusals"], ["TUR-DUALRUN-011"])
+        self.assertEqual(trip["committed_layer"]["committed"], True)
         self.assertTrue(any(c[0] == "commit" for c in run.lines("tool")))
+
+    def test_heartbeat_trail_is_carried_and_redacted(self):
+        run = self.make()
+        self.assertEqual(run.phase("install"), 0)
+        state = run.state()
+        password = state["password"]
+        # A line that somehow holds the password must not leave the runner when it is carried on.
+        state["heartbeat_history"] = state["heartbeat_history"] + [f"planted line with {password} and {TOKEN}"]
+        path = run.work / "vm" / "state.json"
+        path.write_text(json.dumps(state))
+        self.assertEqual(run.phase("native0"), 0)
+        api = run.lines("api")
+        summary = api[-1]["body"]["output"]["summary"]
+        self.assertIn(" install: ", summary)
+        self.assertIn("planted line with *** and ***", summary)
+        self.assert_no_secrets(run)
 
     def test_budget_is_kept_across_invocations(self):
         run = self.make(budget=31)
@@ -504,13 +800,19 @@ class Phased(unittest.TestCase):
         deadline = run.state()["budget_deadline"]
         run.case["budget"] = 300                     # a later invocation asking for more does not get it
         run.write_case()
-        for name in ("native0", "final", "guest-hv-basic"):
-            self.assertEqual(run.phase(name), 0)
+        self.assertEqual(run.phase("native0"), 0)
         self.assertEqual(run.state()["budget_deadline"], deadline)
+        # Time passes: 20 minutes of budget left. states (19) would eat final's 8: not started; final runs.
+        state = run.state()
+        state["budget_deadline"] = time.time() + 20 * 60
+        (run.work / "vm" / "state.json").write_text(json.dumps(state))
+        for name in ("states", "final"):
+            self.assertEqual(run.phase(name), 0)
         results = run.results()
         self.assertEqual(results["phases"]["native0"]["status"], "ran")
-        self.assertTrue(results["scenarios"]["final"]["not_run"].startswith("time budget:"))
-        self.assertEqual(results["phases"]["guest-hv-basic"]["status"], "ran")
+        self.assertTrue(results["scenarios"]["states"]["not_run"].startswith("time budget:"))
+        self.assertIn("8 kept for final", results["scenarios"]["states"]["not_run"])
+        self.assertEqual(results["phases"]["final"]["status"], "ran")
         self.assertLessEqual(results["phases"]["native0"]["budget_minutes_left"], 31)
 
     def test_job_limit_cuts_the_budget(self):
@@ -544,6 +846,104 @@ class Phased(unittest.TestCase):
         self.assertFalse(any(m["name"].endswith("remoteapp") for m in run.lines("machines")))
 
 
+class PreviousEnd(unittest.TestCase):
+    """experiment.previous_end: Windows' events read as how the start before ended."""
+
+    def event(self, t, p, i, m=""):
+        return {"t": f"2026-12-10T16:{t}.1234567Z", "p": p, "id": i, "m": m}
+
+    def test_readings(self):
+        import experiment
+        boot = "2026-12-10T16:44:39.5000000Z"
+        older = [self.event("30:00", "Kernel-General", 12), self.event("40:19", "Kernel-General", 12)]
+        restart = self.event("44:00", "User32", 1074, "The process C:\\Windows\\servicing\\TrustedInstaller.exe has "
+                                                     "initiated the restart of computer DUALRUN-PC ... Shutdown Type: restart")
+        clean = self.event("44:10", "EventLog", 6006)
+        now = [self.event("44:40", "Kernel-General", 12), self.event("44:41", "Kernel-Boot", 27, "The boot type was 0x0.")]
+        reading = experiment.previous_end({"boot": boot, "events": older + [restart, clean] + now})
+        self.assertEqual(reading["verdict"], "clean, asked: restart")
+        self.assertIn("TrustedInstaller", reading["requested"][0])
+        self.assertEqual(reading["boot_type"], "The boot type was 0x0.")
+        # Only the previous start counts: a 1074 of an earlier start is not this one's.
+        early = self.event("35:00", "User32", 1074, "... Shutdown Type: power off")
+        self.assertEqual(experiment.previous_end({"boot": boot, "events": [early] + older + [clean] + now})["requested"], [])
+        # A power cut: Kernel-Power 41 and EventLog 6008 in this start.
+        cut = now + [self.event("44:45", "Kernel-Power", 41), self.event("44:50", "EventLog", 6008)]
+        self.assertEqual(experiment.previous_end({"boot": boot, "events": older + cut})["verdict"],
+                         "unexpected: EventLog/6008, Kernel-Power/41")
+        self.assertEqual(experiment.previous_end({"boot": boot, "events": older + now})["verdict"], "not recorded")
+        # This start's own Kernel-General 12 may be stamped a little before Windows' boot time.
+        early_now = [self.event("44:36", "Kernel-General", 12)] + now[1:]
+        self.assertEqual(experiment.previous_end({"boot": boot, "events": older + [restart, clean] + early_now})["verdict"],
+                         "clean, asked: restart")
+        self.assertTrue(experiment.previous_end({"events": []})["verdict"].startswith("not known"))
+
+
+class Priority(unittest.TestCase):
+    """winvm: QEMU's nice value is read after QEMU has started, with the process's name."""
+
+    def test_read_priority_from_proc(self):
+        import winvm
+        with tempfile.TemporaryDirectory() as proc:
+            base = pathlib.Path(proc) / "77"
+            base.mkdir()
+            fields = ["S"] + ["0"] * 15 + ["10"] + ["0"] * 30     # field 19 (index 16 after the name) is nice
+            (base / "stat").write_text("77 (qemu-system-x86) " + " ".join(fields) + "\n")
+            (base / "comm").write_text("qemu-system-x86\n")
+            self.assertEqual(winvm.read_priority(77, proc), {"nice": 10, "process_name": "qemu-system-x86"})
+            self.assertEqual(winvm.read_priority(78, proc), {"nice": None, "process_name": None})
+
+    def test_agent_stops_waiting_when_the_machine_has_gone(self):
+        import winvm
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = winvm.Agent("unused", pathlib.Path(tmp) / "serial.log")
+            agent.sock = mock.Mock()
+            started = time.time()
+            with self.assertRaises(winvm.AgentError) as caught:
+                agent.ps("shutdown /s /t 0", timeout=60, alive=lambda: False)
+            agent.log.close()
+        self.assertEqual(str(caught.exception), winvm.MACHINE_GONE)
+        self.assertLess(time.time() - started, 5)
+
+    def test_start_reads_after_qemu_started(self):
+        import winvm
+        calls = []
+
+        class Popen:
+            pid = 4242
+
+            def __init__(self, *a, **kw):
+                calls.append("popen")
+
+            def poll(self):
+                return None
+
+        def priority(pid, proc="/proc"):
+            calls.append("priority")
+            # Before the pause the process is still `nice`; after it, QEMU.
+            return ({"nice": 0, "process_name": "nice"} if "sleep" not in calls
+                    else {"nice": 10, "process_name": "qemu-system-x86"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            m = winvm.Machine("t", {"code": "c", "vars": "v", "disk": {"path": "d"}, "memory_mb": 1, "cpus": 1},
+                              tmp / "out", tmp / "run")
+            with mock.patch.object(winvm.subprocess, "Popen", Popen), \
+                 mock.patch.object(winvm, "raise_oom_score", lambda pid: calls.append("oom") or {"read_back": 500}), \
+                 mock.patch.object(winvm, "read_priority", priority), \
+                 mock.patch.object(winvm.time, "sleep", lambda s: calls.append("sleep")), \
+                 mock.patch.object(winvm, "Qmp", lambda *a, **kw: None), \
+                 mock.patch.object(winvm.Agent, "connect", lambda self: None), \
+                 mock.patch.object(winvm.shutil, "which", lambda name: "/usr/bin/nice"):
+                with mock.patch("builtins.open", mock.mock_open()):
+                    m.start()
+            winvm.LIVE.clear()
+        self.assertEqual(calls, ["popen", "oom", "priority", "sleep", "priority"])
+        self.assertEqual((m.oom["nice"], m.oom["process_name"], m.oom["nice_ok"]), (10, "qemu-system-x86", True))
+        self.assertEqual(m.oom["nice_at_popen"], {"nice": 0, "process_name": "nice"})
+        self.assertEqual(m.oom["read_back"], 500)
+
+
 class Preflight(unittest.TestCase):
     """ci/preflight.py with stand-ins: the QEMU starts use experiment.py's sizes and exactly one set each."""
 
@@ -563,7 +963,7 @@ class Preflight(unittest.TestCase):
             def __init__(self, name, cfg, out, run, tpm):
                 out.mkdir(parents=True, exist_ok=True)
                 run.mkdir(parents=True, exist_ok=True)
-                self.name, self.cfg, self.out, self.oom = name, dict(cfg), out, {"ok": True}
+                self.name, self.cfg, self.out, self.oom, self.tpm = name, dict(cfg), out, {"ok": True}, tpm
                 self.agent = type("A", (), {"log": open(out / "serial.log", "ab")})()
                 self.qmp = type("Q", (), {"command": lambda self, name, **a: {"status": "running"}})()
                 self.hyperv_used = None
@@ -614,6 +1014,10 @@ class Preflight(unittest.TestCase):
         self.assertEqual((by["guest-hv-full-layer"]["hyperv"], by["guest-hv-full-layer"]["balloon"]),
                          (experiment.qemu.HYPERV_SETS[0], True))
         self.assertEqual(by["guest-ahci-layer"]["disk"]["controller"], "ahci")
+        trip5 = by["guest-trip-5"]                       # carried identity, no TPM, the full set, direct
+        self.assertEqual((trip5["identity"], trip5["hyperv"], trip5["disk"]["format"], trip5["disk"]["serial"]),
+                         (experiment.PC_IDENTITY, experiment.qemu.HYPERV_SETS[0], "raw", experiment.PC_DISK_SERIAL))
+        self.assertIsNone(next(m for m in started if m.name.endswith("guest-trip-5")).tpm)
         memory = preflight.check_memory()
         self.assertEqual(memory["needed_gib"], round((experiment.PC_MEMORY_MB + experiment.HOST_RESERVE_MB) / 1024, 1))
 
@@ -655,6 +1059,12 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(found), 1, needle)
         return found[0]
 
+    def options(self, name: str) -> tuple[list[str], str]:
+        block = re.search(rf"\n      {name}:\n(.*?)(?=\n      [a-z_]+:\n|\npermissions:)", self.text, re.S).group(1)
+        options = re.search(r"options: \[([^\]]*)\]", block)
+        default = re.search(r'default: "([^"]*)"', block).group(1)
+        return ([o.strip().strip('"') for o in options.group(1).split(",")] if options else []), default
+
     def test_phase_order_and_limits(self):
         import experiment
         order = re.findall(r"experiment\.py\" --phase ([a-z0-9-]+)", self.job)
@@ -663,42 +1073,73 @@ class Workflow(unittest.TestCase):
             step = self.step_with(f"--phase {name} ")
             limit = int(re.search(r"timeout-minutes: (\d+)", step).group(1))
             self.assertEqual(limit, experiment.PHASE_MINUTES[name], name)
+            self.assertEqual(re.search(r"id: (\S+)", step).group(1), name.replace("-", "_"))
+        self.assertEqual(sorted(experiment.PHASE_MINUTES), sorted(experiment.PHASES[1:]))
         install = self.step_with("--phase install ")
         table = json.loads(re.search(r"fromJSON\('(\{[^']*\})'\)\[inputs\.install_minutes\]", install).group(1))
-        options = re.search(r"install_minutes:.*?options: \[([^\]]*)\]", self.text, re.S).group(1)
-        self.assertEqual(sorted(table), sorted(o.strip().strip('"') for o in options.split(",")))
+        options, default = self.options("install_minutes")
+        self.assertEqual(sorted(table), sorted(options))
         for minutes, limit in table.items():
             self.assertEqual(limit, int(minutes) + experiment.INSTALL_EXTRA_MINUTES)
+        self.assertEqual(int(default), experiment.INSTALL_DEFAULT_MINUTES)
+        fallback = int(re.search(r"\[inputs\.install_minutes\] \|\| (\d+)", install).group(1))
+        self.assertEqual(fallback, table[default])
+
+    def test_budget_adds_up(self):
+        """The default selection's step limits fit the default budget; all twelve fit an offered budget."""
+        import experiment
+        budgets, default = self.options("budget_minutes")
+        install = experiment.INSTALL_DEFAULT_MINUTES + experiment.INSTALL_EXTRA_MINUTES
+        default_sum = install + sum(experiment.PHASE_MINUTES[n] for n in experiment.DEFAULT_PHASES[1:])
+        all_sum = install + sum(experiment.PHASE_MINUTES.values())
+        self.assertEqual(default, "150")
+        self.assertLessEqual(default_sum, int(default))
+        self.assertEqual(default_sum, 150)
+        self.assertLessEqual(all_sum, max(int(b) for b in budgets))
+        self.assertIn(str(all_sum if str(all_sum) in budgets else min(int(b) for b in budgets if int(b) >= all_sum)),
+                      re.search(r"budget_minutes:\n\s+description: \"([^\"]*)\"", self.text).group(1))
+        # Final's limit is kept back from the phases before it, and each phase ends itself before its limit.
+        self.assertGreater(experiment.PHASE_MINUTES["final"], experiment.PHASE_MARGIN_MINUTES)
+        self.assertTrue(experiment.final_follows("states", ",".join(experiment.DEFAULT_PHASES)))
+        self.assertFalse(experiment.final_follows("controller", ",".join(experiment.PHASES)))
+        self.assertFalse(experiment.final_follows("final"))
 
     def test_job_limit_tables(self):
         import experiment
         tables = re.findall(r"fromJSON\('(\{[^']*\})'\)\[inputs\.budget_minutes\]", self.job)
         self.assertEqual(len(tables), 2)                           # the job's limit and JOB_MINUTES
         self.assertEqual(tables[0], tables[1])
-        options = re.search(r"budget_minutes:.*?options: \[([^\]]*)\]", self.text, re.S).group(1)
-        budgets = [o.strip().strip('"') for o in options.split(",")]
+        budgets, default = self.options("budget_minutes")
+        self.assertEqual(sorted(json.loads(tables[0]), key=int), sorted(budgets, key=int))
         for budget, limit in json.loads(tables[0]).items():
-            self.assertIn(budget, budgets)
             self.assertEqual(limit, int(budget) + 30)
             self.assertGreater(limit - int(budget), experiment.JOB_RESERVE_MINUTES)
+        self.assertIn(f"|| {json.loads(tables[0])[default]} }}}}", self.job.split("steps:", 1)[0])
 
-    def test_every_upload_is_behind_the_guard(self):
+    def test_every_upload_is_behind_a_chown_and_the_guard(self):
         uploads = [i for i, s in enumerate(self.steps) if "upload-artifact@" in s]
         names = [re.search(r"name: (\S+)", self.steps[i].split("with:", 1)[1]).group(1) for i in uploads]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(names[0], "exp-dualrun-0-checks")
         self.assertEqual(names[-1], "exp-dualrun-experiment")
         import experiment
-        for number, name in enumerate(experiment.PHASES, start=1):
-            self.assertIn(f"exp-dualrun-{number}-{name}", names)
+        self.assertEqual(names[1:-1], [f"exp-dualrun-{n}-{name}" for n, name in enumerate(experiment.PHASES, start=1)])
         for i in uploads:
             upload, guard = self.steps[i], self.steps[i - 1]
             self.assertRegex(upload, r"if: \$\{\{ always\(\)")
             self.assertIn("artifact-guard.py", guard)
+            # The output folder is the runner's again before the guard reads (and may delete) every file in it.
+            self.assertLess(guard.index('sudo chown -R "$(id -u):$(id -g)" "$WORK/out"'), guard.index("artifact-guard.py"))
             guard_id = re.search(r"id: (\S+)", guard).group(1)
             self.assertIn(f"steps.{guard_id}.outcome == 'success'", upload)
             self.assertNotIn("artifact-guard.py\" \"$WORK/out\" || true", guard)    # a failed guard stops the upload
             self.assertIn("path: ${{ env.WORK }}/out/", upload)
+        # After every phase step comes its guard, then its upload.
+        for number, name in enumerate(experiment.PHASES, start=1):
+            index = self.steps.index(self.step_with(f"--phase {name} "))
+            self.assertIn(f"id: guard{number}", self.steps[index + 1])
+            self.assertIn(f"steps.{name.replace('-', '_')}.outcome != 'skipped'", self.steps[index + 1])
+            self.assertIn(f"name: exp-dualrun-{number}-{name}", self.steps[index + 2])
         self.assertNotIn("download-artifact", self.text)
 
     def test_phase_conditions(self):
@@ -715,8 +1156,9 @@ class Workflow(unittest.TestCase):
                 self.assertIn("if: always()", step)
 
     def test_token_only_where_needed(self):
+        import experiment
         holders = [s for s in self.steps if "github.token" in s]
-        self.assertEqual(len(holders), 1 + 8)
+        self.assertEqual(len(holders), 1 + len(experiment.PHASES))
         self.assertTrue(all("--phase " in s or "preflight.py" in s for s in holders))
         self.assertIn("checks: write", self.job.split("steps:", 1)[0])
         self.assertNotIn("GITHUB_TOKEN", self.text.split("\n  experiment:\n")[0].split("\njobs:\n", 1)[1])
@@ -724,8 +1166,15 @@ class Workflow(unittest.TestCase):
     def test_inputs_step_matches_phases(self):
         import experiment
         step = self.step_with("id: inputs")
-        listed = re.search(r'all="([^"]+)"', step).group(1).split()
-        self.assertEqual(listed, experiment.PHASES)
+        self.assertEqual(re.search(r'all="([^"]+)"', step).group(1).split(), experiment.PHASES)
+        self.assertEqual(re.search(r'default="([^"]+)"', step).group(1).split(), experiment.DEFAULT_PHASES)
+        self.assertIn('read -ra asked <<< "$default"', step)
+        description = re.search(r"phases:\n\s+description: \"([^\"]*)\"", self.text).group(1)
+        self.assertIn(",".join(experiment.PHASES), description)
+        self.assertIn("Empty: the default selection, " + ",".join(experiment.DEFAULT_PHASES), description)
+        for excluded in ("guest-hv-basic", "guest-hv-full", "controller"):
+            self.assertNotIn(excluded, experiment.DEFAULT_PHASES)
+        self.assertNotIn("remoteapp", experiment.PHASES)
 
 
 if __name__ == "__main__":
