@@ -1,0 +1,107 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+A patch to Wine (https://gitlab.winehq.org/wine/wine), under Wine's licence;
+see README.md and the COPYING.LIB named there. Applied with `git apply`,
+which ignores these lines. Written from what the windiff checks observed on
+Windows through the documented API and from Wine's source; see
+docs/reports/exp-windiff-1.md, section 20.
+
+From 4357708a1713878c23f8168269233406d4fe8cb0 Mon Sep 17 00:00:00 2001
+From: TUR experiment <tur-experiment@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 12:00:00 +0300
+Subject: [PATCH 6/6] ntdll: Look for a variable again after a %name% that is
+ not one in RtlExpandEnvironmentStrings.
+
+A %name% that is not a variable was copied whole, closing '%' included,
+so a variable that starts at that '%' was never expanded: "%%VAR%%"
+stayed as it was and "%X_%VAR%%" too.
+
+Windows (Server 2025, observed by the windiff check programs through
+ExpandEnvironmentStringsW) copies the '%' and the name and goes on from
+the closing '%': with WD_A=one, "%%WD_A%%" gives "%one%" (6) and
+"%WD_%WD_A%%" gives "%WD_one%" (9), while "a%%b%%c", "%%%",
+"% WD_A %", "%WD_A%x%" and "%WD_NOPE%" give the same results as before.
+The change was checked against all 19 expansions the check program
+makes on Windows and against every row of Wine's existing expansion
+tests (kernel32 environ.c, ntdll env.c), which keep their results.
+Sources: the windiff observation and Wine's source.
+---
+ dlls/kernel32/tests/environ.c | 42 +++++++++++++++++++++++++++++++++++
+ dlls/ntdll/env.c              |  5 +++--
+ 2 files changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/kernel32/tests/environ.c b/dlls/kernel32/tests/environ.c
+index 21f0b34..dbf0f09 100644
+--- a/dlls/kernel32/tests/environ.c
++++ b/dlls/kernel32/tests/environ.c
+@@ -662,6 +662,47 @@ static void test_ExpandEnvironmentStringsA(void)
+     }
+ }
+ 
++static void test_ExpandEnvironmentStrings_undefined(void)
++{
++    static const struct
++    {
++        const WCHAR *input;
++        const WCHAR *expected;
++    }
++    tests[] =
++    {
++        /* after a %name% that is not a variable, the closing '%' may start one */
++        { L"%%TVAR%%",      L"%WINE%" },
++        { L"%TVAR_%TVAR%%", L"%TVAR_WINE%" },
++        /* nothing to expand */
++        { L"a%%b%%c",       L"a%%b%%c" },
++        { L"%%%",           L"%%%" },
++        { L"% TVAR %",      L"% TVAR %" },
++        { L"%TVAR%x%",      L"WINEx%" },
++        { L"%TVAR2%",       L"%TVAR2%" },
++    };
++    WCHAR buf[64];
++    unsigned int i;
++    DWORD ret;
++    BOOL success;
++
++    success = SetEnvironmentVariableW(L"TVAR", L"WINE");
++    ok(success, "SetEnvironmentVariableW failed with %ld\n", GetLastError());
++
++    for (i = 0; i < ARRAY_SIZE(tests); i++)
++    {
++        winetest_push_context("test %u", i);
++        buf[0] = 0;
++        ret = ExpandEnvironmentStringsW(tests[i].input, buf, ARRAY_SIZE(buf));
++        ok(ret == wcslen(tests[i].expected) + 1, "got %lu\n", ret);
++        ok(!wcscmp(buf, tests[i].expected), "got %s\n", debugstr_w(buf));
++        winetest_pop_context();
++    }
++
++    success = SetEnvironmentVariableW(L"TVAR", NULL);
++    ok(success, "SetEnvironmentVariableW failed with %ld\n", GetLastError());
++}
++
+ static void test_GetComputerName(void)
+ {
+     DWORD size;
+@@ -981,6 +1022,7 @@ START_TEST(environ)
+     test_GetSetEnvironmentVariableAW();
+     test_ExpandEnvironmentStringsW();
+     test_ExpandEnvironmentStringsA();
++    test_ExpandEnvironmentStrings_undefined();
+     test_GetComputerName();
+     test_GetComputerNameExA();
+     test_GetComputerNameExW();
+diff --git a/dlls/ntdll/env.c b/dlls/ntdll/env.c
+index d6c5fb7..090394d 100644
+--- a/dlls/ntdll/env.c
++++ b/dlls/ntdll/env.c
+@@ -421,8 +421,9 @@ NTSTATUS WINAPI RtlExpandEnvironmentStrings( const WCHAR *renv, WCHAR *src, SIZE
+                 }
+                 else
+                 {
+-                    var = src;  /* Copy original name instead */
+-                    len++;
++                    /* Not a variable: copy the '%' and the name, and look
++                     * for a variable again from the closing '%' */
++                    var = src;
+                     src += len;
+                     src_len -= len;
+                     copy = len;

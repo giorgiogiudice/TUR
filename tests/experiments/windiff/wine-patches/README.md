@@ -33,9 +33,18 @@ what a fix looks like and what it costs, not merge requests.
 | [0001](0001-kernelbase-Do-not-delete-the-file-in-MoveFileWithPro.patch) | N1 | `MoveFileWithProgressW` with a NULL target and no `MOVEFILE_DELAY_UNTIL_REBOOT` fails with `ERROR_PATH_NOT_FOUND` instead of deleting the source (`dlls/kernelbase/file.c`) | `test_move_file_null_target` in `dlls/kernel32/tests/file.c` |
 | [0002](0002-server-Require-FILE_WRITE_DATA-to-set-the-end-of-a-f.patch) | N3 | the server requires `FILE_WRITE_DATA` for `FileEndOfFileInformation`, as `NtSetInformationFile`'s documentation says (`server/fd.c`) | `test_eof_access` in `dlls/kernel32/tests/file.c` |
 | [0003](0003-kernelbase-Treat-an-unterminated-quote-as-the-end-of.patch) | N11 | a command line that opens a quote and never closes it names the program up to its end (`dlls/kernelbase/process.c`) | `test_unterminated_quote` in `dlls/kernel32/tests/process.c` |
+| [0004](0004-kernelbase-Copy-the-source-s-attributes-in-CopyFile-.patch) | N8 (attributes only) | `CopyFile` gives the copy the source's settable attributes, not only `FILE_ATTRIBUTE_READONLY` (`dlls/kernelbase/file.c`); `NtSetInformationFile(FileBasicInformation)` leaves the attributes alone when `FileAttributes` is 0, as Wine 8.0 did and [MS-FSA] 2.1.5.15.2 says, so `SetFileTime` no longer clears READONLY and HIDDEN (`dlls/ntdll/unix/file.c`) | `test_CopyFile_attributes` in `dlls/kernel32/tests/file.c` |
+| [0005](0005-server-Rename-the-other-handles-of-a-file-opened-thr.patch) | N4 | after a rename, the other open handles of the file that were opened through the old name get the new name (`server/fd.c`) | `test_GetFinalPathNameByHandle_rename` in `dlls/kernel32/tests/file.c`; a `todo_wine` removed in `test_file_rename_information` (`dlls/ntdll/tests/file.c`) |
+| [0006](0006-ntdll-Look-for-a-variable-again-after-a-name-that-is.patch) | N13 | `RtlExpandEnvironmentStrings`: after a `%name%` that is not a variable, the closing `%` may start one (`dlls/ntdll/env.c`) | `test_ExpandEnvironmentStrings_undefined` in `dlls/kernel32/tests/environ.c` |
 
 The patches are a series: 0002 adds to `START_TEST(file)` next to the
-line 0001 adds, so they apply in this order only.
+line 0001 adds, so they apply in this order only. 0004 to 0006 touch
+other lines and apply alone as well as after 0001 to 0003 (checked with
+`git apply` on files of both trees, section 20 of the report).
+
+What each patch is predicted to change in the windiff checks is in
+[`../predictions.tsv`](../predictions.tsv), which the workflow's Compare
+step judges (`diff.py --predict`).
 
 The queue lives beside the experiment while it is a spike, so that changing
 it starts only the spike's workflow; `third-party/wine-patches` is where a

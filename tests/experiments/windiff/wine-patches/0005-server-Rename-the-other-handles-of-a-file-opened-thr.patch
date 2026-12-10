@@ -1,0 +1,161 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+A patch to Wine (https://gitlab.winehq.org/wine/wine), under Wine's licence;
+see README.md and the COPYING.LIB named there. Applied with `git apply`,
+which ignores these lines. Written from what the windiff checks observed on
+Windows through the documented API and from Wine's source and tests; see
+docs/reports/exp-windiff-1.md, section 20.
+
+From 4e9d4932c6d4217420e7686ac006d3e3c2427135 Mon Sep 17 00:00:00 2001
+From: TUR experiment <tur-experiment@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 12:00:00 +0300
+Subject: [PATCH 5/6] server: Rename the other handles of a file opened through
+ the old name.
+
+After a file was renamed through one handle (MoveFileW() opens its own),
+GetFinalPathNameByHandleW(), NtQueryObject(ObjectNameInformation) and
+FileNameInformation on another handle opened before the rename still
+returned the old name: only the fd that did the rename got the new
+name. Wine's own test already expects the new name for the second
+handle (todo_wine in ntdll/tests/file.c, test_file_rename_information).
+
+Windows (Server 2025, observed by the windiff check programs) returns
+the new name for a handle opened with FILE_SHARE_DELETE before the file
+was renamed by name. Only the fds of the same inode whose Unix name is
+the old name are changed, so a handle opened through another hard link
+keeps its name. Handles to files inside a renamed directory are not
+changed (not covered here). Sources: the windiff observation, Wine's
+own test, and Wine's source.
+---
+ dlls/kernel32/tests/file.c | 44 ++++++++++++++++++++++++++++++++++++++
+ dlls/ntdll/tests/file.c    |  3 +--
+ server/fd.c                | 31 +++++++++++++++++++++++++--
+ 3 files changed, 74 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/kernel32/tests/file.c b/dlls/kernel32/tests/file.c
+index b447317..2844b72 100644
+--- a/dlls/kernel32/tests/file.c
++++ b/dlls/kernel32/tests/file.c
+@@ -5901,6 +5901,49 @@ static void test_GetFinalPathNameByHandleW(void)
+     ok(success, "got error %ld.\n", GetLastError());
+ }
+ 
++static void test_GetFinalPathNameByHandle_rename(void)
++{
++    WCHAR temp_path[MAX_PATH], source[MAX_PATH], dest[MAX_PATH], result_path[MAX_PATH + 8];
++    const WCHAR *name;
++    HANDLE file;
++    DWORD count;
++    BOOL ret;
++
++    if (!pGetFinalPathNameByHandleW)
++    {
++        win_skip("GetFinalPathNameByHandleW is missing\n");
++        return;
++    }
++
++    GetTempPathW(ARRAY_SIZE(temp_path), temp_path);
++    ret = GetTempFileNameW(temp_path, L"gfr", 0, source) != 0;
++    ok(ret, "GetTempFileNameW failed, error %lu\n", GetLastError());
++    ret = GetTempFileNameW(temp_path, L"gfr", 0, dest) != 0;
++    ok(ret, "GetTempFileNameW failed, error %lu\n", GetLastError());
++    ret = DeleteFileW(dest);
++    ok(ret, "DeleteFileW failed, error %lu\n", GetLastError());
++
++    file = CreateFileW(source, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                       NULL, OPEN_EXISTING, 0, 0);
++    ok(file != INVALID_HANDLE_VALUE, "CreateFileW failed, error %lu\n", GetLastError());
++
++    /* A handle opened before the file was renamed by name names the new file. */
++    ret = MoveFileW(source, dest);
++    ok(ret, "MoveFileW failed, error %lu\n", GetLastError());
++    memset(result_path, 0, sizeof(result_path));
++    count = pGetFinalPathNameByHandleW(file, result_path, ARRAY_SIZE(result_path), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
++    ok(count && count < ARRAY_SIZE(result_path), "GetFinalPathNameByHandleW returned %lu, error %lu\n",
++       count, GetLastError());
++    /* only the last component: the temporary directory may be given in its short form */
++    name = wcsrchr(result_path, '\\');
++    ok(name && !lstrcmpiW(name, wcsrchr(dest, '\\')), "got %s, expected the name of %s\n",
++       wine_dbgstr_w(result_path), wine_dbgstr_w(dest));
++    CloseHandle(file);
++
++    ret = DeleteFileW(dest);
++    ok(ret, "DeleteFileW failed, error %lu\n", GetLastError());
++}
++
+ static void test_SetFileInformationByHandle(void)
+ {
+     FILE_ATTRIBUTE_TAG_INFO fileattrinfo = { 0 };
+@@ -7197,6 +7240,7 @@ START_TEST(file)
+     test_file_access();
+     test_GetFinalPathNameByHandleA();
+     test_GetFinalPathNameByHandleW();
++    test_GetFinalPathNameByHandle_rename();
+     test_SetFileInformationByHandle();
+     test_SetFileRenameInfo();
+     test_GetFileAttributesExW();
+diff --git a/dlls/ntdll/tests/file.c b/dlls/ntdll/tests/file.c
+index ad69ad4..d5a29f8 100644
+--- a/dlls/ntdll/tests/file.c
++++ b/dlls/ntdll/tests/file.c
+@@ -1751,6 +1751,5 @@ static void test_file_rename_information(FILE_INFORMATION_CLASS class)
+     ok( res == STATUS_SUCCESS, "res expected STATUS_SUCCESS, got %lx\n", res );
+     fni->FileName[ fni->FileNameLength / sizeof(WCHAR) ] = 0;
+-    todo_wine ok( !lstrcmpiW(fni->FileName, newpath + 2), "FileName expected %s, got %s\n",
+-        wine_dbgstr_w(newpath + 2), wine_dbgstr_w(fni->FileName) );
++    ok( !lstrcmpiW(fni->FileName, newpath + 2), "FileName of handle2 expected %s, got %s\n", wine_dbgstr_w(newpath + 2), wine_dbgstr_w(fni->FileName) );
+     HeapFree( GetProcessHeap(), 0, fni );
+ 
+diff --git a/server/fd.c b/server/fd.c
+index 6449299..4692084 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -2843,8 +2843,9 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
+                          struct unicode_str nt_name, int create_link, unsigned int flags )
+ {
+     struct inode *inode;
++    struct fd *fd_ptr;
+     struct stat st, st2;
+-    char *name;
++    char *name, *old_name;
+     const unsigned int replace = flags & FILE_RENAME_REPLACE_IF_EXISTS;
+ 
+     if (!fd->inode || !fd->unix_name)
+@@ -2968,11 +2969,37 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
+ 
+     free( fd->nt_name );
+     fd->nt_name = dup_nt_name( root, nt_name, &fd->nt_namelen );
+-    free( fd->unix_name );
++    old_name = fd->unix_name;
+     fd->closed->unix_name = fd->unix_name = realpath( name, NULL );
+     free( name );
+     if (!fd->unix_name)
++    {
++        free( old_name );
+         set_error( STATUS_NO_MEMORY );
++        return;
++    }
++
++    /* the other handles opened through the old name now name the new one */
++    LIST_FOR_EACH_ENTRY( fd_ptr, &fd->inode->open, struct fd, inode_entry )
++    {
++        char *new_unix_name;
++        WCHAR *new_nt_name = NULL;
++
++        if (fd_ptr == fd || !fd_ptr->unix_name || strcmp( fd_ptr->unix_name, old_name )) continue;
++        if (!(new_unix_name = strdup( fd->unix_name ))) break;
++        if (fd->nt_name && fd->nt_namelen && !(new_nt_name = malloc( fd->nt_namelen )))
++        {
++            free( new_unix_name );
++            break;
++        }
++        if (new_nt_name) memcpy( new_nt_name, fd->nt_name, fd->nt_namelen );
++        free( fd_ptr->unix_name );
++        fd_ptr->closed->unix_name = fd_ptr->unix_name = new_unix_name;
++        free( fd_ptr->nt_name );
++        fd_ptr->nt_name = new_nt_name;
++        fd_ptr->nt_namelen = new_nt_name ? fd->nt_namelen : 0;
++    }
++    free( old_name );
+     return;
+ 
+ failed:
