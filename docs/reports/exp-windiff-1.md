@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-windiff-1 — a machine that closes Windows-compatibility gaps by itself (experiment)
 
-> **Status: the fix loop ran once, end to end, and every step held for all
-> three fixes (section 16). Triage of the larger comparison done (section
-> 17). Prior art searched (section 18).**
+> **Status: the fix loop has run twice. Run 48452232023 (section 21)
+> measured six patches: five held every step, one (0004) failed its
+> prediction and its own test and was caught by the loop; it is corrected,
+> not yet run. Triage of the larger comparison done (section 17). Prior art
+> searched (section 18).**
 > Pull request 124, branch `exp/windiff`. Run 48367695435 (9 December 2026,
 > started by hand on `9491d63`, scope "full", queue "all"), every job green,
 > about 37 runner-minutes (Wine master's cold build 819 s): Windows Server
@@ -20,6 +22,11 @@
 > fixes, the three smallest, of 18 new causes, kept in TUR's queue (section
 > 1.1). The morning's reduced run 48320467667 (sections 4 to 7) and the
 > failed run 43540505208 (section 4.5) are kept as they were measured.
+> Run 48452232023 (10 December, `4f69ab4`, 36 minutes): 14 checks from
+> different to same (6 causes), 0 from same to different; 16 of 17
+> predictions held; 5 of 18 new causes now fixed with every step held, 4 of
+> 17 if N4 is counted as known; "useful share at low cost" still **not
+> shown** (section 21.5).
 
 ```text
 TUR DEVELOPMENT REPORT
@@ -45,10 +52,11 @@ SUMMARY
 FILES
 - Added: tests/experiments/windiff/** (checks/*.c, wd.h, build.sh; run.py,
   diff.py, harvest.py, winetest_report.py, test_windiff.py; ci/*.sh;
-  triage.tsv; wine-patches/ under LGPL-2.1-or-later, with three patches
-  since section 16), .github/workflows/exp-windiff.yml,
+  triage.tsv, predictions.tsv; wine-patches/ under LGPL-2.1-or-later, with
+  six patches since section 20), .github/workflows/exp-windiff.yml,
   docs/reports/exp-windiff-1.md, docs/reports/exp-windiff-breakthrough-draft.md
-  (a proposal for the owner, not a page of the site)
+  (a proposal for the owner, not a page of the site),
+  docs/reports/exp-windiff-bug-drafts.md
 - Modified: none
 - Removed: none
 
@@ -56,7 +64,10 @@ BUILD
 - Command: tests/experiments/windiff/checks/build.sh (mingw-w64) and
   ci/wine-build.sh (Wine master), in Fedora 45 containers in CI only;
   nothing was built on a development machine
-- Result: run 48367695435: build passed; Wine master built cold in 819 s,
+- Result: run 48452232023: build passed; the six patches applied to master
+  and to wine-11.23 and each built (2-10 s); the unpatched tree, restored
+  from the cache, was rebuilt in full in 1,175 s (section 21.6).
+  Run 48367695435: build passed; Wine master built cold in 819 s,
   the three patches applied to master (and apply to wine-11.23) and the
   patched tree rebuilt in 2 s (five files recompiled, wineserver,
   kernelbase.dll and kernel32_test.exe relinked, `wine-make-patched.log`).
@@ -67,13 +78,17 @@ BUILD
 TESTS
 - Unit tests: diff.py on hand-made results and harvest.py's parser of
   Wine's .spec files against a checkout of Wine master, on the development
-  machine (Python only, nothing compiled; `test_windiff.py`: 5 of 5 pass);
+  machine (Python only, nothing compiled; `test_windiff.py`: 8 of 8 pass);
   diff.py re-run locally exactly as the Compare step does on run
   48367695435's results with the new triage.tsv (section 17.4) and on run
-  48320467667's (section 17.4)
-- Integration tests: workflow exp-windiff, run 48367695435 (scope "full",
-  queue "all"): every job green; the queue's conformance tests run under
-  unpatched and patched Wine master and on Windows (section 16). Run
+  48320467667's (section 17.4), and on run 48452232023's (section 21; it
+  reproduces that run's summary.md)
+- Integration tests: workflow exp-windiff, run 48452232023 (scope "full",
+  queue "all", six patches): every job green; 16 of 17 predictions held;
+  patch 0004's prediction and its conformance test failed (section 21).
+  Run 48367695435 (scope "full", queue "all"): every job green; the queue's
+  conformance tests run under unpatched and patched Wine master and on
+  Windows (section 16). Run
   48320467667 (scope "reduced"): Compare exited 1 (fixed since)
 - Boot tests: NOT RUN (nothing here can affect boot)
 - Hardware tests: NOT RUN (not applicable)
@@ -96,11 +111,11 @@ KNOWN LIMITATIONS
 - See section 11.
 
 NEXT SAFE ACTION
-- No new run is needed for this report. The next fixes (section 19) and the
-  two harness defects this run found (A6, A7 in section 17) go into one
-  branch commit; one more hand-started run measures them together. The
-  three fixes are written (patches 0004-0006, section 20; not yet built or
-  run), with their predictions in predictions.tsv; A6 and A7 are not done.
+- Run 48452232023 measured patches 0001-0006 (section 21). Committed
+  locally since, not pushed and not run: the corrected 0004 and 0005, the
+  build-cache fix and the todo-success column (section 21.8), with the
+  next run's predictions (section 21.9). One hand-started run measures
+  them; A6 and A7 (section 17) are still not done.
 - The owner's decision in section 8.3: Wine does not take code a language
   model wrote, which changes what "every fix goes upstream" can mean.
 - The owner's decision on the breakthroughs entry
@@ -136,6 +151,18 @@ does and does not establish:
   but still differ, 1 is run-to-run noise and 28 are steps of generated
   sequences that moved closer to Windows (23) or stayed as far (5); none
   moved away (section 16.3).
+- **The second run: six patches, five held, one failed and was caught**
+  (run 48452232023, section 21). 0004 to 0006 joined the queue with
+  predictions written beforehand. 0005 (a file's name after a rename) and
+  0006 (`ExpandEnvironmentStrings`) held every step; 0004 (`CopyFile` and
+  the hidden attribute) applied and built, but its check stayed different
+  and its own test failed on the patched Wine: a third fault (Wine cannot
+  store HIDDEN on a read-only file when it does not run as root) that the
+  first version missed. It is corrected and not yet run. 14 checks match
+  Windows, 0 by the strict measure regress; one step of a generated walk
+  that had already left Windows' path no longer matches. 0005 also made
+  two `todo_wine` checks of Wine's own tests pass, so N4 is known to Wine
+  by two tests.
 - **"A useful share at low cost" is not met as registered.** Three causes of
   18 new ones, chosen because they were small; the two most valuable new
   causes (locks, priority classes) were skipped as too large; nothing reaches
@@ -187,12 +214,12 @@ taken to mean: fewer than one new, relevant cause in ten.
 | Registered part | Status | Evidence |
 |---|---|---|
 | (1)-(3) generate, run on both, diff | done | 3,734 checks on Windows, all 39 groups finished; 503 differ under Wine 11.23 and under master (section 17) |
-| (4) write a fix to Wine | done for 3 causes | patches 0001-0003, each with a Wine-style conformance test (section 16.1) |
-| (5) verify on both | done | each test fails on unpatched master, passes on patched master and on Windows; the checks: 11 fixed, 0 regressed (section 16.2) |
+| (4) write a fix to Wine | done for 6 causes, held for 5 | patches 0001-0006, each with a Wine-style conformance test (sections 16.1, 20.2); 0004 failed and was corrected (section 21.7) |
+| (5) verify on both | done | run 48452232023: five patches' tests fail on unpatched master, pass on patched master and on Windows; 0004's fails on patched master; the checks: 14 fixed, 0 regressed by the strict measure, 1 step of a diverged walk by the step-level one (section 21) |
 | (6) queue for upstream | closed | Wine does not accept model-written code (section 8.2); the queue stays TUR's |
 | "finds real, previously unrecorded differences" | supported | 18 new causes in 60 findings (30%); 7 of the 18 came from groups compared for the first time (5 console, 2 environment) |
 | kill criterion (fewer than one new, relevant cause in ten) | not met | fires only if the strict reading of "new" and the split of I6/I7 are applied together: 9 of 101 (section 17.4), as in the first run (6 of 72) |
-| "fixes a useful share of them at low cost per fix" | not shown | the registration gives no number for "useful share" or "low cost", so it is read by its words. Low cost: shown for the three smallest causes in CI (one 37-minute run, 2 s rebuild), not for the agent's time (not measured). Useful share: 3 of the 11 new causes of the first run, 3 of 18 now, 11 of 503 differing checks; picked for being small, while the two judged most valuable (N2, N6) were skipped as too large; and the fixes reach no user (not upstream, not in TUR's image). Three small fixes in one run are a proof that the loop works, not that it fixes a useful share |
+| "fixes a useful share of them at low cost per fix" | not shown | after run 48452232023: 5 of 18 new causes (28%), 4 of 17 with N4 counted as known, at seconds of CI build per fix and an unmeasured agent cost; one in six failed at the first attempt (section 21.5). Before it: the registration gives no number for "useful share" or "low cost", so it is read by its words. Low cost: shown for the three smallest causes in CI (one 37-minute run, 2 s rebuild), not for the agent's time (not measured). Useful share: 3 of the 11 new causes of the first run, 3 of 18 now, 11 of 503 differing checks; picked for being small, while the two judged most valuable (N2, N6) were skipped as too large; and the fixes reach no user (not upstream, not in TUR's image). Three small fixes in one run are a proof that the loop works, not that it fixes a useful share |
 
 ## 2. The harness
 
@@ -1235,7 +1262,8 @@ Written on 10 December 2026 on the development machine, from run
 48367695435's artifacts, Microsoft's public documentation and Wine's source
 (files downloaded one by one from `gitlab.winehq.org/wine/wine/-/raw/` at
 `9f8c4ae4` and at `wine-11.23`, read-only; no Windows source, disassembly or
-ReactOS code). **Nothing here has been compiled or run.** No measured
+ReactOS code). **Nothing here had been compiled or run when it was
+written; run 48452232023 measured it since (section 21).** No measured
 number of sections 1 to 19 changes; the triage file got two notes, not new
 statuses (20.1).
 
@@ -1404,3 +1432,414 @@ behaviour, a minimal test (not compiled here), and no patch; draft 5
 (CopyFile and HIDDEN on its own) is marked as not yet seen on its own and
 to be confirmed before filing, and draft 6 notes that Wine's tests already
 record N4.
+
+## 21. The fix loop, measured again (run 48452232023)
+
+Run 48452232023, 10 December 2026, started by hand on `4f69ab4` (the
+Compare step's first line names the commit), scope "full", queue "all":
+the six patches of `series`, 0001 to 0006, with the predictions of
+section 20.3 in `predictions.tsv`. Every job green. Wall time 36 minutes.
+Every number below was read again from the run's artifacts, and `diff.py`
+re-run locally exactly as the Compare step runs it reproduces the run's
+`summary.md` line for line. **One prediction failed: patch 0004 did not
+make its check match Windows, and its own conformance test failed on the
+patched Wine. The first attempt at this fix failed the loop, and the loop
+caught it** (21.7).
+
+### 21.1 The five steps, per patch
+
+Sources: `windiff-wine-master/wine-master.md` and `apply-*.log` (all
+empty), `wine-make-*.log`, `windiff-winetests-windows/*.txt` and
+`added.diff`, `windiff-report/summary.md`. Line numbers are those of the
+tree with all six patches' tests applied. "Builds" is the incremental
+make after the patch was applied (the harness of section 20.5 rebuilds
+after each patch).
+
+| Patch | Applies to master / to wine-11.23 | Builds | 1. Test fails before, in added lines (unpatched master, tests only) | 4. Checks changed as predicted | 5a. Test after (patched master), added lines | 5b. Test on Windows Server 2025, added lines |
+|---|---|---|---|---|---|---|
+| 0001 N1 | yes / yes | 10 s | 6: file.c 6697, 6698, 6699, 6704, 6705, 6708 | 3 of 3 | 0 failures | 0 failures |
+| 0002 N3 | yes / yes | 6 s | 6: file.c 6945 (three times), 6944, 6950 (twice) | 6 of 6 | 0 | 0 |
+| 0003 N11 | yes / yes | 5 s | 1: process.c 5730 | 2 of 2 | 0 | 0 |
+| 0004 N8 | yes / yes | 6 s | 2: file.c 1272 "copy has attributes 0x21", 1286 "source has attributes 0x20" | **2 of 3**: `CopyFile-copies-times` and `CopyFile-onto-hidden` still differ, as predicted; **`CopyFile-copies-attributes` NOT**: `a=0x20` became `a=0x21`, Windows `a=0x23` | **2 failures**: 1272 "copy has attributes 0x21", 1286 "source has attributes 0x21" | 0 |
+| 0005 N4 | yes / yes | 8 s | 3: kernel32 file.c 5939; ntdll file.c 1753 (twice, once per information class) | 1 of 1 | 0 failures; **2 todo_wine checks of an existing test now pass** (file.c 5851, 5852; 21.4) | 0 (the 8.3 risk for ntdll 1753, section 20.3, did not happen) |
+| 0006 N13 | yes / yes | 2 s | 4: environ.c 697 and 698, rows 0 and 1 | 2 of 2 | 0 | 0 |
+| all six | 6 of 6 | patched build 0 s after the six | 22 (environ 4, file 15, process 1, ntdll 2), as predicted (13 + 9) | 16 of 17 | 2 (both 0004) | 0 |
+
+So 0001 to 0003 held every step again; 0005 and 0006 held every step the
+first time they ran (0005 with the qualification of 21.4); 0004 failed
+steps 4 and 5a. Kept by the harness: all six (`patches-kept.txt`); no
+patch was left out, so the per-patch fallback of section 20.5 was not
+exercised by a real failure. The build of 0004 recompiled
+`dlls/kernelbase/file.c` and `dlls/ntdll/unix/file.c` and relinked
+`kernelbase.dll` and `ntdll.so` (`wine-make-0004-*.log`): the patch was
+built and loaded; it did not do enough.
+
+### 21.2 Predictions
+
+`diff.py --predict`, as the Compare step printed it: 17 predicted checks,
+16 as predicted, 1 not; none turned to "same" without a prediction.
+
+| Check | Patch | Predicted | master | master+queue | Verdict |
+|---|---|---|---|---|---|
+| `fsbasic.rename.MoveFile-null-target` | 0001 | same | different | same | as predicted |
+| `fsbasic.rename.MoveFileEx-null-target-no-flags` | 0001 | same | different | same | as predicted |
+| `fsbasic.rename.listing-after-null-target` | 0001 | same | different | same | as predicted |
+| `fsbasic.io.append-handle-SetEndOfFile` | 0002 | same | different | same | as predicted |
+| `fsbasic.io.content-after-append` | 0002 | same | different | same | as predicted |
+| `fsbasic.io.overlapped-read-at-2` | 0002 | same | different | same | as predicted |
+| `fsbasic.io.overlapped-read-short` | 0002 | same | different | same | as predicted |
+| `fsbasic.io.SetEndOfFile-read-handle` | 0002 | same | different | same | as predicted |
+| `fuzz.seq-9.steps-020` | 0002 | same | different | same | as predicted |
+| `proc.resolve.unterminated-quote.start` | 0003 | same | different | same | as predicted |
+| `proc.resolve.unterminated-quote.ran` | 0003 | same | not-emitted | same | as predicted |
+| `fsbasic.rename.CopyFile-copies-attributes` | 0004 | same | different | different | **NOT as predicted** |
+| `fsbasic.rename.CopyFile-copies-times` | 0004 | different | different | different | as predicted |
+| `fsbasic.rename.CopyFile-onto-hidden` | 0004 | different | different | different | as predicted |
+| `fsbasic.rename.name-of-open-handle-after-rename` | 0005 | same | different | same | as predicted |
+| `proc.env.expand.double-percent-around` | 0006 | same | different | same | as predicted |
+| `proc.env.expand.nested` | 0006 | same | different | same | as predicted |
+
+Section 20.3 predicted "4 more checks from different to same (15 with
+0001 to 0003 by `diff.py`'s count), 3 causes". Measured: 14 checks (3 more
+than the 11 of 0001 to 0003, not 4), 6 causes in `diff.py`'s list (N1,
+N3, N4, N11, N13 and I7, the one `SetEndOfFile-read-handle` check), of
+which the new ones are N4 and N13 (2, not 3: N8's attribute half failed).
+
+### 21.3 Regressions, by the two readings of section 16.3
+
+Checks compared check by check against Windows, master and master with the
+queue (values, not only classes):
+
+| Kind | Checks | What changed |
+|---|---|---|
+| different to same | 18 | the 14 above, and 4 sequence chunks after their sequence's first divergence that now match completely (`seq-2.steps-100`, `seq-4.steps-280`, `seq-5.steps-080`, `seq-11.steps-100`), which `diff.py` does not count |
+| **same to different (strict regressions)** | **0** | of the 3,005 checks `diff.py` classed "same" on master |
+| changed, still different | 36 | 1 run-to-run noise (`ReplaceFile-listing-at-end`, unstable in every Wine run); 1 `CopyFile-copies-attributes` (0x20 to 0x21: READONLY now kept, HIDDEN missing, 21.7); 34 sequence items, below |
+
+Step by step for the 38 sequence chunks that changed (the 34 still
+different and the 4 that now match), against Windows: 203 mismatching
+steps on master, 166 with the queue. 32 chunks moved closer (no step lost,
+at least one gained), 5 stayed as far (`seq-5.steps-360`, `seq-7.steps-160`,
+`seq-7.steps-200`, `seq-8.steps-160`, `seq-10.steps-180`: a `trunc` or a size
+on a handle that is already closed on Windows, as in section 16.3), and
+**1 has a step that matched Windows on master and no longer does**:
+`fuzz.seq-2.steps-380`, step 391, `del(c)`: Windows 0, master 0, with the
+queue 2 (the chunk as a whole went from 10 mismatching steps to 9: two
+other steps now match). The final listing of sequence 2 changed too
+(master `a/|b|d|e`, with the queue `a/|b|e`, Windows `a|b|d/|e`), still
+different. Every changed chunk is stable within each run, and master's
+value equals Fedora's Wine in all of them, so none is noise.
+
+That one step is a consequence of a state that had already diverged
+(inference from the steps, not traced in Wine): at step 356 Windows
+refuses `move(c,d,1)` (5, `d` is a directory there) while Wine moves `c`
+onto the file `d`; `c` had been opened at step 336 with
+`FILE_FLAG_DELETE_ON_CLOSE`; with patch 0005 the renamed file is now
+deleted when that handle closes, as Windows does for a renamed
+delete-on-close file (sequence 5, steps 105, 112, 114 and 115, shows the
+same pattern on its own: `b` opened delete-on-close, renamed to `a`, the
+handle closed, `link(d/x,a)` then gives 2 on Windows and with the queue, 3
+on master). On master `copy(d,c,0)` at step 380 recreated `c`, so the
+later `del(c)` matched Windows by coincidence; with the queue `d` is gone,
+`c` is not recreated, and `del(c)` fails. Defensible statement: **zero
+regressions by the strict measure; by the step-level measure one step, in
+a chunk after sequence 2's first divergence, where the walk had already
+left Windows' path** (section 16.3 counted none; this run counts one).
+
+Which patches made which changes: master's values are identical in runs
+48367695435 and 48452232023 except `ReplaceFile-listing-at-end` (noise) and
+`proc.exit.code.stack-overflow` (below); with the queue, the two runs
+differ in 12 checks, the effects of 0004 to 0006: `CopyFile-copies-attributes`,
+`name-of-open-handle-after-rename`, the two `expand` checks, those two
+noisy checks, and 6 sequence items (`seq-2.steps-360`, `steps-380` and the
+listing, `seq-4.steps-300`, `seq-5.steps-100`, `steps-120`), all of them
+`del`, `copy`, `link` and `rmdir` results on files a delete-on-close
+handle had renamed: 0005, as section 20.3 said could happen ("only in
+chunks after the first divergence, which are not counted"). Fedora's Wine
+and master differ in 2 of 3,735 values: the noisy listing, and
+`proc.exit.code.stack-overflow` (Fedora 0x1, master 0xC00000FD as on
+Windows; in run 48367695435 master gave 0x1: not deterministic under
+master, I24).
+
+### 21.4 Failures outside the added lines
+
+The four test programs' outputs compared line by line, unpatched against
+patched master (temporary names, pointers and thread ids masked), and each
+against Windows:
+
+| Test | Unpatched master | Patched master | What differs, line by line | Windows Server 2025 |
+|---|---|---|---|---|
+| kernel32 `file` | 15 failures, all in added lines | summary "4 failures": 2 in added lines (0004) **and 2 "Test succeeded inside todo block" outside them**, file.c 5851 and 5852 | the 13 added-line failures of 0001, 0002, 0005 gone; 1286's value 0x20 to 0x21; 5851 and 5852 from "Test marked todo" to "Test succeeded inside todo block"; todo count 241 to 239 | 35 failures, none in added lines; the same 35 messages as in run 48367695435 (short-name temporary paths, `*.` patterns, a trailing slash) |
+| kernel32 `process` | 49 (44 "Test failed" lines) | 48 (43) | 5730 gone; 1731 "Console:OutputMode expected ..." with another uninitialised value (section 16.2); the 5 counted but unprinted failures are the same in both | 0 |
+| kernel32 `environ` | 4, all in added lines | 0 | only those 4 | 0 |
+| ntdll `file` | 2, both 1753 | 0 | only 1753 twice; the rest is pointers and temporary names | 29, none in added lines, none near line 1753 (`io.Status` expectations of Server 2025, short-name paths) |
+
+So the queue added no failure outside its lines except one kind: patch
+0005 made two existing `todo_wine` checks pass. They are in
+`test_GetFinalPathNameByHandleW` (wine-11.23 `kernel32/tests/file.c`
+L5806-5807): after `MoveFileW` renames the file, the open handle's final
+path must be the new name, marked `todo_wine`. Wine's harness counts a
+todo that passes as a failure (the summary said 4, the exit status was 4),
+the check programs cannot see it, and `winetest_report.py` did not show it
+(it counted todo successes only inside the added lines). It is not a
+behaviour regression: it is Wine's own test recording the very fault 0005
+fixes, so **N4 is known by two of Wine's tests**, not one (section 20.1
+found the ntdll one). A Wine-style patch must remove those two
+`todo_wine`; the corrected 0005 does (21.8).
+
+### 21.5 Triage before and after, and the open question
+
+`diff.py`'s triage of this run (differing checks / distinct causes):
+
+| Target | new | known | irrelevant | artifact | untriaged | differing |
+|---|---|---|---|---|---|---|
+| fedora-11.23 | 38 / 18 | 168 / 13 | 233 / 26 | 60 / 5 | 3 / 2 | 502 |
+| master (before) | 38 / 18 | 168 / 13 | 232 / 25 | 60 / 5 | 3 / 2 | 501 |
+| master+queue (after) | 25 / 13 | 168 / 13 | 232 / 25 | 60 / 5 | 3 / 2 | 488 |
+
+Irrelevant stays at 232 / 25 with the queue although `SetEndOfFile-read-handle`
+(I7) now matches: sequence 9's first divergence moves to `steps-040`, also
+I7. Against run 48367695435 counted with the same file (section 17.4:
+503 / 65), master has two fewer irrelevant checks: I24 (master matched
+Windows this time, above) and I20 (`TerminateThread-main` was unstable on
+Windows this time and is not compared).
+
+The registered question, "fixes a useful share of them at low cost per
+fix", after two runs of the loop:
+
+| Reading | New causes fixed (all five steps held) | Share | In checks |
+|---|---|---|---|
+| as triaged (N4 new) | 5 of 18: N1, N3, N4, N11, N13 | 28% | 13 of 38 new-cause checks |
+| N4 reclassified as known (sections 20.1, 21.4) | 4 of 17, and one known cause | 24% | 12 of 37 |
+| strict "new" of section 17.4 (9 causes) | 5 of 9 | 56% | |
+| strict, N4 known | 4 of 8 | 50% | |
+| attempted | 6 tried, 5 held, 1 (N8's attribute half) failed and was caught | | 14 of 501 differing checks (2.8%) |
+
+Cost, as far as the record shows. CI: the run took 36 minutes of wall
+time and 45 job-minutes (the jobs' rounded minutes: build 1, harvest 0,
+Wine master 34, Fedora's Wine 8, Windows 2, the queue's tests on Windows
+0, Compare 0; run 48367695435: 36). Of Wine master's 34 minutes, 1,175 s
+were the baseline build, which should have been a reuse (21.6); the queue
+itself cost 33 s to build its tests, 37 s to build the six patches one by
+one, 0 s for the final build, a second pass of the checks (358 s, once per
+queue, not per fix) and the test runs (not timed). The agent's time to
+write a patch and its test: **not measured**. The only record is commit
+times (0001 to 0003 on 9 December; 0004 to 0006 with their tests and the
+harness change of section 20.5 committed at 03:57 on 10 December, the
+commit before at 22:17 on 9 December), an upper bound that includes other
+work, not a measurement; the diagnosis and correction of 0004 (this
+section) is a further, also unmeasured, cost.
+
+What this run shows: the loop runs end to end for a queue of six; five
+fixes held every step; the one that did not was flagged by two
+independent parts of the loop (the prediction and the patch's own test);
+its CI cost per fix is seconds of build. What it does not show: that the
+share is "useful". The fixes were chosen for being small; the causes
+judged most valuable (N2 locks, N6 priorities) are still too large for
+this method; none of the five applications in TUR's catalogue was shown to
+need any of them (section 3.2); none reaches a user (not upstream, not in
+TUR's image); one in six failed at the first attempt; and the agent's cost
+is unknown. **The second half of the hypothesis stays "not shown".**
+
+### 21.6 Timings, and why the build was not reused
+
+| Step (Wine master job) | Run 48367695435 | Run 48452232023 |
+|---|---|---|
+| unpatched build | 819 s, cold | 1,175 s, "reused" tree rebuilt in full |
+| checks under master | 342 s | 359 s |
+| queue's tests, unpatched | 4 s | 33 s (six patches, one at a time) |
+| patches, one by one | (not per patch) | 10, 6, 5, 6, 8, 2 s |
+| patched build | 2 s | 0 s |
+| checks with the queue | 342 s | 358 s |
+
+The cached tree was restored and its stamp matched, but make rebuilt
+everything. Evidence: there is no `wine-configure.log` in the artifact
+(the from-scratch branch of `wine-build.sh` writes one; run 48367695435's
+has it), so the reuse branch ran; `wine-make-baseline.log` starts with
+`config.status --recheck` ("running CONFIG_SHELL=/bin/sh /bin/sh
+/work/winebuild/src/configure ... CC=ccache gcc CFLAGS=-O2 -g0 --no-create
+--no-recursion") and then compiles all 4,266 objects, as the cold build
+did; the harvest job's cache from run 48367695435 was restored in this run
+(the job took 0 minutes and its artifact has the same size as that run's),
+so caches saved by run 48367695435 do reach this run. Two faults, one a fact and
+one an inference:
+
+1. **The recheck dropped the cross compiler's settings (fact).** The
+   recheck repeats only the arguments of the first configure and
+   autoconf's precious variables; `wine-build.sh` passed `x86_64_CC` and
+   `CROSSCFLAGS` in the environment, and they are not precious. After the
+   recheck the 3,997 PE compiles ran as `x86_64-w64-mingw32-gcc ... -g -O2`
+   (run 48367695435: `ccache x86_64-w64-mingw32-gcc ... -O2 -g0`): no
+   compiler cache, and debug information (build tree 1.9 GB against 672 MB).
+   The host compiles kept `ccache gcc` and hit the cache (883 hits in the
+   counters against 544 after run 48367695435's baseline).
+2. **Why make reran configure at all (inference, the job log was not
+   read).** The reuse branch runs `git checkout -q -- .`. After the cache
+   restore every file has a new inode and ctime, so git's index no longer
+   matches any file's stat data, and `checkout` with paths rewrites every
+   such file instead of comparing contents: every source, and `configure`,
+   became newer than its object and than `config.status`. This fits all
+   4,266 objects being rebuilt although no source changed.
+
+Also: the restore was an exact key hit, so the job did not save the cache
+again (`cache-hit != 'true'`); the next run would have restored the same
+tree and rebuilt it again. Both faults are fixed in `wine-build.sh` (21.8);
+that change alters the cache key and the stamp, so the next run builds
+from scratch once (with the old compiler cache through `restore-keys`,
+whose PE entries were made with `-O2 -g0` and should hit), and the runs
+after it reuse the tree.
+
+### 21.7 Patch 0004: why HIDDEN was missing
+
+**The evidence.**
+
+| Observation | Windows | Wine, unpatched (master; Fedora's 11.23 the same) | Wine with 0004 |
+|---|---|---|---|
+| `test_CopyFile_attributes` file.c 1272: the copy | passes (no failure) | "copy has attributes 0x21" | "copy has attributes 0x21" |
+| file.c 1286: the source after `SetFileTime` | passes | "source has attributes 0x20" | "source has attributes 0x21" |
+| `fsbasic.rename.CopyFile-copies-attributes` | `a=0x23` | `a=0x20` | `a=0x21` |
+| `fsbasic.attrs.file.set-0x2` (HIDDEN) | `a=0x2` | `a=0x22` | `a=0x22` |
+| `fsbasic.attrs.file.set-0x4` (SYSTEM) | `a=0x4` | `a=0x24` | `a=0x24` |
+| `fsbasic.attrs.file.set-0x7` (READONLY, HIDDEN, SYSTEM) | `a=0x7` | **`a=0x21`** | `a=0x21` |
+| `fsbasic.attrs.file.set-0x7fffffff` | `a=0x1a3127` | `a=0x21` | `a=0x21` |
+| `fsbasic.attrs.dir.set-0x7`, on a directory | `a=0x17` | **`a=0x16`** | `a=0x16` |
+
+**What it means.** The run's file system stores HIDDEN and SYSTEM:
+`file.set-0x2` and `file.set-0x4` read them back (0x22, 0x24) under all
+three Wines; the Fedora job records its `/work` as "ext2/ext3"
+(`versions-fedora.txt`, the name `stat -f` gives ext4; the Wine master
+job does not record it, and runs on the same kind of runner). So the environment can hold user extended attributes, and
+reading (b), "the environment cannot store HIDDEN", is ruled out by the
+run's own checks. What it cannot do is store them **together with
+READONLY on a file**: `file.set-0x7` gives 0x21 (HIDDEN and SYSTEM lost),
+while on a directory, where Wine ignores READONLY and keeps the write
+permission, the same call keeps both (0x16). Wine's source says why:
+
+- HIDDEN and SYSTEM live only in the user extended attribute
+  `user.DOSATTRIB` (`XATTR_ATTRIBS_MASK`, `dlls/ntdll/unix/file.c` L186;
+  written by `fd_set_dos_attrib`, L1414; read back by `get_file_info`,
+  L1512, and `fd_get_file_info`).
+- `fd_set_file_info` (L1432) first removes the write permission for
+  READONLY (`fchmod`, L1449), then calls `fd_set_dos_attrib` (L1455); a
+  failure there other than `ENOTSUP` is only a `WARN`, which the runs do
+  not log (`WINEDEBUG=-all` for the tests, default channels for the
+  checks).
+- Linux changes a user extended attribute only if the caller may write
+  the file: the xattr(7) manual page, "write permission is required to
+  change" an extended user attribute. The checks and the tests run as the
+  user "tur", not root, on purpose (`wine-common.sh`: "root may write to
+  read-only files, which would hide what Wine does"). So the attribute
+  write fails with `EACCES` on the file just made read-only.
+- `NtCreateFile` has the same order: the server creates a file with
+  FILE_ATTRIBUTE_READONLY with mode 0444 (`server/file.c` L224), and only
+  then `NtCreateFile` writes `user.DOSATTRIB` (L4405), which fails the
+  same way.
+
+Applied to the test: `SetFileAttributesA(source, READONLY | HIDDEN)` never
+stored HIDDEN, so the source was 0x21 from the start; `CopyFile` had no
+HIDDEN to copy (0004's change to `copy_file` was not exercised: 0x21 is
+what the old code gives too), and the copy, created read-only, could not
+have taken HIDDEN anyway; `SetFileTime` cleared READONLY without 0004
+(0x20) and kept it with 0004 (0x21). The check program follows the same
+path (`SetFileAttributesW(L"a", READONLY | HIDDEN)`, `SetFileTime`,
+`CopyFileW`): 0x20 without, 0x21 with. **What the run proves about 0004's
+two changes**: the `SetFileTime` guard works (the source keeps READONLY:
+1286 went from 0x20 to 0x21 while Windows passes); the `copy_file` mask is
+untested; and the first version missed a third fault, which section 20.1
+did not see because the check program never printed the source's
+attributes after `SetFileAttributesW`, and the triage had filed
+`file.set-0x7` and `file.set-0x7fffffff` under K4 and I2 (ARCHIVE, unstored
+bits) by a catch-all pattern although their values also show HIDDEN and
+SYSTEM lost. By mechanism they belong with N8; `triage.tsv` is not changed
+here (statuses stay as measured until the report is counted again, as for
+N4).
+
+**Decision: (a), a corrected patch.** 0004 now also changes
+`fd_set_dos_attrib`: when writing or removing `user.DOSATTRIB` fails with
+`EACCES` on a file whose owner has no write permission, it gives the owner
+write permission, retries, and puts the mode back, keeping the first
+error if the retry cannot be made. That covers both orders above
+(`SetFileAttributes` on a file it has just made read-only, and a file
+created read-only), and also removing HIDDEN from a read-only file. Why it
+should now work, step by step for the test: `SetFileAttributesA(R|H)`
+stores HIDDEN on the retry, so the source is 0x23; `copy_file` reads 0x23
+and creates the copy read-only, the create-time write of `user.DOSATTRIB`
+succeeds on the retry, and so does the final `NtSetInformationFile`, so
+the copy is 0x23; `SetFileTime` sends attributes 0 and the guard leaves
+them alone, so the source stays 0x23. A new assertion right after
+`SetFileAttributesA` (file.c 1268) checks the step that failed directly.
+The cost of the change: the mode of a read-only file is widened for the
+owner for the time of one `fsetxattr` (another process opening it for
+writing in that instant would succeed), and only on the path that failed
+before; root, for whom the first write succeeds, never takes it. Its
+prediction in `predictions.tsv` stays as it was ("same", `a=0x23`); two
+rows were added for the checks whose value it changes without making them
+match (`file.set-0x7` and `file.set-0x7fffffff`: 0x21 to 0x27, still
+different by ARCHIVE). Confidence: high that the mechanism is the one
+above (three independent observations agree: the test's two lines,
+`file.set-0x7`, `dir.set-0x7`; and the source); fairly high that the
+corrected patch passes (not compiled; the retry uses only calls the file
+already uses on the same descriptors: `fstat`, `fchmod`, `fsetxattr`).
+
+The plain statement: **the first attempt at this fix failed the loop.**
+It applied and built; its prediction said the check would match Windows,
+and it did not; its own test, which passes on Windows, failed on the
+patched Wine. Both were reported by the run without anyone looking for
+them, and the check-program totals alone (14 fixed, 0 regressed) would
+not have shown it.
+
+### 21.8 What changed after the run
+
+| File | Change |
+|---|---|
+| `wine-patches/0004-...patch` | the third fault: `fd_set_dos_attrib` retries with the owner's write permission (`dlls/ntdll/unix/file.c`, 25 lines and a rename of the old function to `fd_write_dos_attrib`); the test checks the source right after `SetFileAttributesA`; the message names xattr(7) |
+| `wine-patches/0005-...patch` | removes the two `todo_wine` of `test_GetFinalPathNameByHandleW` that 0005 makes pass (21.4); the message says so. The server change is unchanged |
+| `predictions.tsv` | header note on run 48452232023; 0004's row notes the failure; two rows for the corrected 0004 |
+| `winetest_report.py`, `test_windiff.py` | "Test succeeded inside todo block" outside the added lines is counted (a new column) and listed; a test with run 48452232023's two lines; on this run's outputs it reproduces the tables above and shows the two todo successes |
+| `ci/wine-build.sh` | the reuse branch refreshes git's index before `checkout -- .`; the compilers and flags are configure arguments, so a recheck keeps them; the branch taken is written to `wine-tree.txt` |
+| `ci/wine-master.sh` | `wine-master.md`'s build line says whether the tree was reused or built (from `wine-tree.txt`) instead of "or the reuse of a cached tree" |
+| `wine-patches/README.md`, `exp-windiff-bug-drafts.md`, `exp-windiff-breakthrough-draft.md` | brought in line with this section |
+
+Checked without building (as in section 20.4): the whole series, the
+tests only, the fixes only, each of 0004 to 0006 alone and 0004 to 0006
+without 0001 to 0003 apply with `git apply` to the downloaded files of
+`9f8c4ae4` and of `wine-11.23`, and reversing the series gives the trees
+back; the tree with the series applied equals the patched files the
+patches were made from. Not done: no compiler, no Wine, no Windows.
+
+The pre-run checklist, walked on the final files of the changed CI
+scripts (`wine-build.sh`, `wine-master.sh`, `winetest_report.py`; the
+workflow is unchanged):
+
+| Point | Result |
+|---|---|
+| 1. background processes, `wait` | none added; the three files start nothing with `&` and have no `wait` |
+| 2. artifact names and paths | `wine-tree.txt` is written to `/work/evidence`, which the `windiff-wine-master` upload already takes whole; no artifact name or path changed; `report-LABEL.json` keeps its keys and gains one |
+| 3. `set -e`/`pipefail`, optional commands | `wine-build.sh` and `wine-master.sh` run `-uo pipefail` without `-e`; `update-index --refresh` exits 1 when a file differs, so it ends in `\|\| true`; the two new `echo \| tee` pipelines cannot fail on their own; `cut ... 2>/dev/null \| head` in the log line yields an empty text, not a failure, if the file is missing |
+| 4. each input value's path | `wine-tree.txt` exists on both branches of `wine-build.sh`; if the build script fails before writing it, `wine-master.sh` exits before the log line; queue=none and scope reduced are not touched |
+| 5. results per unit | unchanged: `wine-master.md` still gets a line per step and per patch; `winetest_report.py` still writes one row per test program |
+| 6. time limits | unchanged: the build script 3,000 s (the full rebuild took 1,175 s), each incremental make 900 s, the step 90 and the job 100 minutes; the next run's one cold build is expected under 819 s with the old compiler cache, 1,175 s at worst |
+| 7. what a push starts | `exp-windiff` only by hand; a push of these files to the branch of pull request 124 starts `gate` and no other workflow (no path of `base-mirror` changes: the workflow file is untouched) |
+
+### 21.9 What the next run should show
+
+Written before any run of the corrected 0004 and 0005:
+
+- Checks: `CopyFile-copies-attributes` same (`a=0x23`); `file.set-0x7` and
+  `file.set-0x7fffffff` still different, `a=0x27`; every other check as in
+  this run, so 15 checks from different to same by `diff.py`'s count and 0
+  from same to different. First divergent sequence chunks unchanged (no
+  walk sets READONLY and HIDDEN together, and the one hidden file before a
+  first divergence, sequence 11's `c` at step 50, is not touched before the
+  divergence at step 54); chunks after a first divergence may change.
+- Tests on unpatched master, failures in added lines: 25 (environ 4; file
+  18: 0004's 1268, 1274 and 1288, 0005's 5853, 5854 and 5941, 0001's six
+  and 0002's six; process 1; ntdll 2).
+- On patched master: 0 in added lines and 0 todo successes outside them.
+- On Windows: 0 in added lines **except kernel32 file.c 5853 and 5854**:
+  the two de-`todo_wine`d assertions compare the final path with one built
+  from `GetTempPath`, which on this runner is the short form
+  (`RUNNER~1`); they failed on Windows in both runs so far with the same
+  messages ("Expected length 53, got 60", at 5806-5807 and 5851-5852).
+  That is the runner, not the patch; any other failure in added lines on
+  Windows would be a wrong prediction.

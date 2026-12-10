@@ -4,13 +4,14 @@
 A proposal for the owner, not part of the site. It would go under bet 2, "A
 compatibility autopilot", as a dated subsection, after the autopilot's
 "Next." paragraph. The bet's row in the table at the top would gain: "**the
-loop that finds where Wine differs from Windows and fixes it ran once end to
-end** (three small fixes, no regressions)". Every number is from run
-48367695435 and [the report](exp-windiff-1.md), sections 16 to 18.
+loop that finds where Wine differs from Windows and fixes it ran twice end
+to end** (five small fixes held every step; one failed and was caught)".
+Every number is from runs 48367695435 and 48452232023 and [the
+report](exp-windiff-1.md), sections 16 to 18 and 21.
 
 ---
 
-### Finding and fixing where Wine differs from Windows (9 December 2026)
+### Finding and fixing where Wine differs from Windows (9 and 10 December 2026)
 
 The autopilot fixes one application at a time with remedies that already
 exist. The next question was whether a machine can find where Wine behaves
@@ -38,13 +39,26 @@ What was shown:
   reading, console programs that never see Ctrl+Z as the end of input, and
   Chinese or Japanese characters taking one column in the console instead of
   two.
-- **The whole loop ran once, for three fixes, and every step held.** For each
-  of the three smallest new causes, the new test failed on Wine without the
-  fix, the fix applied, Wine rebuilt (in 2 seconds with a cache), the
-  observations it was meant to change now match Windows (11 of them), **none
-  of the other 3,700 got worse**, and the test passed on the fixed Wine and on
-  real Windows. The run took about 37 minutes of CI time. The 11 matches were
-  predicted before the run; none more, none fewer.
+- **The whole loop ran twice.** In the first run, for each of the three
+  smallest new causes, the new test failed on Wine without the fix, the fix
+  applied, Wine rebuilt (in seconds with a cache), the observations it was
+  meant to change now matched Windows (11 of them, as predicted before the
+  run), none of the others got worse, and the test passed on the fixed Wine
+  and on real Windows. The second run added three more fixes, again with
+  predictions written first. Two of them held every step (a file's name
+  after it is renamed, and environment strings with a literal percent
+  sign). With all six, 14 observations match Windows, none that matched
+  before stopped matching, and 16 of 17 predictions held. In one random
+  walk that had already gone a different way from Windows, one step that
+  had matched by coincidence no longer does.
+- **A wrong fix was caught.** The remaining new fix (a copied file losing its
+  hidden mark) applied and built, but the observation stayed different and
+  its own test failed on the fixed Wine. Both were reported by the run
+  itself. The evidence pointed to a fault the fix had missed: Wine cannot
+  mark a read-only file hidden unless it runs as root, because it keeps
+  that mark in a file property that Linux lets only someone allowed to
+  write the file change. The fix was corrected; the corrected version has
+  not run yet.
 
 **What is not new, and what is.** Checking Wine against Windows with the same
 test program is how Wine itself has worked for twenty years: its tests must
@@ -62,10 +76,15 @@ are what is new, as far as a search can tell.
 
 **Limits, plainly.**
 
-- Three small fixes, in one run. The most valuable new cause (locks that do
+- Five small fixes held, of 18 new causes (4 of 17 if one of them, which
+  Wine's own tests turned out to record, is counted as known); one more
+  failed at the first attempt. The most valuable new cause (locks that do
   not lock) and one other (process priorities) were skipped as too large for
-  this method. This shows the loop works, not that it fixes a useful share of
-  what it finds.
+  this method. This shows the loop works and checks itself, not that it
+  fixes a useful share of what it finds.
+- Each run took about 36 minutes of CI time, and a fix costs seconds of
+  rebuilding; how long the AI agent took to write each fix and its test was
+  not measured, so "low cost" is shown only for the machines.
 - The fixes stay in TUR's own queue. They are not in Wine, and Wine's
   maintainers do not accept code written by an AI model, because its copyright
   status is unsettled (Alexandre Julliard on the developers' list, 9 April
@@ -82,7 +101,6 @@ are what is new, as far as a search can tell.
   They are real differences from Windows, not fixes an application was seen to
   need.
 
-**Next.** The next three fixes (file copies that lose the hidden and
-read-only marks, a file's path not updated after a rename, environment
-strings with a literal percent sign), and turning the findings into bug
-reports that a person sends to Wine.
+**Next.** One more run, for the corrected fix and the predictions written
+for it, and turning the findings into bug reports that a person sends to
+Wine (drafts are in the report's folder).
