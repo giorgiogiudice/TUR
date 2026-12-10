@@ -3,86 +3,110 @@
 
 Not part of the breakthroughs page until the owner accepts it. Links are
 written as they would be from `docs/breakthroughs.md`. Every number is from
-run 48379107269 and the [report](exp-wincli-1.md).
+run 48457494579 (10 December 2026) and the [report](exp-wincli-1.md),
+section 18.
+
+> **Recommendation of the report's author: do not put this on the
+> breakthroughs page now.** The page is for things TUR does that no
+> desktop system does, shown by measurement. On commands written by someone
+> who saw neither the prototype nor its results, it passed 65 %, under the
+> 80 % the experiment set itself in advance, and TUR's own layer added 5
+> passes to what Wine and PowerShell for Linux do unaided. What remains new
+> is the measurement method and an honest negative result about
+> generalisation. That belongs in the report, not on a page of
+> breakthroughs. The entry below is written so that the owner can read
+> what it would say. If the owner wants a line on the page, the
+> "where it stands" cell could read: "Measured, not yet good enough: 84 %
+> of the project's own corpus, 65 % of unseen commands." The entry would
+> be worth reconsidering after a third, sealed held-out set (report,
+> section 18.10).
 
 ---
 
-## Windows command lines, judged by real Windows (9 December 2026)
+## Windows command lines, judged by real Windows (10 December 2026)
 
 People who move from Windows bring years of command lines with them:
 `ipconfig`, `dir /b`, `for /f`, `findstr`, `robocopy`, a PowerShell
 one-liner from a forum. On Linux most of them end at "command not found".
-TUR tested how close it can get, with real Windows as the judge
+TUR measured how close it gets, with real Windows as the judge
 ([report](reports/exp-wincli-1.md)).
 
-**The test.** 416 everyday command lines (cmd built-ins, the usual tools,
-PowerShell), plus 54 more written in advance and kept back until the end,
-were run on Windows Server (GitHub's Windows runners) and on Linux. A
-result counts as a pass when it has the same exit class, leaves the same
-files and has the same *shape* of output as on Windows: the same lines
-where the output comes from test files, the same patterns where it depends
-on the machine. That is a strict check of structure, not a promise of
-identical text: wording outside the checked patterns, the order of sorted
-output and messages on standard error are not compared. Windows Server
-2022 judged the same way against 2025 passes 99 %.
+**The result, plainly.**
 
-**What passes.** A prototype router sends cmd lines to Wine's own
-`cmd.exe`, with TUR's commands placed in front of Wine's on its path
-through a small bridge, and PowerShell lines to PowerShell for Linux with a
-compatibility module. TUR's commands answer from the real computer: its
-network for `ipconfig`, its processes for `tasklist`, TUR's application
-centre for `winget`. Where Wine's tools fall short, `find`, `findstr`,
-`sort`, `certutil`, `xcopy` and `robocopy` are written from Microsoft's
-documentation. The module adds the Windows variables, drive letters,
-`Win32_` system information, the registry through Wine and Windows-style
-paths.
+| Commands | Passed | 95 % interval |
+|---|---|---|
+| **60 written by someone who saw neither the prototype nor any result (unseen)** | **39 (65 %)**; tools 9 of 16 (56 %) | **52 to 76 %** |
+| 414 in the project's own corpus, which the prototype was built and checked against | 348 (84 %) | 80 to 87 % |
 
-- **83 % of the 414 main commands pass** (cmd 87 %, tools 75 %, PowerShell
-  85 %), against 63 % for Wine's own command line alone and 74 % for the
-  best existing part chosen per command.
-- **50 of the 54 held-back commands pass (93 %)**. They were written on 14
-  November, before any result existed, and run only once, at the end.
-- Measured against the criteria registered before the first run, the
-  result is **partly supported**. TUR clears 80 % overall and 60 % in every
-  group, on the main set and on the held-back set. It does not meet the
-  third condition, that every command not passed gets an explanation: 62
-  main and 4 held-back commands run but come out partly wrong.
+The unseen number is the one to believe for commands in general. The
+corpus number describes the corpus.
+
+**The test.** Every command ran on Windows Server (GitHub's Windows
+runners) and on Linux. A result counts as a pass when it has the same exit
+class, leaves the same files and has the same *shape* of output as on
+Windows: the same lines where the output comes from test files, the same
+patterns where it depends on the machine. That is a strict check of
+structure, not a promise of identical text. Windows Server 2022, judged the
+same way against 2025, passes 99 % of the corpus and all 60 unseen
+commands.
+
+**What was tested.** A prototype router sends cmd lines to Wine's own
+`cmd.exe`, with TUR's commands placed in front of Wine's through a small
+bridge, and PowerShell lines to PowerShell for Linux with a compatibility
+module. TUR's commands answer from the real computer (`ipconfig`,
+`tasklist`, `winget` through TUR's application centre); `find`,
+`findstr`, `sort`, `certutil`, `xcopy` and `robocopy` are written from
+Microsoft's documentation where Wine's fall short.
+
+**What the unseen commands showed.**
+
+- Wine and PowerShell for Linux used as they are pass about the same share
+  of both sets (55 and 57 %). TUR's own layer adds 123 passes on the corpus
+  but **only 5 on the unseen set** (7 gained, 2 lost). Most of the corpus
+  result came from fitting the prototype to the corpus's own commands.
+- What did carry over: TUR's text and file commands written from
+  Microsoft's documentation (7 of the 8 unseen lines that use them pass).
+- What did not: the PowerShell compatibility module, which on unseen
+  commands broke two that PowerShell for Linux gets right on its own (it
+  loses a failing command's error status), and Wine's `cmd.exe` and tools
+  where their behaviour or messages differ from Windows (12 of the 21
+  unseen commands not passed).
+- Measured against the criteria registered before the first run (80 %
+  overall, 60 % in each group, and an explanation for every command not
+  passed): met in part on the corpus; **none of the three met on the unseen
+  set**. Neither of the "killed" conditions is met on either.
 - Dangerous commands (`format`, `diskpart`, recursive deletes reaching the
   person's real folders) are refused, and the refusals were tested. Without
   them, plain Wine deleted test files in a mapped Documents folder.
 
 **What is not new, and what is.** Wine has had its own `cmd.exe` and
-copies of the Windows tools for years. PowerShell runs on Linux, with a
-documented list of what it lacks. Opening a Windows command prompt inside
-Wine is a menu item in Bottles and CrossOver. Using a temporary file to get
-output back from a Linux program started by Wine is a workaround Wine's
-developers suggested. Measuring a shell against a reference is standard
-practice for Unix shells and tools. What a search did not find elsewhere
-is this combination, Windows' command line answering from the Linux
-computer's real state, and this measurement, everyday command lines scored
-against real Windows with a held-back set. The search covered Wine,
-PowerShell, translators, compatibility tools and published benchmarks. It
-cannot rule out a small project it did not reach.
+copies of the Windows tools for years; PowerShell runs on Linux; opening a
+Windows command prompt inside Wine is a menu item in Bottles and CrossOver;
+measuring a shell against a reference is standard practice for Unix shells.
+What a search did not find elsewhere is this measurement: everyday command
+lines scored against real Windows, with held-out sets written blind. The
+search cannot rule out a small project it did not reach.
 
-**Limits, plainly.**
+**Not shown.**
 
-- A prototype in `tests/experiments`, not in TUR. It ran in a Fedora
-  container on GitHub's machines, not on the TUR image.
-- One run carries the final result. The held-back set is small, its
-  PowerShell part turned out easier than the main set's, and both sets are
-  the project's own choice of everyday commands, not a census.
-- What is left is mostly Wine's own command line and tools (fixes belong
-  upstream), plus PowerShell answers that truthfully say the computer is
-  not Windows.
-- PowerShell for Windows does not start under Wine, so only PowerShell for
-  Linux was measured.
-- A filter fed through the bridge (`… | find "x"`) starts only when its
-  input has ended, so it cannot follow a command that never ends.
-- `2>nul` after one of TUR's commands does not hide its error messages yet.
-  Wine passes a Linux program only its input and output, not its error
-  channel; the fix is known.
+- That a large majority (80 % or more) of everyday Windows commands works
+  on TUR: on unseen commands the interval is 52 to 76 %.
+- That TUR's layer, as it stands, adds much beyond Wine and PowerShell for
+  Linux on commands it was not built against.
+- Anything on TUR itself: the prototype lives in `tests/experiments` and
+  ran in a Fedora container on GitHub's machines, not on the TUR image.
+- Anything beyond Windows Server as the judge (no Windows 11 judge yet).
+- PowerShell for Windows: it does not start under Wine, so only
+  PowerShell for Linux was measured.
+- Real-world frequency: both the corpus and the unseen set were written by
+  AI agents, not sampled from what people type; the unseen set is 60
+  commands, measured once, and has now been looked at, so it cannot be
+  used as unseen again.
+- Streaming through the bridge: a filter fed by a TUR command (`… | find
+  "x"`) starts only when its input has ended.
 
-**Next.** The owner's choice on how PowerShell reaches TUR (fetched on first
-use, built, shipped or not offered). Then the open defects. Wine findings
-for upstream. A judge running Windows 11 rather than Windows Server. A
-second held-back set taken from real tutorials.
+**Next.** A third held-out set, sampled from real tutorials and support
+pages and sealed before any fix made from the second, so that the next
+measurement is blind again. The PowerShell module passing errors on as
+PowerShell does. Wine findings for upstream. The owner's choice on how
+PowerShell reaches TUR.

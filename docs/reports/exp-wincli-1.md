@@ -1,24 +1,40 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-wincli-1 — TUR's terminal behaves like a Windows PC's (experiment)
 
-> **Status: final run done; PARTLY SUPPORTED.** Run 48379107269 (9 December
-> 2026, branch head `4b0b595`, started by hand with `fresh=true`) measured
-> Windows itself again (Server 2025 as the judge, Server 2022 as the
-> ceiling), every Linux candidate over the main corpus **and, for the first
-> time, the 54 held-out commands**, the integration tests and its own
-> scorecard; every job green, about 15 runner-minutes. **tur-winshell passes
-> 344 of 414 main-corpus commands (83.1 %: cmd 87.2 %, tools 75.5 %,
-> PowerShell 84.9 %) and 50 of 54 held-out commands (92.6 %)**; both
-> together 394 of 468 (84.2 %). Wine's own `cmd.exe` and tools alone pass
-> 63.4 % of what they can run; the best plain candidate per command 73.7 %.
-> On the registered criteria (section 1) the 80 % and 60 % clauses hold on
-> the main corpus, on the held-out set and on both; the third clause,
-> "every command not passed is answered", does not (62 main-corpus and 4
-> held-out commands are neither passed nor answered). Kill clauses: not met.
-> The bridge to Linux programs now carries standard input, output and exit
-> codes (all bridge integration tests but one pass); **`2>nul` on a TUR
-> command still does not work**, and Wine's source shows why (section 5).
-> PowerShell for Windows under Wine (candidate (b)) still does not start.
+> **Status: PARTLY SUPPORTED on the project's own corpus; well below the
+> registered bar on unseen commands.** Run 48457494579 (10 December 2026,
+> started by hand with `fresh`) gives three numbers for tur-winshell,
+> judged against Windows Server 2025:
+>
+> | Set | Passes | 95 % interval | What it measures |
+> |---|---|---|---|
+> | Main corpus, 414 commands | **348 (84.1 %)**; cmd 87.2, tools 75.5, PowerShell 87.2 % | 80.2 to 87.3 % | the commands TUR's layer was built and checked against |
+> | Held-out set 1, 54 commands (14 November, same author; seen since 9 December) | **50 (92.6 %)** | 82.4 to 97.1 % | new lines of the same author's kinds |
+> | **Held-out set 2, 60 commands (10 December, another author, an agent session that saw no implementation and no result)** | **39 (65.0 %)**; cmd 66.7, **tools 56.2**, PowerShell 69.2 % | **52.4 to 75.8 %** | **the only measurement on commands nobody fitted to** |
+>
+> **What they mean.** On the unseen set TUR's own layer (the router, the
+> bridge, TUR's commands, the PowerShell module) adds **5 passes** over
+> Wine and PowerShell for Linux used as they are (7 gained, 2 lost);
+> on the main corpus it adds 123. The existing parts themselves do about
+> equally well on both (54.7 and 56.7 %). Most of the main corpus's
+> advantage therefore came from fitting TUR's layer to the main corpus's
+> own commands; TUR's text and file commands, written from Microsoft's
+> documentation, are the part that carried over (7 of the 8 set-2 lines
+> through them pass), while the module broke two lines that PowerShell for
+> Linux passes unaided. Against the registered criteria (section 1): on
+> the main corpus the 80 % and 60 % clauses hold and "every command not
+> passed is answered" does not (57 are not); **on set 2 none of the three
+> holds** (65.0 %, tools under 60 %, 19 unanswered). Kill clauses: not met
+> on any set. The 84.1 % is not the rate to expect on everyday commands in
+> general. Set 2 has now been seen; the next measurement of generalisation
+> needs a third set (section 18.10).
+>
+> The fixes of 10 December (section 17) gave exactly the predicted 4 passes
+> and 1 answer; no verdict got worse for any candidate; the bridge passes
+> 20 of 20 integration tests, **`2>nul`, `2>file` and `2>&1` on a TUR
+> command now work**; the module's new tests pass 11 of 12. PowerShell for
+> Windows under Wine (candidate (b)) still does not start. Section 18 has
+> the details.
 >
 > **How strict a pass is** (section 2.2): the same exit class (or exact
 > code where it carries meaning), the same fixture tree afterwards, and the
@@ -30,8 +46,10 @@
 > that the held-out set's PowerShell part is easier than the main corpus'.
 >
 > **Earlier runs** (section 12): 14 November (`733400d`, 66.9 %, Wine's
-> candidates did not produce results) and three runs on the morning of 9
-> December that fixed the harness and the bridge (73.4 % at `27890c8`).
+> candidates did not produce results), three runs on the morning of 9
+> December that fixed the harness and the bridge (73.4 % at `27890c8`), and
+> run 48379107269 on 9 December (`4b0b595`: 83.1 % main, 92.6 % set 1),
+> which sections 3 to 16 describe.
 
 ```text
 TUR DEVELOPMENT REPORT
@@ -39,13 +57,14 @@ TUR DEVELOPMENT REPORT
 Task ID:          exp-wincli-1 (time-boxed research spike)
 Subsystem:        Windows compatibility (command line); no TUR service
 Build ID:         not applicable: this task builds no image
-Source revision:  exp/wincli (pull request 125); final run at 4b0b595
-                  (run 48379107269); earlier runs at 733400d, cd1aef2,
-                  51c99c8, 27890c8
+Source revision:  exp/wincli (pull request 125); latest run 48457494579
+                  (10 December, head 80faf03 as reported); before it
+                  4b0b595 (run 48379107269), 733400d, cd1aef2, 51c99c8,
+                  27890c8
 
 SUMMARY
 - What changed: an experiment, not a feature. A corpus of 416 everyday
-  Windows command lines plus 54 held out, a harness that runs it on real
+  Windows command lines plus two held-out sets (54 and 60), a harness that runs it on real
   Windows (GitHub's Windows runners) and reduces every result to a shape,
   six Linux candidates scored against that shape, a prototype router
   (tur-winshell) with TUR-aware commands, a bridge from Wine's cmd.exe to
@@ -66,7 +85,7 @@ BUILD
 - Command: none on a development machine. In CI: mingw-w64 builds
   turrun.exe, turshim.exe and hello.exe in a Fedora 45 container.
 - Result: built in every run since 43542007242 (mingw64-gcc 16.2.1);
-  they ran in run 48379107269.
+  they ran in runs 48379107269 and 48457494579.
 - Warnings: none printed
 
 TESTS
@@ -74,23 +93,26 @@ TESTS
   translation, the documented behaviour of the new commands, the safety
   verdicts) on the development machine with the Python interpreter only;
   nothing was compiled, and no Wine, PowerShell or container was run there.
-- Integration tests (workflow exp-wincli, section 7), run 48379107269:
-  safety verdicts 43 of 43 as expected; safety runs 15 of 15 (every
-  refused line left the canary intact); path translation 23 of 24 (the
-  failing check compares strings where it should compare files); binfmt
-  5 of 5; bridge 16 of 17 (`2>nul` fails, section 5); PowerShell for
-  Windows under Wine did not start.
-- Corpus: section 3; the judge's own consistency: Windows Server 2022
-  against 2025 passes 99.0 %.
+- Integration tests (workflow exp-wincli, sections 7 and 18.5), run
+  48457494579: safety verdicts 43 of 43 as expected; safety runs 15 of 15
+  (every refused line left the canary intact); path translation 23 of 24
+  (the failing check compares strings where it should compare files);
+  binfmt 5 of 5; bridge 20 of 20 (`2>nul`, `2>file`, `2>&1` included);
+  module 11 of 12 (`Get-WinEvent` is explained but exits 0); PowerShell
+  for Windows under Wine did not start.
+- Corpus: sections 3 and 18; the judge's own consistency: Windows Server
+  2022 against 2025 passes 99.0 % of the main corpus and 60 of 60 of
+  held-out set 2.
 - Boot tests: NOT RUN (nothing here can affect boot)
 - Hardware tests: NOT RUN (not applicable)
 - Performance tests: seconds per command, median and 90th percentile,
   section 3
 
 DIAGNOSTICS
-- Log paths: CI artifacts of run 48379107269: wincli-truth-windows-2025,
-  wincli-truth-windows-2022, wincli-candidates, wincli-score (the judge's
-  raw output was kept for one day only; its shapes are kept)
+- Log paths: CI artifacts of run 48457494579: wincli-truth-windows-2025,
+  wincli-truth-windows-2022, wincli-truth-raw-windows-2025 and -2022,
+  wincli-candidates, wincli-score (the judges' raw output is kept for a
+  short time only; the shapes are kept); likewise for run 48379107269
 - Diagnostic bundle path: not applicable
 - Relevant error IDs: none
 
@@ -103,14 +125,41 @@ KNOWN LIMITATIONS
 - See section 11.
 
 NEXT SAFE ACTION
-- The experiment is complete; no further run is needed to answer its
-  question. The owner's decisions in sections 10 and 1.2; the work list
-  of section 14 if the feature is taken up.
+- The owner's decisions in sections 10 and 1.2. The question "how close
+  does TUR get on everyday commands?" now has two answers that differ by
+  19 points (section 18); if the feature is taken up, seal a third
+  held-out set before any fix made from set 2 (section 18.10), then the
+  work list of sections 14 and 18.9.
 ```
 
 ## The answer
 
-From run 48379107269 (section 3), with (b) missing:
+From run 48457494579 (section 18), with (b) missing:
+
+- **On 60 unseen commands by another author (held-out set 2), tur-winshell
+  passes 39: 65.0 %** (95 % interval 52.4 to 75.8 %; cmd 12 of 18, tools
+  9 of 16, PowerShell 18 of 26). On the **main corpus** it passes 348 of
+  414, **84.1 %** (80.2 to 87.3 %), and on held-out set 1 (same author as
+  the main corpus) 50 of 54, 92.6 %. The 19-point gap between the corpus
+  and the unseen set is the run's most important result.
+- **What TUR's own layer adds** over Wine and PowerShell for Linux used
+  as they are: 123 passes on the main corpus, 16 on set 1, **5 on set 2**
+  (7 gained, 2 lost to the module). The existing parts pass 54.7 % of the
+  main corpus and 56.7 % of set 2: set 2 is not harder for them; TUR's
+  layer was fitted to the main corpus's commands. TUR's documented text
+  and file commands carried over; the module did not (section 18.7).
+- **Against section 1**: on the main corpus the 80 % and 60 % clauses hold
+  and the third does not (57 unanswered); on set 2 none of the three holds
+  (65.0 %, tools 56.2 %, 19 unanswered). Neither kill clause fires on any
+  set. A large majority in the registered sense (80 %) of everyday
+  commands is shown for the corpus, not for unseen commands (18.8).
+- **The 21 set-2 commands not passed**: 12 Wine's `cmd.exe` or tools, 7
+  TUR's layer (6 defects, among them two lines the module breaks, and 1
+  by design), 2 PowerShell for Linux, none the check (18.6).
+- **The fixes of 10 December** gave the 4 passes and 1 answer section 17
+  predicted, and no verdict got worse; `2>nul` on a TUR command works.
+
+From run 48379107269 (section 3), with (b) missing, kept for the record:
 
 - **tur-winshell passes 83.1 %** of the 414 main-corpus commands it ran
   (cmd 109 of 125, 87.2 %; tools 83 of 110, 75.5 %; PowerShell 152 of
@@ -180,7 +229,25 @@ not found".
   candidate passes half of some group.
 - **Partly supported** otherwise; the report then says where.
 
-### 1.1 Where the result stands (run 48379107269)
+### 1.1 Where the result stands (run 48457494579)
+
+From the run's `summary.md`, rule judge-only (section 18.2 has every
+candidate):
+
+| Clause | Needs | Main corpus (414) | Held-out set 1 (54; same author; seen) | **Held-out set 2 (60; another author; unseen)** |
+|---|---|---|---|---|
+| Supported: overall | at least 80 % | 84.1 % (348; 80.2 to 87.3 %): yes | 92.6 % (50): yes | **65.0 % (39; 52.4 to 75.8 %): no** |
+| Supported: every group | at least 60 % | cmd 87.2, tools 75.5, PowerShell 87.2: yes | 92.3, 80.0, 100: yes | cmd 66.7, **tools 56.2**, PowerShell 69.2: **no** |
+| Supported: everything not passed is explained | none left | 57 left: no | 4 left: no | 19 left: no |
+| Killed: overall | under 50 % | no | no | no |
+| Killed: a group where no candidate passes half | none | no | no | no (tools: 9 of 16) |
+| score.py's verdict | | PARTLY SUPPORTED | PARTLY SUPPORTED | PARTLY SUPPORTED (here: only "not killed") |
+
+What TUR's own layer adds over Wine and PowerShell for Linux used as they
+are: +123 commands on the main corpus, +16 on set 1, **+5 on set 2**
+(section 18.7).
+
+#### The previous run, 48379107269 (kept for the record)
 
 Pass rates from the run's `summary.md`:
 
@@ -1029,6 +1096,12 @@ existing Proton precedent.
 
 ## 11. Known limitations and threats to validity
 
+- **The corpus result does not generalise as it stands** (section 18):
+  on 60 unseen commands by another author tur-winshell passes 65.0 %
+  (52.4 to 75.8 %) against 84.1 % on the main corpus, and TUR's own layer
+  adds 5 passes there against 123 on the main corpus. Set 2 is one sample
+  of 60, written by an AI agent, and is now seen; a third, sealed set is
+  needed for the next measurement (18.10).
 - **One run** carries the held-out result, and a single run of the main
   corpus after today's changes. The 80 % clause is met by 12 commands; the
   95 % interval for the main corpus reaches below 80 % (79.1 %).
@@ -1081,6 +1154,7 @@ existing Proton precedent.
 | 48325848305 | `51c99c8` | the bridge through a temporary file, the request in a variable | output arrived, the variable did not; the router ran out of time |
 | 48331062472 | `27890c8` | the request on the command line | the bridge works; router 73.4 % |
 | **48379107269** | `4b0b595` | **final run**, `fresh=true`: Windows truth again on 2025 and 2022 with the held-out set; TUR's six new commands, standard input through the bridge, the module's Windows view | **router 83.1 % main, 92.6 % held-out; PARTLY SUPPORTED**; all jobs green |
+| **48457494579** | `80faf03` (as reported) | 10 December, `fresh`: the fixes of section 17 and, for the first time, held-out set 2 | **router 84.1 % main, 92.6 % set 1, 65.0 % set 2 (unseen)**; the five predicted changes, no regression; bridge 20 of 20, module 11 of 12 (section 18) |
 
 Run 48379107269's times: the Windows jobs about 5 and 2 minutes (corpus
 152 s and 129 s by their `meta.json`), the Linux candidates job's script
@@ -1124,19 +1198,26 @@ by hand with `core.protectNTFS` off and a sparse set until it is renamed.
 > (owner's decision), with telemetry off. TUR does not claim that every
 > Windows command works: in the experiment that measured it, the
 > prototype gave the same exit class, files and output shape as Windows
-> Server for 83 % of 414 everyday commands and 93 % of 54 held out
-> (exp-wincli-1); the measured rates are published with each release.
+> Server for 84 % of the 414 everyday commands it was built against, and
+> for 65 % (95 % interval 52 to 76 %) of 60 commands written by someone
+> who had seen neither the prototype nor its results (exp-wincli-1); the
+> measured rates are published with each release.
 
 ## 14. What is next
 
-The experiment has answered its question; nothing below needs another run
-of it unless the feature is taken up.
+Updated after run 48457494579: the corpus result and the unseen result
+differ by 19 points (section 18). Nothing below needs another run unless
+the feature is taken up; if it is, the first step is a sealed third
+held-out set (18.10), before any fix made from set 2, and the work list of
+18.9.
 
 1. **The owner**: the PowerShell choice (section 10.2) and whether the
    third clause of the criteria was meant as written (section 1.2).
-2. **Defects found by the final run** (fixed in code on 10 December,
-   **not yet measured**: section 17; the list below is as it stood after
-   the run): the bridge's standard
+2. **Defects found by run 48379107269** (fixed in code on 10 December and
+   **measured in run 48457494579**: the bridge's standard error and the
+   module's batch hook, `Get-Command`, `Get-Help` and `Get-Volume` work;
+   `Get-WinEvent` is explained but exits 0, section 18.5; the list below
+   is as it stood after run 48379107269): the bridge's standard
    error (section 5: pass the `.err` path on the command line, `dup2` it in
    the helper; add `2>err.txt` and `2>&1` tests); the module's batch-file
    hook (section 4.1 (b)); the harness accepting a judge result that is
@@ -1155,8 +1236,10 @@ of it unless the feature is taken up.
    (breakthroughs page, section 1).
 5. **PowerShell for Windows under Wine**: find out where its output goes
    with invariant globalisation before anything else is tried.
-6. **Broader evidence**: a Windows 11 client judge; a corpus mined from real
-   tutorials and support pages, scored once, as a second held-out set.
+6. **Broader evidence**: a Windows 11 client judge; a second held-out set
+   was written and run (section 18); a third, sampled from real tutorials
+   and support pages and sealed before it is appended, is the next one
+   (18.10).
 7. ReactOS's command-line tools (GPL) under Wine for the tools Wine lacks:
    one cheap test, NOT RUN.
 
@@ -1321,7 +1404,8 @@ comparable with other projects' percentages.
 Everything in this section was done on 10 December 2026 on a development
 machine with the Python interpreter only. **Nothing here has run in CI:
 no Wine, no PowerShell, no Windows.** The headline numbers of this report
-are those of run 48379107269 and are not changed. The registered criteria
+were then those of run 48379107269 and were not changed here (run
+48457494579 measured these fixes afterwards: section 18). The registered criteria
 (section 1) are not changed; no expected value or check of `corpus.py`
 was changed; the held-out entries were not opened.
 
@@ -1522,4 +1606,421 @@ decides the verdict sentence it decided before. Re-scoring run
 48379107269's artifacts with the new `score.py` gives the same figures
 (344 of 414 main, 50 of 54 set 1) and reports set 2 as not run.
 
-**Set 2 has not been run.** There are no results for it.
+**Set 2 has not been run.** There are no results for it. (It has since:
+section 18.)
+
+## 18. Run 48457494579: the fixes measured, and the first unseen set
+
+**The most important result of this run: on 60 commands written by
+another author, who saw no implementation and no result, tur-winshell
+passes 39 (65.0 %; 95 % interval 52.4 to 75.8 %, Wilson), against 348 of
+414 (84.1 %) on the main corpus.** On the unseen set the tools group passes
+9 of 16 (56.2 %), under the registered 60 %. On those 60 commands TUR's own
+layer (the router, the bridge, TUR's commands and the PowerShell module)
+adds **5 passes** over the existing parts it is made of, Wine and
+PowerShell for Linux used as they are (7 gained, 2 lost), against **123**
+on the main corpus. The main corpus's 84.1 % is therefore not the rate to
+expect on everyday commands written by someone else; on this evidence that
+rate is nearer two thirds, with a wide interval.
+
+**Held-out set 2 is no longer unseen.** This section lists its results
+command by command, with their causes. Any later measurement of how well
+TUR generalises needs a third, new set (18.10). A fix made from 18.6 is
+in-sample for set 2: set 2's rate after such a fix would not show
+generalisation.
+
+Nothing in this section changed code, the corpus, a check or the scorer.
+
+### 18.1 The run
+
+Run 48457494579, 10 December 2026, started by hand with `fresh` (both
+held-out sets), on branch head `80faf03` as the lead reports (the artifacts
+do not record the commit; the scorecard has the tables for set 2 that this
+commit added). It measured the fixes of commits `10bcf97` to `86cd266`
+(section 17.1) and, for the first time, held-out set 2 (section 17.7). The
+versions are those of run 48379107269: judge `10.0.26100.33828`, the other
+Windows `10.0.20348.5870`, PowerShell 7.6.10 on both and on Linux, Fedora
+45's `wine-11.23 (Staging)`, Python 3.15.2. The judges' corpus times were
+126 s and 116 s, the router's 285 s for 530 entries (budget 480 s). The
+lead reports about 18 minutes for the run; the artifacts give no total.
+
+Re-scored on the development machine with the committed `score.py` from
+the downloaded artifacts: under `--rule judge-only` (the registered rule,
+the default) `summary.md` is byte-identical to the run's and `results.json`
+identical in content. Under `--rule two-judges` the main corpus is 348 of
+409 (85.1 %) with 55 neither passed nor answered; neither held-out set
+changes.
+
+### 18.2 The three sets side by side
+
+Rule judge-only. "Existing parts" is computed here from `results.json` and
+is not in the scorecard: per command, the better of (a) Wine's `cmd.exe`
+and tools and (c) PowerShell for Linux as shipped. It contains no TUR code.
+The scorecard's oracle also takes (c+), which contains TUR's module.
+
+| Candidate | Main corpus | Set 1 (14 November; seen) | **Set 2 (10 December; unseen)** |
+|---|---|---|---|
+| Windows 2022 (ceiling) | 407 of 411 (99.0 %) | 54 of 54 (100 %) | 60 of 60 (100 %) |
+| Windows PowerShell 5.1 (floor; PowerShell only) | 165 of 179 (92.2 %) | 25 of 26 (96.2 %) | 24 of 26 (92.3 %) |
+| (a) Wine's `cmd.exe` and tools | 149 of 235 (63.4 %) | 16 of 28 (57.1 %) | 16 of 34 (47.1 %) |
+| (b) PowerShell for Windows under Wine | NOT RUN | NOT RUN | NOT RUN |
+| (c) PowerShell for Linux as shipped | 76 of 179 (42.5 %) | 18 of 26 (69.2 %) | 18 of 26 (69.2 %) |
+| (c+) with TurWinCompat | 156 of 179 (87.2 %) | 26 of 26 (100 %) | 18 of 26 (69.2 %) |
+| (e) pasted into bash | 76 of 235 (32.3 %) | 7 of 28 (25.0 %) | 5 of 34 (14.7 %) |
+| **(d) tur-winshell** | **348 of 414 (84.1 %)** | **50 of 54 (92.6 %)** | **39 of 60 (65.0 %)** |
+| (d): cmd / tools / PowerShell | 87.2 / 75.5 / 87.2 % | 92.3 / 80.0 / 100 % | 66.7 / **56.2** / 69.2 % |
+| (d): 95 % interval (Wilson) | 80.2 to 87.3 % | 82.4 to 97.1 % | **52.4 to 75.8 %** |
+| (d): neither passed nor answered | 57 | 4 | 19 |
+| oracle: best of (a), (b), (c), (c+) | 305 of 411 (74.2 %) | 42 of 54 (77.8 %) | 36 of 60 (60.0 %) |
+| existing parts: best of (a), (c) | 225 of 411 (54.7 %) | 34 of 54 (63.0 %) | 34 of 60 (56.7 %) |
+| verdict (score.py) | PARTLY SUPPORTED | PARTLY SUPPORTED | PARTLY SUPPORTED |
+
+The main corpus and set 2 have the same group mix (30 % cmd, 27 % tools,
+43 % PowerShell); set 1 has more PowerShell (48 %). The main corpus with
+set 1, the combination of run 48379107269, is 398 of 468 (85.0 %). Both
+Windows versions agree on all 60 lines of set 2: no check in it fails on
+Windows.
+
+The same verdict label covers different results. On the main corpus and
+set 1 only the third "supported" clause fails. On set 2 all three fail
+(65.0 % against 80 %, tools 56.2 % against 60 %, 19 unanswered), and the
+result is "partly supported" only because neither kill clause fires
+(65.0 % is above 50 %; the router passes 9 of 16 tools lines, more than
+half, although that group's interval, 33.2 to 76.9 %, reaches below 50 %).
+
+### 18.3 Section 17's prediction against the outcome
+
+| Command | Run 48379107269 | Predicted (17.4) | This run | The router's output now |
+|---|---|---|---|---|
+| `ps.bat-from-ps` | PARTIAL (`Unknown option: --run-file`: the hook lost tur-winshell's path) | pass | **PASS** | `hello from bat`, exit 0 |
+| `ps.get-command` | PARTIAL (`Function`) | pass | **PASS** | `Cmdlet` |
+| `ps.get-help` | PARTIAL (a list of two topics, the function's and the cmdlet's) | pass | **PASS** | the cmdlet's one topic |
+| `ps.volume` | FAIL (not recognized; the router's note came after PowerShell's error and was not taken as an answer) | pass | **PASS** | `C` |
+| `ps.win-event` | FAIL (the same) | answered only | **ANSWER** | the module's `explain` note and an error; exit 0, as Windows' |
+
+All five came out as predicted: four passes, one answer, nothing that did
+neither. Main corpus under the registered rule: predicted 344 to 348
+(about 347), outcome **348 (84.1 %)**, the top of the range; unanswered
+57, the predicted best. Under two-judges: predicted 344 to 348 of 409,
+outcome 348 of 409 (85.1 %), 55 unanswered. The named risk, that
+`TurWinView.ps1` would not load and take about 17 passes with it, did not
+happen: the module loads (18.5) and (c+) rose from 152 to 156. The `2>nul`
+fix was predicted to change no corpus verdict, and no cmd or tools verdict
+changed. No prediction was made for either held-out set.
+
+### 18.4 Every verdict that changed since run 48379107269
+
+Both runs' artifacts re-scored with the same committed `score.py`
+(judge-only) and compared command by command, for every candidate:
+
+| Candidate | Main corpus: changed | Which | Set 1 |
+|---|---|---|---|
+| (d) tur-winshell | 5, all better | the five of 18.3 | none |
+| (c+) PowerShell for Linux with the module | 5, all better | the same five (the router sends PowerShell lines to it) | none |
+| oracle | 2, better | `ps.bat-from-ps`, `ps.volume` (FAIL to PASS). `ps.get-command` and `ps.get-help` were already passed by (c) as shipped: the module had broken them | none |
+| (a), (c), (e), the ceiling, the floor | none | | none |
+
+**No verdict got worse for any candidate**, on the main corpus or on set 1.
+There is no regression to show.
+
+### 18.5 Integration
+
+| Group | Run 48379107269 | This run |
+|---|---|---|
+| safety verdicts | 43 of 43 | 43 of 43 |
+| safety runs | 15 of 15 | 15 of 15; plain Wine without the router again deleted the canary twice |
+| paths | 23 of 24 | 23 of 24: the same failing check (`C:\users\root\Documents\canary.txt`, strings compared where files should be) |
+| binfmt | 5 of 5 | 5 of 5 (a `.bat` without the execute bit still does not run, as before) |
+| bridge | 16 of 17 (`2>nul` failed) | **20 of 20**: `2>nul` discards, standard error still arrives without it, `2>err.txt` fills the file, `2>&1` joins, and the order is standard output first, then standard error |
+| module (new) | | **11 of 12**: the module loads with its Windows view; a batch file by path with and without arguments; `Get-Command` of a wrapped cmdlet (type, parameters, `-All` still shows the function); `Get-Help` one topic, `-?` forwarded; the wrapper keeps the Windows view; `Get-Volume` and its error for a missing letter. **Fails**: `Get-WinEvent` is explained, but the exit code is 0 |
+| wild | PowerShell for Windows under Wine does not start | unchanged |
+
+Why `Get-WinEvent` exits 0: the explanation is a plain function that calls
+`Write-Error`; its comment expects `$?` to be false, and the run shows it
+is not. Set 2's `ps.g-dollar-q` (`$?` true after a failing wrapped
+`Get-Item`) and `ps.g-bad-param` (exit 0 after a bad parameter to the
+wrapped `Get-ChildItem`) show the same thing (18.6): one likely cause, the
+module's functions do not pass a failure on to their caller. This is an
+inference from three observations; section 11 already listed "they lose
+`$?` for a failing wrapped cmdlet".
+
+### 18.6 Held-out set 2: the 21 commands not passed
+
+The categories of 17.4: (a) TUR's layer, (b) Wine's `cmd.exe` or tools,
+(c) PowerShell for Linux, (d) the check or the judge. Each was classified
+from the router's raw output against the judge's, and the plain candidates'
+outputs.
+
+| Command | Verdict | Class | What happens (raw output) |
+|---|---|---|---|
+| `cmd.g-call-rc` | FAIL | (b) | output as on Windows (`first=a second=b`, `rc=3`); `cmd /c` ends with exit 3, Windows 0: Wine's exit code after `&` (as `cmd.redir-2to1`) |
+| `cmd.g-errorlevel-after` | FAIL | (b) | `nomatch` as on Windows; exit 1, Windows 0: the same Wine behaviour. TUR's `find` runs in this line and behaves as Windows' |
+| `cmd.g-help-del` | PARTIAL | (b) | Wine's one-line `del /?` (as `cmd.help-copy`) |
+| `cmd.g-move-rename` | PARTIAL | (b) | the file is renamed, but Wine's `move` prints nothing; Windows `1 file(s) moved.` |
+| `cmd.g-redir-stderr` | PARTIAL | (b) | Wine's `type` says `File not found.` and `Failed to open 'nosuch.txt'`; Windows `The system cannot find the file specified.` |
+| `cmd.g-seta-plus` | PARTIAL | (b) | `set /a` at the prompt prints nothing (as `cmd.set-a`) |
+| `tools.g-fc-b` | FAIL | (b) | Wine's `fc /b`: exit 2, no output; Windows lists the differing bytes, exit 1 |
+| `tools.g-forfiles` | ANSWER | (b) | Wine has no `forfiles`. TUR answers, but its note names `'c echo @file'`, not `forfiles`: the router takes the name from Wine's error message, which quotes the whole line, and `rules.head_of` cuts at the last `/`. A defect in TUR's answer; the scorer counts it as answered |
+| `tools.g-more-skip` | PARTIAL | (b) | Wine's built-in `more` takes `+2` for a file name (`Failed to open '+2'`) |
+| `tools.g-reg-delete-value` | PARTIAL | (b) | the value is deleted and the query then fails, as on Windows, but Wine's `reg` says `reg: The operation completed successfully` where Windows says `The operation completed successfully.` |
+| `tools.g-tasklist-badswitch` | FAIL | (a), defect | TUR's `tasklist` (it lists the Linux processes: `bash`, `python3`, `wineserver`) ignores the unknown switch `/zz` and exits 0; Windows prints `ERROR: Invalid argument/option` and exits 1 (Wine's own `tasklist` also ignores it) |
+| `tools.g-tasklist-pid4` | PARTIAL | (a), by design | TUR's `tasklist` reports the computer's real process 4 (`"wineserver","4","Services","0","15,636 K"`); on Windows process 4 is `System`. Truthful, like the identity lines of 17.4; nothing to fix without making something up |
+| `tools.g-whoami-groups` | FAIL | (b) | Wine's `whoami` has no `/groups`: exit 1, no output |
+| `ps.g-bad-param` | FAIL | (a), defect; **worse than (c)** | the module's `Get-ChildItem` function (`TurWinView.ps1` line 281, `@args`) hands the bad parameter on; the error is printed at the module's line and the exit code is 0. Windows and PowerShell for Linux as shipped exit 1 |
+| `ps.g-dollar-q` | PARTIAL | (a), defect; **worse than (c)** | `$?` after the module's `Get-Item` is `True`; Windows and PowerShell as shipped `False` |
+| `ps.g-gcm-native` | PARTIAL | (a), defect | the module defines `findstr` as a global function, whose `Source` is empty; Windows `C:\Windows\system32\findstr.exe`. PowerShell as shipped finds no `findstr` at all |
+| `ps.g-reg-kind` | FAIL | (a), defect | the module's registry view (over Wine's `reg`) throws in its QWORD conversion (`[Convert]::ToInt64`: "Could not find any recognizable digits"); whether Wine's `reg` wrote or printed the value in an unexpected form is not visible in the output. PowerShell as shipped has no `HKCU:` drive |
+| `ps.g-reg-props` | PARTIAL | (a), defect | `.Property` lists `(default)` besides `A` and `B`; Windows lists only the values that are set |
+| `ps.g-schtask` | ANSWER | (c) | PowerShell for Linux has no ScheduledTasks module. The module explains `Get-ScheduledTask`, but the line's first cmdlet, `New-ScheduledTaskAction`, still ends at a bare "not recognized" |
+| `ps.g-svc-display` | PARTIAL | (b) | the module's `Get-Service` reads the Windows environment's services from Wine's registry, and Wine names Winmgmt `Windows Management Instrumentation Service`; Windows `Windows Management Instrumentation`. PowerShell for Linux has no `Get-Service` |
+| `ps.g-tee` | FAIL | (c) | `Tee-Object` writes `x` and a Linux line end (2 bytes); Windows CR LF (3 bytes). Truthful, as `ps.newline-length` (Windows PowerShell 5.1 fails this line too) |
+
+| Class | Count | Commands |
+|---|---|---|
+| (a) TUR's layer | **7** (6 defects, 1 by design) | `tools.g-tasklist-badswitch`, `tools.g-tasklist-pid4` (by design), `ps.g-bad-param`, `ps.g-dollar-q`, `ps.g-gcm-native`, `ps.g-reg-kind`, `ps.g-reg-props` |
+| (b) Wine | **12** (11 Wine's `cmd.exe` and tools, 1 Wine's service data through the module) | the 6 cmd lines; `tools.g-fc-b`, `-forfiles`, `-more-skip`, `-reg-delete-value`, `-whoami-groups`; `ps.g-svc-display` |
+| (c) PowerShell for Linux | **2** | `ps.g-schtask`, `ps.g-tee` |
+| (d) check or judge | **0** | |
+
+19 of the 21 are neither passed nor answered (all but `tools.g-forfiles`
+and `ps.g-schtask`). Two of the 7 in (a) are lines that PowerShell for
+Linux **as shipped passes and TUR's module breaks**. In addition, one TUR
+defect sits inside a counted answer (`tools.g-forfiles`, the wrong name).
+
+Nine of the 21 fail in ways the main corpus or section 11 had already
+shown and that were not fixed (`set /a`, one-line help, Wine's exit code
+after `&` twice, the module's lost `$?` twice, Linux line ends, Wine's own
+service names, Linux process numbers in `tasklist`); twelve are kinds the
+main corpus did not test (18.7).
+
+### 18.7 The generalisation gap
+
+**The interval.** 39 of 60: 52.4 to 75.8 % (Wilson; Clopper-Pearson 51.6 to
+76.9 %). The main corpus, 348 of 414: 80.2 to 87.3 %. The difference, 19.1
+points, has a 95 % interval of 7.6 to 32.1 points (Newcombe); Fisher's
+exact test gives p = 0.001. By group on set 2: cmd 12 of 18 (43.7 to
+83.7 %), tools 9 of 16 (33.2 to 76.9 %), PowerShell 18 of 26 (50.0 to
+83.5 %). One line of set 2, `tools.g-certutil-sha1`, is the same command
+and check as a seen line of set 1 and passes; without it set 2 is 38 of 59
+(64.4 %).
+
+**What TUR's own layer adds**, against the existing parts with no TUR code
+(18.2), command by command:
+
+| Set | Existing parts pass | tur-winshell passes | TUR gains | TUR loses | Net | Of the commands the existing parts miss, TUR passes |
+|---|---|---|---|---|---|---|
+| Main corpus | 225 of 411 (54.7 %) | 348 of 414 (84.1 %) | 124 | 1 (`tools.winget-install`, the judge's own error taken as truth, 4.1 (c)) | **+123** (29.4 points) | 124 of 186: **66.7 %** (59.6 to 73.0 %) |
+| Set 1 | 34 of 54 (63.0 %) | 50 of 54 (92.6 %) | 16 | 0 | **+16** (29.6 points) | 16 of 20: **80 %** (58.4 to 91.9 %) |
+| Set 2 | 34 of 60 (56.7 %) | 39 of 60 (65.0 %) | 7 | 2 (`ps.g-bad-param`, `ps.g-dollar-q`) | **+5** (8.3 points) | 7 of 26: **26.9 %** (13.7 to 46.1 %) |
+
+Against the scorecard's oracle, which contains the module: +43, +8 and +3.
+By group, of what the existing parts miss: main corpus cmd 6 of 22, tools
+38 of 61, PowerShell 80 of 103; set 2 cmd 1 of 7 (`g-pipe-find-c`, through
+TUR's `find`), tools 4 of 11 (`find /n /i`, `findstr /s /n`, `robocopy
+/l`, `certutil`), PowerShell 2 of 8 (`g-args-cmd`, `g-resolve-relative`)
+with 2 lost. Applied to set 2's 7, 11 and 8, the main corpus's group rates
+would have predicted about 15 conversions; there were 7.
+
+What this says (judgement from the numbers above):
+
+1. **Set 2 is not harder for the existing parts.** They pass 54.7 % of the
+   main corpus and 56.7 % of set 2, with the same group mix (Fisher p =
+   0.89). Within the groups it differs: set 2 is harder for Wine's
+   `cmd.exe` (61.1 against 82.4 %, p = 0.06) and tools (31.2 against
+   43.0 %), easier for PowerShell for Linux as shipped (69.2 against
+   42.5 %).
+2. **The drop is in TUR's layer.** It passes two thirds of what the
+   existing parts miss on the main corpus, four fifths on set 1, a quarter
+   on set 2 (main against set 2: p = 0.0002).
+3. **What carried over** is TUR's own text and file commands, written
+   from Microsoft's documentation of each command in general (section
+   15.1): 8 lines of set 2 go through `find`, `findstr`, `sort`,
+   `robocopy` or `certutil`, and 7 pass; the eighth
+   (`cmd.g-errorlevel-after`) fails on Wine's exit code, not on TUR's
+   `find`.
+4. **What did not carry over** is chiefly the PowerShell module: on the
+   main corpus it turns 80 of the 103 lines PowerShell for Linux misses
+   into passes and breaks none; on set 1, 8 of 8; on set 2, 2 of 8, and
+   it breaks 2 that PowerShell as shipped passes. It was built and checked
+   against the main corpus's PowerShell lines, and on new ones it fails in
+   its registry view, its tool functions and the error status of every
+   cmdlet it wraps. TUR's `tasklist` fails both set-2 lines that reach it;
+   cmd's built-ins, where TUR does nothing, fail as Wine's do.
+5. **Set 1 and set 2 measured different things.** Set 1 was written by the
+   main corpus's author on the same day as the main corpus; its 80 %
+   measured how TUR generalises to new lines of that author's kinds. Set 2,
+   by another author four weeks later, is the first measurement on someone
+   else's commands. **Most of the main corpus's advantage came from fitting
+   the router, the shims and the module to the main corpus's own commands**:
+   their kinds, their options, and what their checks look at.
+6. **How much** (an extrapolation from 26 commands, an order of magnitude
+   only): if TUR's layer passed the main corpus's 186 misses at set 2's
+   rate (27 %; 14 to 46 %), the main corpus would pass about 275 of 411
+   (67 %; 61 to 76 %) instead of 348. On that reading, about 74 of the 124
+   commands TUR's layer adds on the main corpus, some 18 of its 84 points,
+   would not be expected to carry over to another author's commands.
+
+**What set 2 has that the main corpus lacks** (counted from `corpus.py`):
+
+- **Checks on output text where the main corpus checked only exit code and
+  files.** 77 % of set 2's checks compare text (the main corpus 51 %, set 1
+  69 %); 13 % of the main corpus's lines are judged on exit code and files
+  alone. The main corpus's `move`, `type nosuch.txt` and `fc` lines are
+  such lines and pass; set 2 compares the text of `move` and of `type`'s
+  error message, and Wine's differ. (Set 1 is text-heavy too and passed
+  92.6 %, so text alone does not explain the gap.)
+- **Error status.** `$?` after a cmdlet, an unknown parameter to a cmdlet
+  and an unknown switch to a tool appear only in set 2. 12 lines of set 2
+  test a failing command or an exit status; the router passes 5 of them
+  (42 %), against 34 of the other 48 (71 %).
+- **Options of known tools that the main corpus does not use**: `fc /b`,
+  `more +2`, `whoami /groups`, `tasklist /fi "pid eq 4"`, `find /n /i`,
+  `findstr /s /n`, `sort /+12`, `robocopy /l`. The four that go through
+  TUR's text and file commands pass; TUR's `tasklist` gives the Linux
+  process 4 (by design); Wine's programs fail theirs.
+- **A tool not in the main corpus**: `forfiles`.
+- **PowerShell**: registry value kinds and `.Property`, `Get-Command`'s
+  `Source` for a native tool, `Tee-Object` to a file, `Register-ScheduledTask`.
+
+All three sets were written by AI agents, by sessions of the same model
+(the commits `c2192cf`, `a4996c3` and `7db2f73` carry the same co-author
+line); "another author" means another session, which had not seen the
+implementation. None of the sets is a sample of real use, and set 2 is one
+sample of 60. A set written by people, or sampled from what people
+actually type, could differ from set 2 in either direction; that the gap
+appears even between two sessions of one model gives no reason to expect
+it to be smaller there.
+
+### 18.8 What the registered hypothesis is entitled to claim now
+
+Registered (section 1): "a large majority of everyday Windows commands can
+run on TUR with the same meaning as on Windows", supported at 80 % overall
+and 60 % in each group, with every command not passed answered.
+
+- **On the main corpus**: the 80 % and 60 % clauses hold (84.1 %, interval
+  80.2 to 87.3 %; weakest group tools, 75.5 %); the third does not (57).
+  Partly supported. This is the corpus TUR's layer was built and checked
+  against; the number describes this corpus.
+- **On set 1** (the same author; seen): 92.6 %, the same pattern.
+- **On unseen commands by another author** (set 2): **none of the three
+  "supported" clauses holds**: 65.0 %, with the whole interval (52.4 to
+  75.8 %) below 80 %; the tools group at 56.2 %, under 60 %; 19 commands
+  unanswered. Neither kill clause fires. On set 2, score.py's "partly
+  supported" means "not killed", not "two of three conditions met".
+- **What can be claimed**: on the project's own corpus of 414 everyday
+  commands, the prototype gives the same exit class, files and output
+  shape as Windows for 84 %. On 60 commands written later by someone who
+  saw neither the prototype nor its results, it does so for 65 % (95 %
+  interval 52 to 76 %), below the 80 % the experiment set itself; on
+  those, TUR's own layer adds 5 passes to what Wine and PowerShell for
+  Linux do unaided.
+- **What cannot be claimed**: that a large majority, in the registered
+  sense of 80 %, of everyday Windows commands works on TUR; that 84 % is
+  the rate a person should expect; or that TUR's layer, as it stands, adds
+  much on commands it was not built against.
+
+### 18.9 What would most raise the unseen-set rate (not implemented)
+
+Ordered by how general each item is (how likely it is to help on commands
+nobody has written yet), not by how many of set 2's 21 it would fix; set
+2's counts are given only to show where its failures sit. Anything changed
+after reading 18.6 is in-sample for set 2.
+
+**Wine's `cmd.exe` and tools** (12 of set 2's 21; 34 of the main corpus's 57):
+
+1. `cmd.exe`'s built-ins can be fixed only in Wine's `cmd.exe`: TUR puts
+   nothing in front of a built-in. The exit code of `cmd /c` after `&`,
+   `call` and `if errorlevel`; `set /a` printing its result at the prompt;
+   the full `/?` texts; the messages of `move`, `type` and the others.
+   Findings for Wine upstream (Wine does not accept AI-written code:
+   breakthroughs page, section 1), or a small patch queue with a stated
+   reason per patch (AGENTS.md), not a fork.
+2. Tools: widen the one approach that did carry over. TUR's own
+   implementation of a tool, written from Microsoft's documentation of the
+   whole command (every documented switch, message and exit code), not of
+   the switches in a corpus. Candidates where Wine's program is partial:
+   `fc`, `more` (the built-in), `whoami`, `reg`, `forfiles`, `sc`,
+   `schtasks`, `chcp`.
+
+**PowerShell for Linux** (2 of 21; 21 of the main corpus's 57):
+
+3. Line ends: `Tee-Object`, `Set-Content` and `Out-File` write LF. A
+   Windows-mode default of CR LF for files written in the Windows
+   environment's folders would be a deliberate departure from PowerShell
+   for Linux and touches the truthfulness rule of 17.4: the owner's choice.
+4. Missing Windows modules: explain every cmdlet of a module PowerShell
+   for Linux lacks (ScheduledTasks, and the others of the explanation
+   table), not only its `Get-` cmdlet, so that no line ends at a bare "not
+   recognized".
+
+**TUR's own layer** (7 of 21):
+
+5. **The module's wrappers must pass errors on as the cmdlet would**: a
+   failing wrapped cmdlet leaves `$?` false and the script's exit code as
+   PowerShell sets it, and so do the explanation functions. This comes
+   first because it makes TUR worse than PowerShell as shipped. Section
+   17.1 named the means and did not build them: proxy commands with the
+   cmdlet's parameter block and a steppable pipeline, and
+   `$PSCmdlet.WriteError`.
+6. **A differential test that needs no Windows**: TUR's layer must never
+   turn a pass of the part it wraps into a failure. Run every wrapped
+   cmdlet and every TUR command, with valid input, a bad parameter or
+   switch, a missing item, with and without `-ErrorAction`, through (c)
+   and (c+), and through Wine's program and TUR's, and flag every
+   difference in exit code, `$?` and error text. In this run it would
+   have flagged `ps.g-bad-param` and `ps.g-dollar-q`, and before 10
+   December `ps.get-command` and `ps.get-help`.
+7. The module's registry view: every value kind (QWORD, multi-string,
+   expandable string, binary), the default value only when it is set,
+   `.Property` as Windows gives it. Tested by a round trip through Wine's
+   own `reg` for every documented kind, not against corpus lines.
+8. TUR's own commands: the documented error and exit code for an unknown
+   switch, in every one of them; `Get-Command` of a tool function giving
+   the path of the program in the Windows environment's `system32` where
+   one exists.
+9. The router's explanations: take the command's name from the line TUR
+   parsed, not from Wine's error message (`tools.g-forfiles`).
+
+### 18.10 A third held-out set, so that the next measurement is blind
+
+- **Who writes it**: someone who has seen neither the implementation, nor
+  any result, nor this report, nor sets 1 and 2: a new agent session that
+  has not worked on wincli, or a person; preferably not only another
+  session of the model that wrote the main corpus and both earlier sets.
+  Record who, and with what instructions (for set 2 the instructions were
+  not recorded).
+- **What they may read**: the check format only (the check kinds in
+  `shape.py`, the fixture tree in `fixture.py`, the list of what must never
+  run in `safety_cases.py`) and a dozen example entries chosen to show the
+  format. Not the main corpus: set 2's author read it, which may have
+  steered the set toward or away from its kinds.
+- **Where the commands come from**: sampled rather than invented. A list
+  of public sources fixed in advance (the examples on Microsoft's command
+  reference pages, widely read tutorials, answered questions on help
+  sites), a selection rule written down before sampling (for example, the
+  first example on each page that fits the fixture), and the source
+  recorded for every line. "Everyday" then means a sample, not an
+  author's idea.
+- **Size and mix**: about 120 commands in the main corpus's mix (36 cmd,
+  32 tools, 52 PowerShell) gives an overall interval of about ±8.5 points
+  at 65 %; testing the 60 % tools clause to about ±10 points needs about
+  95 tools lines. The runner cost is small (the router took 285 s for 530
+  entries in this run).
+- **When it is appended**: sealed first. The author's file stays outside
+  the repository, with the lead; its SHA-256 is committed now, before any
+  fix made in response to set 2. After the last fix the file is appended
+  unchanged in a commit of its own, the hash is checked, and the next
+  hand-started run with `fresh` measures it. Nobody who changes the code
+  sees the file before that run.
+- **After the run**: reported on its own, scored once under the registered
+  rule, never merged with another set; from then on it counts as seen,
+  like sets 1 and 2.
+
+### 18.11 Status of the two held-out sets
+
+Set 1 has been seen since run 48379107269 (9 December). Set 2 has been
+seen since this section was written (10 December): every per-command
+result of it is above. Neither can measure generalisation again.
+`python3 -B tests/experiments/wincli/test_wincli.py`: 69 tests, all pass
+(64 at the end of 17.1; commit `80faf03`, which scores the sets
+separately, added five); this section changed nothing they cover.
