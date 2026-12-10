@@ -340,6 +340,15 @@ jobs:
           tmo=()
           [ -x /usr/bin/timeout ] && tmo=(/usr/bin/timeout 180)
           mkdir -p "$dir/cwd"
+          # The runner's own TEMP is an 8.3 short path (C:\Users\RUNNER~1\...). Wine's
+          # test_GetFinalPathNameByHandleW compares a name built from GetTempPath with
+          # the long name Windows returns, so 14 of its assertions failed here in runs
+          # 48367695435, 48452232023 and 48585448430 for that reason alone, two of
+          # them lines the fix queue touches (report section 22.4). The tests get a
+          # temporary folder whose path has no short form.
+          longtmp='C:\windiff-tmp'
+          mkdir -p "$(cygpath -u "$longtmp")"
+          echo "Temporary folder for the tests: $longtmp (the runner's own: ${TEMP:-unset})" | tee "$dir/temp-folder.txt"
           while read -r exe name file; do
             [ -n "$exe" ] || continue
             out="$dir/$exe.$name.windows.txt"
@@ -347,14 +356,14 @@ jobs:
             # runs with -e: keep the status instead of stopping the loop.
             # stdin from /dev/null: the loop reads tests.txt from it.
             rc=0
-            (cd "$dir/cwd" && "${tmo[@]}" "../$exe" "$name") < /dev/null > "$out" 2>&1 || rc=$?
+            (cd "$dir/cwd" && TEMP="$longtmp" TMP="$longtmp" "${tmo[@]}" "../$exe" "$name") < /dev/null > "$out" 2>&1 || rc=$?
             echo "exit status $rc" >> "$out"
             tail -n 3 "$out" || true
           done < "$dir/tests.txt"
           python -I tests/experiments/windiff/winetest_report.py "$(cygpath -w "$dir")" windows > "$dir/report-windows.md"
           cat "$dir/report-windows.md" >> "$GITHUB_STEP_SUMMARY"
           rm -f "$dir"/*.exe
-          rm -rf "$dir/cwd"
+          rm -rf "$dir/cwd" "$(cygpath -u "$longtmp")"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()

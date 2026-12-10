@@ -2203,6 +2203,16 @@ Written before the next run: `wine-tree.txt` says "reusing the cached tree
 for 9f8c4ae4..." and the baseline make recompiles next to nothing; every
 check and test result as in this run, apart from the values known to vary
 (`ReplaceFile-listing-at-end`, `stack-overflow` under Wine,
-`TerminateThread-main` on Windows); 19 of 19 predictions; on Windows the
-same two failures in added lines (5853, 5854) unless the harness is
-changed as 22.4 describes.
+`TerminateThread-main` on Windows); 19 of 19 predictions.
+
+The harness is changed for that run, as 22.4 describes and by the owner's
+leave ("do what you think is best", 10 December 2026): the Windows test job
+gives Wine's test programs a temporary folder whose path has no short form
+(`C:\windiff-tmp`, as `TEMP` and `TMP`), instead of the runner's
+`C:\Users\RUNNER~1\...`. The rule of the loop is not changed. Written
+before the run: on Windows, file.c 5853 and 5854 pass, so that no failure
+is left in added lines and 0005 passes its Windows step; the six untouched
+pairs of assertions of the same test function that failed the same way
+pass too, so that kernel32 `file` on Windows reports 21 failures or fewer
+instead of 35. If 5853 or 5854 still fails, the short name was not the
+cause and 22.4's inference is wrong.
