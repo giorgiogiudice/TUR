@@ -802,7 +802,7 @@ class Phased(unittest.TestCase):
         run.write_case()
         self.assertEqual(run.phase("native0"), 0)
         self.assertEqual(run.state()["budget_deadline"], deadline)
-        # Time passes: 20 minutes of budget left. states (19) would eat final's 8: not started; final runs.
+        # Time passes: 20 minutes of budget left. states (30) would eat final's 10: not started; final runs.
         state = run.state()
         state["budget_deadline"] = time.time() + 20 * 60
         (run.work / "vm" / "state.json").write_text(json.dumps(state))
@@ -811,7 +811,7 @@ class Phased(unittest.TestCase):
         results = run.results()
         self.assertEqual(results["phases"]["native0"]["status"], "ran")
         self.assertTrue(results["scenarios"]["states"]["not_run"].startswith("time budget:"))
-        self.assertIn("8 kept for final", results["scenarios"]["states"]["not_run"])
+        self.assertIn("10 kept for final", results["scenarios"]["states"]["not_run"])
         self.assertEqual(results["phases"]["final"]["status"], "ran")
         self.assertLessEqual(results["phases"]["native0"]["budget_minutes_left"], 31)
 
@@ -1092,9 +1092,10 @@ class Workflow(unittest.TestCase):
         install = experiment.INSTALL_DEFAULT_MINUTES + experiment.INSTALL_EXTRA_MINUTES
         default_sum = install + sum(experiment.PHASE_MINUTES[n] for n in experiment.DEFAULT_PHASES[1:])
         all_sum = install + sum(experiment.PHASE_MINUTES.values())
-        self.assertEqual(default, "150")
+        self.assertEqual(default, "240")
         self.assertLessEqual(default_sum, int(default))
-        self.assertEqual(default_sum, 150)
+        self.assertEqual(default_sum, 190)
+        self.assertLessEqual(all_sum, int(default))
         self.assertLessEqual(all_sum, max(int(b) for b in budgets))
         self.assertIn(str(all_sum if str(all_sum) in budgets else min(int(b) for b in budgets if int(b) >= all_sum)),
                       re.search(r"budget_minutes:\n\s+description: \"([^\"]*)\"", self.text).group(1))

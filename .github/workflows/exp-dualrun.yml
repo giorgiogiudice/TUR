@@ -69,10 +69,10 @@ on:
         required: false
         default: ""
       budget_minutes:
-        description: "experiment only: the harness's time budget across all phases (a phase is not started without its limit left, plus final's); the job is stopped at budget + 30. The default selection: 150 (its step limits add up to 150 with install_minutes 45). All twelve phases: 180."
+        description: "experiment only: the harness's time budget across all phases (a phase is not started without its limit left, plus final's); the job is stopped at budget + 30. The step limits are ceilings: the default selection's add up to 190 and all twelve phases' to 218 (install_minutes 45), both inside the default 240; the first complete run took 37 minutes."
         type: choice
         options: ["60", "90", "120", "150", "180", "240", "315"]
-        default: "150"
+        default: "240"
       install_minutes:
         description: "experiment only: the longest the unattended Windows Setup may take (inside the budget)"
         type: choice
@@ -181,13 +181,13 @@ jobs:
     # together. The phases' own limits are fixed numbers (experiment.PHASE_MINUTES; the
     # install step's is install_minutes + 20, looked up the same way); ci/test_phases.py
     # checks that the workflow and experiment.py agree, and that the default selection's
-    # limits add up to no more than the default budget (65 + 8 + 5 x 10 + 19 + 8 = 150).
-    timeout-minutes: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 180 }}
+    # limits add up to no more than the default budget (65 + 10 + 5 x 15 + 30 + 10 = 190 of 240).
+    timeout-minutes: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 270 }}
     env:
       DR_CI: tests/experiments/dualrun/ci
       BUDGET_MINUTES: ${{ inputs.budget_minutes }}
       INSTALL_MINUTES: ${{ inputs.install_minutes }}
-      JOB_MINUTES: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 180 }}
+      JOB_MINUTES: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 270 }}
       DISPATCHED_BY: ${{ github.actor }}
     steps:
       - name: The terms were read first; the inputs
@@ -316,7 +316,7 @@ jobs:
       - name: "Phase 2, native0: the first native start, the baseline, the boot state as installed"
         id: native0
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.native0 == 'yes' && steps.install.outputs.installed == 'yes' }}
-        timeout-minutes: 8
+        timeout-minutes: 10
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -346,7 +346,7 @@ jobs:
       - name: "Phase 3, trip-1: round trip 1 of 5 (generic identity, guest TPM, no enlightenments): direct guest, then native"
         id: trip_1
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.trip_1 == 'yes' && steps.install.outputs.installed == 'yes' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -376,7 +376,7 @@ jobs:
       - name: "Phase 4, trip-2: round trip 2 of 5 (generic identity, guest TPM, full set; power button): direct guest, then native"
         id: trip_2
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.trip_2 == 'yes' && steps.install.outputs.installed == 'yes' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -406,7 +406,7 @@ jobs:
       - name: "Phase 5, trip-3: round trip 3 of 5 (the PC's identity carried, guest TPM, full set): direct guest, then native"
         id: trip_3
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.trip_3 == 'yes' && steps.install.outputs.installed == 'yes' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -436,7 +436,7 @@ jobs:
       - name: "Phase 6, trip-4: round trip 4 of 5 (the PC's identity carried, guest TPM, full set; power button): direct guest, then native"
         id: trip_4
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.trip_4 == 'yes' && steps.install.outputs.installed == 'yes' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -466,7 +466,7 @@ jobs:
       - name: "Phase 7, trip-5: round trip 5 of 5 (the PC's identity carried, NO TPM, full set): direct guest, then native"
         id: trip_5
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.trip_5 == 'yes' && steps.install.outputs.installed == 'yes' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -496,7 +496,7 @@ jobs:
       - name: "Phase 8, states: Fast Startup and hibernation of the real Windows against the check-list; ends fully shut down"
         id: states
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.states == 'yes' && steps.install.outputs.installed == 'yes' }}
-        timeout-minutes: 19
+        timeout-minutes: 30
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -526,7 +526,7 @@ jobs:
       - name: "Phase 9, final: Windows' disk check, chkdsk, boot records, the boot partition and boot drivers against before"
         id: final
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.final == 'yes' && steps.install.outputs.installed == 'yes' }}
-        timeout-minutes: 8
+        timeout-minutes: 10
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |

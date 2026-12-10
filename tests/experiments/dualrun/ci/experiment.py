@@ -146,15 +146,18 @@ HOST_RESERVE_MB = 4096          # what the host must keep beside the stand-in PC
 #   states    never run: six starts at about 1.5 to 2.5 each, a hibernation, a resume: 19
 #   final     2.5, plus a snapshot: 8
 #   guest-hv-basic 1.0, guest-hv-full 1.1, controller 1.5 (two sessions): 8, 8, 12
-# Default selection: 65 + 8 + 5 x 10 + 19 + 8 = 150 = the default budget (job 180). All twelve: 178,
-# inside the budget option 180 (job 210). PHASE_MARGIN_MINUTES of each limit is kept for the phase
+# The limits are ceilings, not estimates: a trip that runs out of time stops the trips after it (it
+# cannot be told from a Windows that no longer starts), which would waste a run, while a loose limit
+# costs nothing unless something hangs. So: native0 10, a trip 15, states 30, final 10.
+# Default selection: 65 + 10 + 5 x 15 + 30 + 10 = 190, inside the default budget 240 (job 270). All
+# twelve: 218, inside it too. PHASE_MARGIN_MINUTES of each limit is kept for the phase
 # to end itself; the minutes the guard and upload steps take between phases are not in these limits
 # (seconds each), and final's limit is kept back from every phase before it (final_reserve_minutes).
 PHASES = ["install", "native0", "trip-1", "trip-2", "trip-3", "trip-4", "trip-5", "states", "final",
           "guest-hv-basic", "guest-hv-full", "controller"]
 DEFAULT_PHASES = PHASES[:9]     # the workflow's selection when its input `phases` is empty
-PHASE_MINUTES = {"native0": 8, "trip-1": 10, "trip-2": 10, "trip-3": 10, "trip-4": 10, "trip-5": 10,
-                 "states": 19, "final": 8, "guest-hv-basic": 8, "guest-hv-full": 8, "controller": 12}
+PHASE_MINUTES = {"native0": 10, "trip-1": 15, "trip-2": 15, "trip-3": 15, "trip-4": 15, "trip-5": 15,
+                 "states": 30, "final": 10, "guest-hv-basic": 8, "guest-hv-full": 8, "controller": 12}
 INSTALL_DEFAULT_MINUTES = 45    # the workflow's default install_minutes (Setup took 12 in run 48592965021)
 INSTALL_EXTRA_MINUTES = 20      # the install step's limit: --install-minutes plus this (sign-in, facts, shutdown, partition)
 INSTALL_NEEDS_MINUTES = 30      # the installation is not started with less of the budget left

@@ -1482,7 +1482,7 @@ together took 6.4 minutes). The cheapest run that adds the most:
    commit, interrupted commit and undo, with a native start after), `files`
    (H9), `integration` (H4), `savedstate` (H7).
 
-**What was implemented for that run** (the commit after `296495a`; unit
+**What was implemented for that run** (commit `a6c98fb` and the one after it; unit
 tests with stand-ins only, nothing run against Windows yet):
 
 - **QEMU's priority** is now read 3 s after QEMU started, together with the
@@ -1535,10 +1535,12 @@ tests with stand-ins only, nothing run against Windows yet):
   trip 1 has none (as guest-plain, so the runs compare), trips 2 to 5 the full
   set with Hyper-V's memory device (as guest-hv-full). A trip whose native
   start does not reach the agent meets H1's kill and stops the later trips and
-  `states`; `final` still runs. Step limits from the measured times: install
-  65 (install_minutes now defaults to 45), native0 8, each trip 10, states 19,
-  final 8: 150, the default budget; final's 8 minutes are kept back from every
-  phase before it.
+  `states`; `final` still runs. Step limits are ceilings, set well above the
+  measured times because a trip that runs out of time stops the trips after
+  it: install 65 (install_minutes now defaults to 45), native0 10, each trip
+  15, states 30, final 10: 190, inside the default budget, now 240 (the job
+  stops at 270); final's 10 minutes are kept back from every phase before it.
+  By the first run's times the whole run should take 60 to 75 minutes.
 
 **Registered prediction, written before the run** (nothing below has been
 measured; the run that tests it is the next hand-started one):
