@@ -41,12 +41,17 @@ python3 desktop/ci/compare_screenshots.py --self-test
 # render DIRECTORY SCALE INPUT [RUNNER]
 render() {
     name=$(basename "$3" .qml)-$2-$(basename "$1")
-    if ! TUR_SCREENSHOT_DIR="$1" QT_SCALE_FACTOR="$2" "${4:-$runner}" -input "$3" > "$out/logs/$name.log" 2>&1; then
+    started=$(date +%s)
+    # When last measured, all renders took 14 s (docs/reports/desktop-1.md)
+    # and the settings 21 s (desktop-3.md); 300 s ends one that hangs and
+    # leaves the others time.
+    if ! TUR_SCREENSHOT_DIR="$1" QT_SCALE_FACTOR="$2" timeout 300 "${4:-$runner}" -input "$3" > "$out/logs/$name.log" 2>&1; then
         status=1
-        echo "::error::rendering failed: $name"
+        echo "::error::rendering failed (or passed its 300 s limit): $name"
         grep -E -A 8 '^(FAIL!|QFATAL|QWARN)' "$out/logs/$name.log" | head -n 120 || tail -n 60 "$out/logs/$name.log"
     fi
     grep -E '^Totals|TUR-ENV' "$out/logs/$name.log" | sed -E 's/^QINFO +: [^ ]+ //' || true
+    echo "$name: $(($(date +%s) - started)) s" | tee -a "$out/logs/timings.txt"
 }
 
 for pass in actual repeat; do
