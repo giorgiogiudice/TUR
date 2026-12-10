@@ -10,7 +10,7 @@
 # 1. The KMDF runtime of the windows-drivers experiment, reused unchanged:
 #    Wine 11.20's ntoskrnl.exe, wdfldr.sys and wineusb.sys with TUR's patch
 #    set (tests/windows-drivers/kmdf/build-wine.sh) and Wdf01000.sys from
-#    Microsoft's MIT-licensed source (build-wdf.sh). About 25 minutes, so
+#    Microsoft's MIT-licensed source (build-wdf.sh). About 2 minutes, so
 #    what the next steps need is kept in /cache (the workflow caches it,
 #    keyed on those inputs) and rebuilt only when it is missing.
 # 2. The device's Windows driver and program (WINDOWS_BUILD, from its

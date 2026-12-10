@@ -79,7 +79,7 @@ Nothing is built or run on a development machine.
 - **unit**: the bench's unit tests; the other jobs need it.
 - **capture**: builds the device's Windows driver and program on the
   windows-drivers experiment's KMDF runtime and Wine patch set (cached; about
-  25 minutes when rebuilt), plugs in the emulated device, runs the
+  2 minutes when rebuilt), plugs in the emulated device, runs the
   scripted sessions in Wine's driver host, each recorded by usbmon, and
   checks every action's output and the device's state. For a sealed device
   the bundle names nothing of the project (no licence lines, a neutral
