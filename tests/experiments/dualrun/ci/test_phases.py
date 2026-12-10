@@ -393,10 +393,18 @@ def drive(case_path: str, phase: str) -> int:
             ov = experiment.ovmfvars
             store = pathlib.Path(self.cfg["vars"])
             data = bytearray(store.read_bytes())
+            started_before = sum(1 for x in lines("machines") if x["name"] == self.name)
+            restarts_here = started_before < (knobs.get("restart_in_guest") or {}).get(self.name, 0)
+            # Every start's store as QEMU got it and as it left it (the restart tests compare them).
+            (tmp / f"store-{self.name}-{started_before}-start.fd").write_bytes(bytes(data))
             # As OVMF: BootNext is deleted and its entry started; without it, BootOrder's first. The firmware's
-            # line is what the stand-in screen shows (the early samples read it).
-            loaded = ov.boot_next(bytes(data))
-            if loaded is not None:
+            # line is what the stand-in screen shows (the early samples read it). `reset_before_boot_next`: the
+            # firmware resets the machine before it reaches BootNext (nothing written).
+            early_reset = restarts_here and self.name in knobs.get("reset_before_boot_next", [])
+            loaded = None if early_reset else ov.boot_next(bytes(data))
+            if early_reset:
+                pass
+            elif loaded is not None:
                 for v in ov.variables(bytes(data)):
                     if v["valid"] and v["name"] == "BootNext":
                         data[v["offset"] + 2] &= ov.VAR_DELETED
@@ -409,7 +417,8 @@ def drive(case_path: str, phase: str) -> int:
                 self.firmware_text = (f"BdsDxe: loading Boot{loaded} \u201c{description}\u201d from HD (1,GPT,"
                                       f"{ESP['part_guid'].upper()} 0x800.0x32000) /\\EFI\\Microsoft\\Boot\\bootmgfu.efi")
             count = ov.current(data).get("MTC", b"\0")[0]
-            ov.set_variable(data, "MTC", bytes([count + 1]))
+            if not early_reset:
+                ov.set_variable(data, "MTC", bytes([count + 1]))
             if self.name in knobs.get("windows_entry_first", []):
                 # As native-2 of run 48619184277: a further "Windows Boot Manager", first in BootOrder.
                 ov.add_windows_entry(data, ESP["index"], ESP["part_guid"], ESP["first_lba"], ESP["sectors"],
@@ -421,21 +430,24 @@ def drive(case_path: str, phase: str) -> int:
                 except ov.VarsError:
                     pass
             store.write_bytes(data)
+            (tmp / f"store-{self.name}-{started_before}-end.fd").write_bytes(bytes(data))
             experiment.winvm.LIVE.append(self)
-            started_before = sum(1 for x in lines("machines") if x["name"] == self.name)
             record("machines", {"phase": phase, "name": self.name, "no_reboot": bool(self.cfg.get("no_reboot")), "cpus": self.cfg.get("cpus"),
                                 "memory_mb": self.cfg.get("memory_mb"), "hyperv": flags,
                                 "hyperv_auto": bool(self.cfg.get("hyperv_auto")), "balloon": bool(self.cfg.get("balloon")),
                                 "disk": self.cfg["disk"], "uuid": (self.cfg.get("identity") or {}).get("uuid"),
                                 "tpm": str(self.tpm_dir) if self.tpm_dir else None,
                                 "mac": (self.cfg.get("net") or {}).get("mac")})
-            if started_before < (knobs.get("restart_in_guest") or {}).get(self.name, 0):
+            if restarts_here:
                 # The guest asks for a restart before TUR's agent speaks: under -no-reboot QEMU ends.
                 self.alive_, self.reason, self.exited_at = False, "guest-reset", time.time()
                 experiment.winvm.LIVE.remove(self)
 
         def exit_reason(self):
             return None if self.alive_ else self.reason
+
+        def exit_event(self):
+            return None if self.alive_ or self.reason is None else {"guest": True, "reason": self.reason}
 
         def alive(self):
             return self.alive_
@@ -1286,21 +1298,52 @@ class Phased(unittest.TestCase):
                          ["before the agent's hello", "when asked to end (shutdown): it restarted instead"])
         self.assertTrue(all(r["qemu_exit_reason"] == "guest-reset" for r in restarts))
         self.assertEqual([r["agent_had_answered"] for r in restarts], [False, True])
-        # Each attempt had its own mirror and spent its BootNext; the entry it loaded is read where a sample was
-        # taken (the stand-in's first attempt ends before the first sample: "not read", never a guess).
+        # ONE store for the session (report 5.20): built once; at each restart BootNext was gone (the firmware had
+        # spent it) and was set again; the store against the first start's mirror is kept per restart.
         for r in restarts:
-            self.assertTrue(r["guest_store"]["after_session"]["boot_next_gone"])
-        self.assertIn("not_read", restarts[0]["firmware_loaded"])
+            self.assertEqual(r["boot_next_before_rearm"], "gone")
+            self.assertTrue(r["rearmed"].startswith("BootNext set again to 0003 (the same rule"))
+            self.assertTrue(r["store_against_mirror"]["boot_next_gone"])
+            self.assertEqual(r["qemu_exit_event"], {"guest": True, "reason": "guest-reset"})
+        self.assertIn("not_read", restarts[0]["firmware_loaded"])     # ended before the first sample: not a guess
         self.assertEqual(restarts[1]["firmware_loaded"]["number"], "0003")
         self.assertEqual(guest["guest_store"]["boot_next"], "0003")
+        self.assertTrue(guest["guest_store"]["after_session"]["boot_next_gone"])
         self.assertIn("verdict", guest["restart_record"])           # Windows' own record of why, read afterwards
         self.assertEqual(len([m for m in run.lines("machines") if m["name"] == "guest-guest-1"]), 3)
         mirrors = [c for c in run.lines("tool") if c[0] == "vars" and "--mirror-from" in c]
-        self.assertEqual(len(mirrors), 3)                              # one mirror per start of guest-1
+        self.assertEqual(len(mirrors), 1)                              # built once, before the first start
+        # The store of each start again is the store the start before left, byte for byte, except BootNext.
+        from dualrunlib import ovmfvars
+        for n in (1, 2):
+            left = (run.tmp / f"store-guest-guest-1-{n - 1}-end.fd").read_bytes()
+            given = (run.tmp / f"store-guest-guest-1-{n}-start.fd").read_bytes()
+            found = ovmfvars.diff(left, given)
+            self.assertEqual((found["added"], found["removed"], found["changed"]), (["BootNext"], [], []), n)
+            written = next(v for v in ovmfvars.variables(given) if v["valid"] and v["name"] == "BootNext")
+            self.assertEqual(len(left), len(given))
+            self.assertTrue(all(written["offset"] <= i < written["next"] for i in range(len(left))
+                                if left[i] != given[i]), n)
+            self.assertEqual(ovmfvars.current(given)["MTC"], ovmfvars.current(left)["MTC"])   # the firmware's own stay
         self.assertTrue(results["scenarios"]["trip-1"]["h1"]["guest_reached_agent"])
         self.assertTrue(guest["detach"]["exit"] == 0)                  # detached once, after the last start
         self.assertEqual(len([s for s in results["sessions"] if s["tag"] == "guest-1"]), 1)
         self.assertIn("guest restarted itself x2", (run.out / "results.md").read_text())
+
+    def test_guest_reset_before_boot_next_was_spent(self):
+        # The firmware resets the guest before it reaches BootNext: the store is given again exactly as it was,
+        # BootNext neither written twice nor changed.
+        run = self.make({"restart_in_guest": {"guest-guest-1": 1}, "reset_before_boot_next": ["guest-guest-1"]})
+        for name in ("install", "native0", "native0b", "trip-1"):
+            self.assertEqual(run.phase(name), 0)
+        guest = {s["tag"]: s for s in run.results()["sessions"]}["guest-1"]
+        restart = guest["guest_restarted_itself"][0]
+        self.assertEqual(restart["boot_next_before_rearm"], "0003")
+        self.assertTrue(restart["rearmed"].startswith("no: BootNext was still there"))
+        self.assertEqual(restart["store_against_mirror"]["added"] + restart["store_against_mirror"]["changed"], [])
+        self.assertEqual((run.tmp / "store-guest-guest-1-0-start.fd").read_bytes(),
+                         (run.tmp / "store-guest-guest-1-1-start.fd").read_bytes())
+        self.assertTrue(guest["guest_store"]["after_session"]["boot_next_gone"])
 
     def test_guest_that_keeps_restarting_fails_the_phase(self):
         run = self.make({"restart_in_guest": {"guest-guest-1": 9}})
@@ -1757,6 +1800,71 @@ class Preflight(unittest.TestCase):
             beat = preflight.check_heartbeat(self.tmp / "work2", out, {})     # no token: reported, never a failure
         self.assertTrue(beat["ok"])
         self.assertIn("print only", beat["api"])
+
+    def test_a_guest_reset_is_a_finding_any_other_end_a_failure(self):
+        # Report 5.20: under -no-reboot a firmware reset of a guest machine on a fresh store ends QEMU with SHUTDOWN
+        # reason guest-reset: recorded for that machine, never a failure. A machine that dies otherwise still fails.
+        import preflight
+        blank = self.tmp / "blank.fd"
+        blank.write_bytes(blank_store())
+
+        def machine_class(resets: set, dies: set):
+            class FakeMachine:
+                def __init__(self, name, cfg, out, run, tpm):
+                    out.mkdir(parents=True, exist_ok=True)
+                    self.short = name.replace("preflight-qemu-", "")
+                    self.cfg, self.oom, self.hyperv_used = dict(cfg), {"ok": True}, cfg.get("hyperv", [])
+                    self.agent = type("A", (), {"log": open(out / "serial.log", "ab")})()
+                    self.qmp = type("Q", (), {"command": lambda s, n, **a: {"status": "running"}})()
+                    self.early_exit = {"after_s": 1.2, "reason": "guest-reset"} if self.short in resets else None
+
+                def start(self):
+                    pass
+
+                def alive(self):
+                    return self.short not in resets | dies
+
+                def exit_event(self):
+                    return {"guest": True, "reason": "guest-reset"} if self.short in resets else None
+
+                def screenshot(self, tag, keep=True):
+                    return self.cfg and pathlib.Path("x.png"), "BdsDxe: No bootable option or device was found"
+
+                def key(self, name):
+                    pass
+
+                def cpu_seconds(self):
+                    return 1.0
+
+                def kill(self):
+                    pass
+            return FakeMachine
+
+        def check(resets, dies):
+            with mock.patch.object(preflight.qemu, "firmware",
+                                   lambda: {"code": "/x/code.fd", "vars_blank": str(blank), "vars_enrolled": None}), \
+                 mock.patch.object(preflight, "Machine", machine_class(resets, dies)), \
+                 mock.patch.object(preflight, "run_text", lambda *a: 'name "hv-balloon"\n'), \
+                 mock.patch.object(preflight.subprocess, "run",
+                                   lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", "")), \
+                 mock.patch.object(preflight.time, "sleep", lambda s: None):
+                return preflight.check_qemu(self.tmp / "work", self.tmp / "out")
+
+        (self.tmp / "work").mkdir()
+        (self.tmp / "out").mkdir()
+        record = check({"guest-plain", "guest-trip-5", "guest-boot-next"}, set())
+        self.assertTrue(record["ok"], record)
+        for tag in ("guest-plain", "guest-trip-5", "guest-boot-next"):
+            entry = record["machines"][tag]
+            self.assertIn("guest-reset", entry["finding"], tag)
+            self.assertEqual(entry["qemu_exit_event"]["reason"], "guest-reset")
+            self.assertIn("empty 1 GiB disk", entry["differs_from_trip_1"])
+        self.assertIn("tpm: True", record["machines"]["guest-plain"]["finding"])
+        self.assertIn("tpm: False", record["machines"]["guest-trip-5"]["finding"])
+        self.assertIsNone(record["fresh_store_resets"]["guest-hv-full-layer"])
+        self.assertIn("trip-1's guest start is the first place", record["fresh_store_resets_can_show"])
+        self.assertFalse(check(set(), {"guest-plain"})["ok"])          # died without guest-reset: a failure
+        self.assertFalse(check({"install"}, set())["ok"])              # the stand-in PC has no -no-reboot
 
 
 class Workflow(unittest.TestCase):

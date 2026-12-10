@@ -252,6 +252,7 @@ class Machine:
         self.exited_at: float | None = None      # when QEMU was first seen to have exited (time.time())
         self.last_shot: dict = {}                # what the last screenshot cost: grab_s, ocr_s
         self.exit_events: list[dict] = []        # QMP events read once QEMU exited (exit_reason)
+        self.early_exit: dict | None = None      # QEMU ended with guest-reset within its first 3 s (start)
 
     # -- life cycle -------------------------------------------------------
 
@@ -302,7 +303,17 @@ class Machine:
             # The out-of-memory score is written at once: it belongs to the process and survives the exec.
             self.oom = raise_oom_score(self.process.pid)
             self.oom["nice_at_popen"] = read_priority(self.process.pid)    # still `nice` itself, usually
-            time.sleep(3)
+            # The control socket as early as it appears (report 5.20): a guest whose firmware resets it within its
+            # first seconds ends QEMU under -no-reboot, and QEMU's SHUTDOWN event (reason "guest-reset") reaches
+            # only a client already connected. Before, the socket was connected after the 3 s below, and such an
+            # exit read as "QEMU did not start".
+            self.qmp = self._connect_qmp_early()
+            time.sleep(max(0.0, 3 - (time.time() - self.started)))
+            if self.process.poll() is not None and self.qmp is not None and self.exit_reason() == "guest-reset":
+                # It started, and the guest (its firmware) asked for a restart at once: not a failed start.
+                self.hyperv_used, self.cfg, self.early_exit = flags, cfg, {
+                    "after_s": round((self.exited_at or time.time()) - self.started, 1), "reason": "guest-reset"}
+                break
             if self.process.poll() is None:
                 # Now QEMU has started: its priority, and its name to show that QEMU (not `nice`) was read.
                 now = read_priority(self.process.pid)
@@ -315,11 +326,31 @@ class Machine:
                 LIVE.append(self)
                 break
             last_error = (self.out / "qemu.log").read_text(errors="replace")[-600:]
+            if self.qmp is not None:
+                self.qmp.close()
+                self.qmp = None
             self._stop_tpm()
         else:
             raise RuntimeError(f"QEMU did not start: {last_error}")
-        self.qmp = Qmp(self.cfg["qmp"], timeout=60)
+        if self.early_exit:
+            self._stop_tpm()                    # ended already: no agent to connect to (exit_reason says why)
+            return
+        if self.qmp is None:
+            self.qmp = Qmp(self.cfg["qmp"], timeout=60)
         self.agent.connect()
+
+    def _connect_qmp_early(self, within: float = 3.0):
+        """The control socket, connected as soon as QEMU has made it (at most `within` seconds), or None."""
+        path = pathlib.Path(self.cfg["qmp"])
+        deadline = time.time() + within
+        while time.time() < deadline and self.process.poll() is None and not path.exists():
+            threading.Event().wait(0.05)
+        if not path.exists():
+            return None
+        try:
+            return Qmp(str(path), timeout=60)
+        except QmpError:
+            return None
 
     def alive(self) -> bool:
         if self.process is None:
@@ -356,17 +387,26 @@ class Machine:
                 self.swtpm.kill()
             self.swtpm = None
 
-    def exit_reason(self) -> str | None:
-        """Why QEMU ended, by its SHUTDOWN event: 'guest-shutdown' (Windows powered off), 'guest-reset' (a
-        restart inside the guest, which ends QEMU under -no-reboot), 'host-signal', ...; None while it runs,
-        and when it sent none (a power cut: SIGKILL)."""
+    def exit_event(self) -> dict | None:
+        """QEMU's SHUTDOWN event's data, verbatim ({"guest": bool, "reason": ShutdownCause}), once it ended; None
+        while it runs and when it sent none (a power cut: SIGKILL)."""
         if self.alive():
             return None
         self._drain_events()
         for event in reversed(self.exit_events):
             if event.get("event") == "SHUTDOWN":
-                return str((event.get("data") or {}).get("reason") or "not given")
+                return dict(event.get("data") or {}, timestamp=event.get("timestamp"))
         return None
+
+    def exit_reason(self) -> str | None:
+        """Why QEMU ended, by its SHUTDOWN event's `reason` (QEMU 8.2's ShutdownCause, qapi/run-state.json:
+        'guest-shutdown' (Windows powered off), 'guest-reset' ("Guest reset request, and command line turns that
+        into a shutdown": -no-reboot), 'guest-panic', 'host-signal', ...), verbatim; None while it runs and when
+        it sent none (a power cut: SIGKILL)."""
+        event = self.exit_event()
+        if event is None:
+            return None
+        return str(event.get("reason") or "not given")
 
     def _drain_events(self) -> None:
         if self.qmp is not None and not self.alive():

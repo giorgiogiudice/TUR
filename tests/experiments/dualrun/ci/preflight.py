@@ -214,6 +214,23 @@ def check_tpm(work: pathlib.Path, out: pathlib.Path) -> dict:
 
 BOOT_NEXT_TAG = "guest-boot-next"
 
+# How each guest machine of these checks differs from trip-1's real guest start (direct, generic identity, no
+# enlightenments, no memory device, a fresh guest TPM, NVMe, -no-reboot; its store a mirror of the PC's (the
+# blank template, the PC's entries and BootOrder, BootNext = Windows' entry); a real EFI system partition whose
+# \EFI\Microsoft\Boot\bootmgfw.efi is started).
+_EMPTY = "an empty 1 GiB disk (no EFI system partition, nothing to start); observed for about 11 s"
+AGAINST_TRIP_1 = {
+    "guest-plain": f"trip-1's configuration and a fresh guest TPM; store: the blank template as it is (no entries, no "
+                   f"BootOrder, no BootNext); {_EMPTY}",
+    "guest-trip-5": f"trip-5's configuration: carried identity, NO TPM, the full set and the memory device; store: the "
+                    f"blank template; {_EMPTY}",
+    "guest-hv-full-layer": f"the full set and the memory device, a qcow2 layer, the guest TPM (used once already here); "
+                           f"store: the blank template; {_EMPTY}",
+    "guest-ahci-layer": f"AHCI, the basic set, a qcow2 layer, the guest TPM; store: the blank template; {_EMPTY}",
+    BOOT_NEXT_TAG: f"trip-1's configuration but NO TPM; store: the blank template with one unloadable entry in no "
+                   f"BootOrder and BootNext naming it; {_EMPTY}",
+}
+
 
 def write_boot_next_probe(path: pathlib.Path, esp: dict, number: int = 0x00D0) -> dict:
     """One entry (TUR's description, for the partition `esp`) and BootNext naming it, written into the store at
@@ -341,23 +358,33 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
             entry["hyperv"] = machine.hyperv_used
             entry["balloon_device"] = bool(machine.cfg.get("balloon"))
             entry["qemu_priority"] = machine.oom
-            entry["status"] = machine.qmp.command("query-status").get("status")
-            time.sleep(8)                               # the firmware's first screen
-            picture, text = machine.screenshot("preflight", keep=True)
-            machine.key("ret")
-            entry["screen_picture"] = picture is not None
-            entry["screen_text"] = text[:200]
-            entry["screen_reads_as"] = watchdog.classify(text)
-            entry["cpu_s"] = machine.cpu_seconds()
+            text = ""
+            if machine.alive():
+                entry["status"] = machine.qmp.command("query-status").get("status")
+                time.sleep(8)                               # the firmware's first screen
+                picture, text = machine.screenshot("preflight", keep=True)
+                machine.key("ret")
+                entry["screen_picture"] = picture is not None
+                entry["screen_text"] = text[:200]
+                entry["screen_reads_as"] = watchdog.classify(text)
+                entry["cpu_s"] = machine.cpu_seconds()
             entry["alive_at_end"] = machine.alive()
-            entry["ok"] = bool(entry["alive_at_end"] and entry["status"] == "running" and entry["screen_picture"])
+            entry["ok"] = bool(entry["alive_at_end"] and entry.get("status") == "running" and entry.get("screen_picture"))
+            if tag.startswith("guest-") and not entry["alive_at_end"]:
+                # Under -no-reboot a reset by the guest's firmware ends QEMU: a FINDING (report 5.20: the harness
+                # starts the guest again on the same store), never a failure. Any other end still fails.
+                event = getattr(machine, "exit_event", lambda: None)()
+                entry["qemu_exit_event"] = event
+                if (event or {}).get("reason") == "guest-reset":
+                    entry["ok"] = True
+                    entry["finding"] = (f"the firmware reset the machine (QEMU's SHUTDOWN reason guest-reset) "
+                                        f"{(getattr(machine, 'early_exit', None) or {}).get('after_s', 'within 11')} s "
+                                        f"after its start, on a fresh store; tpm: {bool(tpm)}")
             if tag == BOOT_NEXT_TAG:
                 entry["firmware_tried"] = watchdog.firmware_lines(text)
-                if not entry["alive_at_end"]:
-                    entry["qemu_exit_reason"] = getattr(machine, "exit_reason", lambda: None)()
                 entry["ok"] = True              # what the firmware does is a finding here, never a failure
         except Exception as error:  # noqa: BLE001
-            # The BootNext machine: QEMU ending at once (a reset under -no-reboot) is a finding, not a failure.
+            # The BootNext machine: whatever happens is a finding, not a failure.
             entry["ok"] = tag == BOOT_NEXT_TAG
             entry["error"] = f"{type(error).__name__}: {error}"[-1200:]
         finally:
@@ -369,8 +396,18 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
         log = logs / "qemu.log"
         if not entry["ok"] and log.exists():
             entry["qemu.log"] = log.read_text(errors="replace")[-1500:]
+        if tag in AGAINST_TRIP_1:
+            entry["differs_from_trip_1"] = AGAINST_TRIP_1[tag]
         record["machines"][tag] = entry
         shutil.rmtree(run, ignore_errors=True)
+    # Whether these checks can show a reset that the firmware does once per fresh store (report 5.20): each guest
+    # machine starts on a fresh copy of the blank template; none has anything the firmware could start.
+    record["fresh_store_resets"] = {tag: entry.get("finding") for tag, entry in record["machines"].items()
+                                    if tag.startswith("guest-")}
+    record["fresh_store_resets_can_show"] = (
+        "a reset the firmware does on a fresh store before or without starting a boot loader, within about 11 s, "
+        "with or without a TPM; NOT one tied to starting a loader or done by Windows' boot manager or Windows "
+        "(no machine here has a loadable boot target): trip-1's guest start is the first place for those")
     if tur.get("written"):
         # What this firmware did with the store (recorded only: the entry's partition does not exist here).
         tur["after_the_firmware_ran"] = ex.tur_entry_status(ex.Experiment.vars_digest(tur_vars),

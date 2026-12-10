@@ -929,6 +929,7 @@ class Experiment:
                                   "watchdog": verdict, "timeline": str(watch.path.relative_to(self.out))}
             if not m.alive():
                 s.info["no_agent"]["qemu_exit_reason"] = m.exit_reason() or "none given (no SHUTDOWN event)"
+                s.info["no_agent"]["qemu_exit_event"] = m.exit_event()
             self.log(f"  {s.tag}: NO AGENT after {m.seconds():.0f} s; screen: {text[:200]}")
             if verdict is None and m.alive() and time.time() >= self.deadline - 1 and raise_on_budget:
                 s.info["no_agent"]["stopped_by"] = "the time budget"
@@ -1187,7 +1188,9 @@ class Experiment:
                 winvm.DEADLINE = saved
             exit_reason = m.exit_reason()
             if exit_reason:
+                # Verbatim, whatever it is (only "guest-reset" starts the guest again: end()).
                 s.info["qemu_exit_reason"] = exit_reason
+                s.info["qemu_exit_event"] = m.exit_event()
             if s.kind == "native" or (s.kind == "guest" and s.info.get("mode") == "direct"):
                 # What the disk saw last: phase final says whether it follows a power cut.
                 self.state["last_end"] = {"start": s.tag, "end": s.info.get("end"),
@@ -1243,6 +1246,60 @@ class Experiment:
         s.info["guest_store"] = record
         return record
 
+    def store_against_mirror(self, s: Session) -> dict:
+        """The session's store as it is now against the mirror of its first start (ovmfvars.diff)."""
+        mirror = getattr(s, "guest_mirror", None)
+        if mirror is None:
+            return {"not_compared": "no mirror was kept for this session"}
+        try:
+            now = s.vars_path.read_bytes()
+            return dict(ovmfvars.diff(mirror, now), sha256=hashlib.sha256(now).hexdigest()[:16])
+        except Exception as error:  # noqa: BLE001
+            return {"error": f"{type(error).__name__}: {error}"[:200]}
+
+    def rearm_guest_store(self, s: Session) -> dict:
+        """After a restart inside the guest: the store is kept as the session left it (the firmware's own variables
+        stay; the mirror kept for the final comparison stays the first start's). Only BootNext is looked at: if
+        it is still there, it is left as it is (never written twice); if the firmware spent it, it is set again
+        to Windows' entry by the same rule and exclusion, on the store as it now is; if the rule now finds none,
+        to the number chosen at the session's first start, and the record says so."""
+        record: dict = {"store_against_mirror": self.store_against_mirror(s)}
+        try:
+            data = bytearray(s.vars_path.read_bytes())
+            present = ovmfvars.boot_next(bytes(data))
+            record["boot_next_before_rearm"] = f"{present:04X}" if present is not None else "gone"
+            if present is not None:
+                record["rearmed"] = "no: BootNext was still there, left as it was"
+                return record
+            esp_guid = None
+            try:
+                esp_guid = (json.loads((pathlib.Path(s.record["state"]) / "session.json").read_text()).get("esp")
+                            or {}).get("part_guid")
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            tur = (self.state.get("tur_entry") or {}).get("number")
+            try:
+                number = int(ovmfvars.windows_entry(bytes(data), exclude=[tur] if tur else [],
+                                                    esp_guid=esp_guid)["number"], 16)
+                record["rearmed"] = f"BootNext set again to {number:04X} (the same rule, on the store as it is now)"
+            except ovmfvars.VarsError as error:
+                first = (s.info.get("guest_store") or {}).get("boot_next")
+                if not first:
+                    record["rearmed"] = f"no: the rule finds no Windows entry now ({error}) and none was chosen before"
+                    return record
+                number = int(first, 16)
+                record["rearmed"] = (f"BootNext set again to {number:04X}, the number chosen at the first start: the "
+                                     f"rule finds none now ({str(error)[:200]})")
+            ovmfvars.set_boot_next(data, number)
+            temporary = s.vars_path.with_name(s.vars_path.name + ".new")
+            temporary.write_bytes(data)
+            os.replace(temporary, s.vars_path)
+            if ovmfvars.boot_next(s.vars_path.read_bytes()) != number:
+                record["rearmed"] += "; NOT read back"
+        except Exception as error:  # noqa: BLE001  (the restart goes ahead; the record says what failed)
+            record["rearm_error"] = f"{type(error).__name__}: {error}"[:200]
+        return record
+
     def guest_store_after(self, s: Session) -> None:
         """Once the guest's QEMU has ended: the store against the mirror it started with (ovmfvars.diff): what
         Windows or the firmware added, removed or changed, whether BootNext is gone, the boot entries decoded."""
@@ -1259,30 +1316,33 @@ class Experiment:
 
     def restart_guest(self, s: Session, when: str) -> bool:
         """The guest restarted itself: under -no-reboot its QEMU ended with SHUTDOWN reason "guest-reset". Recorded
-        as such (when, after how long, the entry the firmware had loaded, the store against its mirror), then the
-        store is rebuilt with BootNext and the same guest is started again (same disk, view, TPM, identity). At
+        as such (when, after how long, QEMU's SHUTDOWN event verbatim, the entry the firmware had loaded, the store
+        against the session's mirror at that moment, BootNext present or gone), then the same guest is started
+        again (same disk, view, TPM, identity) on the SAME store: a store lives for one session, restarts
+        included, so whatever the firmware wrote once into a fresh store stays (report 5.20; rebuilding it could
+        repeat a once-per-fresh-store reset at every start). The store is only re-armed (rearm_guest_store). At
         most GUEST_RESTARTS_MAX times per session: one more is recorded, the guest is not started again, and the
         phase fails (phase_failures) with this evidence. Returns whether a new start began."""
         m = s.machine
         if s.info.get("guest_restart_limit"):
             return False                    # already at the limit: recorded once, never started again
         restarts = s.info.setdefault("guest_restarted_itself", [])
-        self.guest_store_after(s)
         early = getattr(s, "early", None)
         entry = {"when": when, "attempt": len(restarts) + 1,
                  "qemu_ended_after_s": round((m.exited_at or time.time()) - m.started, 1) if m.started else None,
-                 "qemu_exit_reason": m.exit_reason(), "agent_had_answered": bool(s.ready),
-                 "firmware_loaded": watchdog.firmware_loaded(early.samples if early is not None else []),
-                 "guest_store": s.info.pop("guest_store", None)}
+                 "qemu_exit_reason": m.exit_reason(), "qemu_exit_event": m.exit_event(),
+                 "early_exit": getattr(m, "early_exit", None), "agent_had_answered": bool(s.ready),
+                 "firmware_loaded": watchdog.firmware_loaded(early.samples if early is not None else [])}
         restarts.append(entry)
         m._after_exit()
         self.log(f"  {s.tag}: the guest restarted itself ({when}; QEMU ended after {entry['qemu_ended_after_s']} s)")
         if len(restarts) > GUEST_RESTARTS_MAX:
+            entry["store_against_mirror"] = self.store_against_mirror(s)
             s.info["guest_restart_limit"] = (f"the guest restarted itself {len(restarts)} times; not started again "
                                              f"(at most {GUEST_RESTARTS_MAX} starts again per session)")
             self.phase_failures.append(f"{s.tag}: {s.info['guest_restart_limit']}")
             return False
-        self.build_guest_store(s)
+        entry.update(self.rearm_guest_store(s))
         again = Machine(m.name, s.guest_cfg, m.out, m.run, s.tpm_dir)
         again.shots = getattr(m, "shots", 0)
         s.machine, s.ready = again, False

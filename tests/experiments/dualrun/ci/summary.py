@@ -123,28 +123,27 @@ def store_names(names) -> str:
 
 
 def guest_store_rows(sessions: list) -> list[list]:
-    """Per guest start (report 5.19, arm A): how its store was built, BootNext, the entry the firmware loaded,
-    and the store after the session against the mirror it started with; one row per attempt."""
+    """Per guest session (report 5.19, arm A; one store per session, restarts included, report 5.20): how its
+    store was built, BootNext, the entry the firmware loaded, the store after the session against the mirror of
+    its first start, and each restart with BootNext before re-arming."""
     rows = []
     for s in sessions:
-        if s.get("kind") != "guest":
+        store = s.get("guest_store")
+        if s.get("kind") != "guest" or store is None:
             continue
-        attempts = [(r.get("guest_store") or {}, r.get("firmware_loaded") or {}, f"restarted itself ({r.get('when')})")
-                    for r in s.get("guest_restarted_itself") or []]
-        if s.get("guest_store") is not None:
-            attempts.append((s["guest_store"], s.get("firmware_loaded") or {}, "last start"))
-        for store, firmware, which in attempts:
-            after = store.get("after_session") or {}
-            windows = store.get("windows_entry") or {}
-            rows.append([s.get("tag"), which, store.get("built_as"), store.get("mirror_sha256"),
-                         f"{store.get('boot_next')} {windows.get('description') or ''}".strip()
-                         if store.get("boot_next") else store.get("mirror_error"),
-                         loaded({"firmware_loaded": firmware}),
-                         after.get("boot_next_gone") if after else None,
-                         store_names(after.get("added")) if after else None,
-                         store_names(after.get("removed")) if after else None,
-                         store_names(after.get("changed")) if after else None,
-                         "boot entries changed" if after.get("boot_after") else ("same" if after else None)])
+        after = store.get("after_session") or {}
+        windows = store.get("windows_entry") or {}
+        restarts = "; ".join(f"{r.get('when')}: BootNext {r.get('boot_next_before_rearm', '?')}, "
+                             f"{r.get('rearmed') or r.get('rearm_error') or 'not started again'}"
+                             for r in s.get("guest_restarted_itself") or []) or "none"
+        rows.append([s.get("tag"), store.get("built_as"), store.get("mirror_sha256"),
+                     f"{store.get('boot_next')} {windows.get('description') or ''}".strip()
+                     if store.get("boot_next") else store.get("mirror_error"),
+                     loaded(s), after.get("boot_next_gone") if after else None,
+                     store_names(after.get("added")) if after else None,
+                     store_names(after.get("removed")) if after else None,
+                     store_names(after.get("changed")) if after else None,
+                     "boot entries changed" if after.get("boot_after") else ("same" if after else None), restarts])
     return rows
 
 
@@ -294,12 +293,12 @@ def write(out: pathlib.Path) -> None:
     store_rows = guest_store_rows(sessions)
     if store_rows:
         lines += ["## The guest's store, per guest start (report 5.19, arm A)", "",
-                  "Built before every guest start as a mirror of the stand-in PC's store, BootNext = Windows' entry; "
-                  "after the session compared with that mirror (variables added, removed, changed by Windows or "
+                  "Built before every guest session as a mirror of the stand-in PC's store, BootNext = Windows' entry, "
+                  "and kept through restarts inside the session; after the session compared with that mirror (variables added, removed, changed by Windows or "
                   "the firmware). The decoded entries are in results.json (guest_store.after_session).", ""]
-        lines += table(["Start", "Attempt", "Built as", "Mirror (SHA-256)", "BootNext (Windows' entry)",
-                        "Firmware loaded", "BootNext gone after", "Added", "Removed", "Changed", "Boot entries"],
-                       store_rows)
+        lines += table(["Start", "Built as", "Mirror (SHA-256)", "BootNext (Windows' entry)",
+                        "Firmware loaded (last start)", "BootNext gone after", "Added", "Removed", "Changed",
+                        "Boot entries", "Restarts inside the guest (BootNext before re-arming)"], store_rows)
 
     boot_state = results.get("boot_state") or []
     if boot_state:
