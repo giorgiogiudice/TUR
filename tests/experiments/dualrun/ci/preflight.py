@@ -30,6 +30,13 @@
              the stand-in PC is started once with that store (its firmware must run with
              it; the entry points at a partition the empty disk does not have, so what the
              firmware does with it afterwards is recorded, not judged).
+             BootNext (report 5.19, arm A): one entry, in no BootOrder, and BootNext naming it,
+             written into another blank copy (which has no BootOrder at all) and read back (the
+             check fails only if that write does not read back); then the guest's machine, with
+             -no-reboot as every guest start, started once: whether BootNext is gone afterwards,
+             which entries the firmware tried in what order, and whether QEMU ended by itself
+             (a reset under -no-reboot) are recorded as findings, never a failure. The other
+             guest machines run with -no-reboot too, and fail as before if QEMU does not run.
   heartbeat  (never fails the job) one heartbeat line, written to the GitHub check run
              "exp-dualrun heartbeat" (created here; its id is kept in WORK/vm/state.json for
              the phases, with this line as the first of the trail they carry on), and the host
@@ -62,7 +69,7 @@ sys.dont_write_bytecode = True
 
 import experiment as ex  # noqa: E402  (the machines' sizes, identities and the state file)
 import heartbeat  # noqa: E402
-from dualrunlib import qemu  # noqa: E402
+from dualrunlib import ovmfvars, qemu  # noqa: E402
 from winvm import Machine  # noqa: E402
 
 GIB = 1024 ** 3
@@ -205,6 +212,49 @@ def check_tpm(work: pathlib.Path, out: pathlib.Path) -> dict:
     return record
 
 
+BOOT_NEXT_TAG = "guest-boot-next"
+
+
+def write_boot_next_probe(path: pathlib.Path, esp: dict, number: int = 0x00D0) -> dict:
+    """One entry (TUR's description, for the partition `esp`) and BootNext naming it, written into the store at
+    `path` with the launcher's own writer (dualrunlib/ovmfvars.py), and read back from the file: the entry with
+    the value written, BootNext = that entry, nothing else changed (the template's blank store has no BootOrder,
+    and none is written: the entry is in no BootOrder, so a firmware that starts it first did so for BootNext).
+    `written` is False, with why, if any of that does not hold; never raises."""
+    record: dict = {"entry": f"{number:04X}", "in_boot_order": False, "written": False}
+    try:
+        original = path.read_bytes()
+        before = ovmfvars.current(original)
+        record["boot_order_before"] = ovmfvars.boot_entries(original)["boot_order"] if "BootOrder" in before \
+            else "absent"
+        value = ovmfvars.load_option(ex.TUR_ENTRY_DESCRIPTION, esp["index"], esp["part_guid"], esp["first_lba"],
+                                     esp["sectors"])
+        data = bytearray(original)
+        ovmfvars.set_variable(data, f"Boot{number:04X}", value)
+        ovmfvars.set_boot_next(data, number)
+        path.write_bytes(data)
+        back = path.read_bytes()
+        now = ovmfvars.current(back)
+    except Exception as error:  # noqa: BLE001  (ovmfvars.VarsError: not a store, or full)
+        record["error"] = f"not written: {type(error).__name__}: {error}"[:300]
+        return record
+    problems = []
+    if now.get(f"Boot{number:04X}") != value:
+        problems.append(f"Boot{number:04X} is not there with the value written")
+    if ovmfvars.boot_next(back) != number:
+        problems.append(f"BootNext does not read back as {number:04X}")
+    other = sorted(k for k in set(now) | set(before) if k not in (f"Boot{number:04X}", "BootNext")
+                   and now.get(k) != before.get(k))
+    if other:
+        problems.append(f"other variables differ: {other[:5]}")
+    if problems:
+        record["error"] = "written, but not as intended when read back: " + "; ".join(problems)
+        return record
+    record.update(written=True, boot_next=f"{number:04X}",
+                  verified="read back from the file: the entry, BootNext naming it, nothing else changed")
+    return record
+
+
 def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
     """Start QEMU five times on empty disks, each as ci/experiment.py configures it, for a few seconds."""
     import watchdog
@@ -239,9 +289,12 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
     # As Experiment.start_guest() builds TUR's guest in the phases: each with exactly one enlightenment
     # set (no fallback), no sleep states.
     has_balloon = '"hv-balloon"' in run_text("qemu-system-x86_64", "-device", "help")
+    # -no-reboot as every guest start of the harness (report 5.19): a machine whose firmware resets it before
+    # anything is started ends QEMU here and fails this check, because every guest start of the run would then
+    # end the same way. (The BootNext machine below records that as a finding instead.)
     guest = {"memory_mb": ex.GUEST_MEMORY_MB, "cpus": ex.GUEST_CPUS, "code": found["code"],
              "identity": ex.GUEST_IDENTITY, "hyperv_auto": False, "hyperv": [], "no_sleep_states": True,
-             "balloon": False, "net": {"restrict": True, "mac": ex.GUEST_MAC}, "usb_disks": []}
+             "no_reboot": True, "balloon": False, "net": {"restrict": True, "mac": ex.GUEST_MAC}, "usb_disks": []}
     machines = [
         ("install", install, "tpm-pc"),
         # Trip 1 (as guest-plain of run 48592965021): direct, no enlightenments, no memory device.
@@ -268,7 +321,14 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
     native = {k: v for k, v in install.items() if k != "cdroms"}
     native.update(vars=str(tur_vars), disk={k: v for k, v in install["disk"].items() if k != "bootindex"})
     machines.append(("pc-tur-entry", native, "tpm-pc"))
-    record: dict = {"machines": {}, "tur_entry": tur}
+    # Arm A's mechanism (report 5.19): BootNext, written into a blank copy of the template (no BootOrder: the
+    # case that stopped run 48646976259) with one entry outside any BootOrder, read back, and the guest's machine
+    # started once with it.
+    next_vars = pathlib.Path(variables("boot-next"))
+    boot_next = write_boot_next_probe(next_vars, esp)
+    machines.append((BOOT_NEXT_TAG, dict(guest, vars=str(next_vars), disk={
+        "path": str(disk), "format": "raw", "controller": "nvme", "serial": ex.GUEST_DISK_SERIAL}), None))
+    record: dict = {"machines": {}, "tur_entry": tur, "boot_next": boot_next}
     for tag, cfg, tpm in machines:
         name = f"preflight-qemu-{tag}"
         logs, run = out / "sessions" / name, work / "vm" / "run" / name
@@ -291,8 +351,14 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
             entry["cpu_s"] = machine.cpu_seconds()
             entry["alive_at_end"] = machine.alive()
             entry["ok"] = bool(entry["alive_at_end"] and entry["status"] == "running" and entry["screen_picture"])
+            if tag == BOOT_NEXT_TAG:
+                entry["firmware_tried"] = watchdog.firmware_lines(text)
+                if not entry["alive_at_end"]:
+                    entry["qemu_exit_reason"] = getattr(machine, "exit_reason", lambda: None)()
+                entry["ok"] = True              # what the firmware does is a finding here, never a failure
         except Exception as error:  # noqa: BLE001
-            entry["ok"] = False
+            # The BootNext machine: QEMU ending at once (a reset under -no-reboot) is a finding, not a failure.
+            entry["ok"] = tag == BOOT_NEXT_TAG
             entry["error"] = f"{type(error).__name__}: {error}"[-1200:]
         finally:
             try:
@@ -309,9 +375,27 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
         # What this firmware did with the store (recorded only: the entry's partition does not exist here).
         tur["after_the_firmware_ran"] = ex.tur_entry_status(ex.Experiment.vars_digest(tur_vars),
                                                             dict(tur, stage="preflight"))
-    record["ok"] = all(entry["ok"] for entry in record["machines"].values()) and bool(tur.get("written"))
+    if boot_next.get("written"):
+        # Recorded, never judged: whether the firmware spent BootNext, and which entries it tried, in order.
+        machine = record["machines"].get(BOOT_NEXT_TAG) or {}
+        try:
+            after = next_vars.read_bytes()
+            boot_next["after_the_firmware_ran"] = {
+                "boot_next_gone": "BootNext" not in ovmfvars.current(after),
+                "boot_entries": ovmfvars.boot_entries(after),
+                "firmware_tried": machine.get("firmware_tried"),
+                "tried_the_boot_next_entry_first": bool(machine.get("firmware_tried"))
+                and machine["firmware_tried"][0].get("number") == boot_next["entry"],
+                "qemu_ended_by_itself": machine.get("alive_at_end") is False or "error" in machine,
+                "qemu_exit_reason": machine.get("qemu_exit_reason")}
+        except Exception as error:  # noqa: BLE001
+            boot_next["after_the_firmware_ran"] = {"error": f"{type(error).__name__}: {error}"[:200]}
+    record["ok"] = all(entry["ok"] for entry in record["machines"].values()) and bool(tur.get("written")) \
+        and bool(boot_next.get("written"))
     if not tur.get("written"):
         record["error"] = f"TUR's firmware entry: {tur.get('error')}"
+    elif not boot_next.get("written"):
+        record["error"] = f"BootNext: {boot_next.get('error')}"
     shutil.rmtree(vm, ignore_errors=True)
     return record
 

@@ -231,6 +231,45 @@ class EarlyScreens(unittest.TestCase):
             self.assertEqual(early.seconds_to_next(15), 15)          # the window is over: back to the usual wait
 
 
+class FirmwareLine(unittest.TestCase):
+    """watchdog.firmware_loaded: which boot entry a start went through, read from the firmware's own line, against
+    real OCR text of run 48649937193 (ci/fixtures/run-48649937193-firmware-lines.json)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        path = pathlib.Path(__file__).resolve().parent / "fixtures" / "run-48649937193-firmware-lines.json"
+        cls.samples = json.loads(path.read_text())["samples"]
+
+    def test_real_ocr_lines(self):
+        for sample in self.samples:
+            found = watchdog.firmware_loaded([{"t": 3.0, "text": sample["text"]}])
+            expect = sample["expect"]
+            if expect.get("not_read"):
+                self.assertIn("not_read", found, sample["from"])
+                self.assertNotIn("number", found, sample["from"])
+            else:
+                self.assertEqual((found.get("number"), found.get("description")),
+                                 (expect["number"], expect["description"]), sample["from"])
+            if "tried" in expect:
+                self.assertEqual(found["tried"], expect["tried"], sample["from"])
+
+    def test_the_first_sample_that_names_one(self):
+        texts = [s["text"] for s in self.samples]
+        blank = [{"t": 3.0, "text": ""}, {"t": 8.3, "text": "~"}]
+        found = watchdog.firmware_loaded(blank + [{"t": 13.5, "text": texts[1]}, {"t": 18.6, "text": texts[0]}])
+        self.assertEqual((found["number"], found["at_s"]), ("0002", 13.5))
+        self.assertTrue(watchdog.firmware_loaded([])["not_read"].startswith("no early screen sample"))
+
+    def test_never_a_guess(self):
+        # A number that is not four hexadecimal digits once the usual misreadings are undone: not read.
+        found = watchdog.firmware_loaded([{"t": 3.0, "text": 'BdsDxe: loading BootX7#3 "Windows Boot Manager"'}])
+        self.assertNotIn("number", found)
+        self.assertIn("not_read", found)
+        self.assertEqual(watchdog.firmware_lines("BdsDxe: loading Boot 00l3 x")[0]["number"], "0013")
+        self.assertEqual(watchdog.firmware_lines("BdsDxe: starting Boot0003")[0]["verb"], "starting")
+
+
 class Medium(unittest.TestCase):
     FULL = "6b5d4b32" + "0" * 48 + "ede21c8e"
 

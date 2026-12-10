@@ -112,6 +112,15 @@ def end_request(command: str) -> str:
     return f'{command} 2>&1 | Out-String -OutVariable said | Out-Null; "exit=$LASTEXITCODE"; "$said".Trim()'
 
 
+# Locks the signed-in session (the agent runs in it: guest/agent.ps1), then says whether Windows' lock screen
+# process runs (report 5.19: the power button on a guest at its lock screen, ci/experiment.py states_locked_guest).
+LOCK_SCREEN = r'''
+rundll32.exe user32.dll,LockWorkStation
+Start-Sleep -Seconds 5
+"logonui=$(@(Get-Process LogonUI -ErrorAction SilentlyContinue).Count)"
+'''
+
+
 def shutdown_records(since_utc: str) -> str:
     """Windows' own record of a shutdown since `since_utc` (ISO, UTC): asked when an end request has shown
     no sign of taking effect, while the agent still answers. User32 1074 (who asked), Kernel-Power 109 (the

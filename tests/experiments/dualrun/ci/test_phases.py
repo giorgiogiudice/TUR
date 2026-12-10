@@ -164,6 +164,8 @@ def drive(case_path: str, phase: str) -> int:
                 return 3, {"refusals": [{"code": "TUR-DUALRUN-011"}], "error": "refused"}, ""
             state = work / "store" / view
             state.mkdir(parents=True, exist_ok=True)
+            (state / "session.json").write_text(json.dumps({"esp": {k: ESP[k] for k in ("index", "part_guid",
+                                                                                      "first_lba", "sectors")}}))
             return 0, {"device": f"/dev/mapper/{view}", "node": "/dev/dm-0", "state": str(state), "mode": mode,
                        "give": [3], "hide": [5], "hidden_as": "zero", "notes": []}, ""
         volume = {"index": 3, "role": "windows-data", "content": {"kind": "ntfs", "label": "Windows", "ntfs": {
@@ -178,6 +180,19 @@ def drive(case_path: str, phase: str) -> int:
             if windows_state() == "hibernated":
                 return 3, {"decision": {"refusals": [{"code": "TUR-DUALRUN-010"}], "notes": []}}, ""
             return 0, {"decision": {"refusals": [], "notes": ["clean"]}}, ""
+        if verb == "vars" and "--mirror-from" in argv:
+            # Report 5.19, arm A: the REAL launcher (tur-dualrun vars --mirror-from), on the real-format stores.
+            if knobs.get("mirror_fails"):
+                return 1, {"error": "VarsError: no Windows entry in BootOrder (stand-in)"}, "refused"
+            if "--template" not in argv:
+                argv += ["--template", str(blank)]
+            done = subprocess.run([sys.executable, "-B", str(CI.parent / "tur-dualrun"), *argv], capture_output=True,
+                                  text=True, timeout=60)
+            try:
+                value = json.loads(done.stdout)
+            except ValueError:
+                value = {"unparsed": done.stdout[-300:]}
+            return done.returncode, value, done.stderr
         if verb == "vars":
             # As the launcher's `vars`: the template with the guest's entry first.
             data = bytearray(blank.read_bytes())
@@ -248,6 +263,8 @@ def drive(case_path: str, phase: str) -> int:
             if self.machine.hello_again:              # Windows started again instead of going down
                 self.machine.hello_again = False
                 return {"ev": "hello", "boot": iso(self.machine.boot + 300)}
+            if not self.machine.alive_:               # QEMU has ended (a restart under -no-reboot)
+                return None
             if self.machine.stay:
                 return None
             if self.machine.name in knobs.get("never_ready", []):
@@ -259,6 +276,8 @@ def drive(case_path: str, phase: str) -> int:
             m = self.machine
             if script.strip() == "'alive'":
                 return "alive\n" if m.stay and m.alive_ else ""
+            if script == gs.LOCK_SCREEN:
+                return "logonui=1\n"
             if script.startswith("shutdown"):
                 script = script.split(" 2>&1")[0]          # guestscripts.end_request around the command
                 record("ends", {"machine": m.name, "how": script})
@@ -273,6 +292,14 @@ def drive(case_path: str, phase: str) -> int:
                         # As the real agent without a way to see the machine go: it waits out its timeout.
                         raise experiment.AgentError(f"no answer within {timeout:.0f} s")
                     raise experiment.AgentError(experiment.winvm.MACHINE_GONE)
+                if m.name in knobs.get("shutdown_locked", []) and " /f " not in f" {script} ":
+                    m.stay = True                           # as state-resume of run 48649937193
+                    return ("exit=1271\nshutdown : The machine is locked and cannot be shut down without the force "
+                            "option.(1271)\n")
+                if m.name in knobs.get("restart_on_end", []) and not lines(f"restarted-on-end-{m.name}"):
+                    record(f"restarted-on-end-{m.name}", True)
+                    m.alive_, m.stay, m.reason, m.exited_at = False, False, "guest-reset", time.time()
+                    return "exit=0\n"
                 if m.name in knobs.get("restart_on_shutdown", []) and not m.restarted:
                     m.restarted, m.stay, m.hello_again = True, True, True
                     return "ok\n"
@@ -340,6 +367,9 @@ def drive(case_path: str, phase: str) -> int:
             self.oom = None
             self.exited_at = None
             self.stay = self.hello_again = self.restarted = False
+            self.reason = None
+            self.firmware_text = "stand-in screen text"
+            self.shots = 0
             self.boot = BASE_EPOCH
 
         def start(self):
@@ -363,6 +393,21 @@ def drive(case_path: str, phase: str) -> int:
             ov = experiment.ovmfvars
             store = pathlib.Path(self.cfg["vars"])
             data = bytearray(store.read_bytes())
+            # As OVMF: BootNext is deleted and its entry started; without it, BootOrder's first. The firmware's
+            # line is what the stand-in screen shows (the early samples read it).
+            loaded = ov.boot_next(bytes(data))
+            if loaded is not None:
+                for v in ov.variables(bytes(data)):
+                    if v["valid"] and v["name"] == "BootNext":
+                        data[v["offset"] + 2] &= ov.VAR_DELETED
+                loaded = f"{loaded:04X}"
+            else:
+                order = ov.boot_entries(bytes(data))["boot_order"]
+                loaded = order[0] if order else None
+            if loaded:
+                description = ov.boot_entries(bytes(data))["entries"].get(loaded, {}).get("description")
+                self.firmware_text = (f"BdsDxe: loading Boot{loaded} \u201c{description}\u201d from HD (1,GPT,"
+                                      f"{ESP['part_guid'].upper()} 0x800.0x32000) /\\EFI\\Microsoft\\Boot\\bootmgfu.efi")
             count = ov.current(data).get("MTC", b"\0")[0]
             ov.set_variable(data, "MTC", bytes([count + 1]))
             if self.name in knobs.get("windows_entry_first", []):
@@ -377,12 +422,20 @@ def drive(case_path: str, phase: str) -> int:
                     pass
             store.write_bytes(data)
             experiment.winvm.LIVE.append(self)
-            record("machines", {"phase": phase, "name": self.name, "cpus": self.cfg.get("cpus"),
+            started_before = sum(1 for x in lines("machines") if x["name"] == self.name)
+            record("machines", {"phase": phase, "name": self.name, "no_reboot": bool(self.cfg.get("no_reboot")), "cpus": self.cfg.get("cpus"),
                                 "memory_mb": self.cfg.get("memory_mb"), "hyperv": flags,
                                 "hyperv_auto": bool(self.cfg.get("hyperv_auto")), "balloon": bool(self.cfg.get("balloon")),
                                 "disk": self.cfg["disk"], "uuid": (self.cfg.get("identity") or {}).get("uuid"),
                                 "tpm": str(self.tpm_dir) if self.tpm_dir else None,
                                 "mac": (self.cfg.get("net") or {}).get("mac")})
+            if started_before < (knobs.get("restart_in_guest") or {}).get(self.name, 0):
+                # The guest asks for a restart before TUR's agent speaks: under -no-reboot QEMU ends.
+                self.alive_, self.reason, self.exited_at = False, "guest-reset", time.time()
+                experiment.winvm.LIVE.remove(self)
+
+        def exit_reason(self):
+            return None if self.alive_ else self.reason
 
         def alive(self):
             return self.alive_
@@ -392,6 +445,7 @@ def drive(case_path: str, phase: str) -> int:
                 return False
             if self.alive_:
                 self.exited_at = time.time()
+                self.reason = "guest-shutdown"
             self.alive_ = False
             self._after_exit()
             return True
@@ -411,7 +465,7 @@ def drive(case_path: str, phase: str) -> int:
 
         def screenshot(self, tag, keep=True):
             record("screens", {"machine": self.name, "tag": tag})
-            return None, (knobs.get("screen_text") or {}).get(self.name, "stand-in screen text")
+            return None, (knobs.get("screen_text") or {}).get(self.name, self.firmware_text)
 
         def key(self, name):
             pass
@@ -553,9 +607,10 @@ class Phased(unittest.TestCase):
         tags = [s["tag"] for s in results["sessions"]]
         trips = ["guest-1", "native-1", "guest-2", "native-2", "guest-3", "native-3", "guest-4", "native-4",
                  "guest-5", "native-5"]
-        self.assertEqual(tags[:3 + len(trips)], ["install", "native-0", "native-0b"] + trips)
+        self.assertEqual(tags[:4 + len(trips)], ["install", "native-0", "native-0b", "native-0c"] + trips)
         for tag in ("state-prepare", "state-fast", "state-fast-anyway", "state-after-fast", "state-resume",
-                    "native-final", "guest-hv-basic", "guest-hv-full", "on-ahci", "secure-boot-enforced"):
+                    "state-locked-guest", "native-final", "guest-hv-basic", "guest-hv-full", "on-ahci",
+                    "secure-boot-enforced"):
             self.assertIn(tag, tags)
         self.assertEqual(results["meta"]["run"], "1")
         # The state file carried what the later phases need.
@@ -650,7 +705,7 @@ class Phased(unittest.TestCase):
                 self.assertEqual(s["early_screens"]["repair_screens"], [], s["tag"])
                 self.assertTrue((run.out / "sessions" / s["tag"] / "early-screens.jsonl").exists(), s["tag"])
         sessions = {s["tag"]: s for s in results["sessions"]}
-        self.assertEqual(sessions["native-1"]["facts"]["devices_changes"]["present_since"], "native-0b")
+        self.assertEqual(sessions["native-1"]["facts"]["devices_changes"]["present_since"], "native-0c")
         self.assertEqual(sessions["native-1"]["facts"]["devices_changes"]["known_since"], "guest-1")
         self.assertNotIn("pnp_events", sessions["native-1"]["facts"])
         for tag in ("native-0", "native-final"):
@@ -662,19 +717,26 @@ class Phased(unittest.TestCase):
         # Boot state after every start, attributed to that start; the manifests in their own files only.
         snapshots = results["boot_state"]
         written = "TUR wrote the guest's variables (before guest-1)"
+        # Report 5.19: the guest's store is rebuilt (and snapshotted as TUR wrote it) before EVERY guest start.
+        per_trip = [x for n in range(1, 6) for x in (f"TUR wrote the guest's variables (before guest-{n})",
+                                                    f"guest-{n}", f"native-{n}")]
         self.assertEqual([e["after"] for e in snapshots],
-                         ["installation", "native-0", "tur-entry-written", "native-0b", written] + trips
+                         ["installation", "native-0", "tur-entry-written", "native-0b", "native-0c"] + per_trip
                          + ["state-prepare", "state-fast", "state-fast-anyway", "state-after-fast", "state-resume",
-                            "native-final", "guest-hv-basic", "guest-hv-full", "on-ahci", "secure-boot-enforced"])
+                            "state-locked-guest", "native-final", "guest-hv-basic", "guest-hv-full", "on-ahci",
+                            "secure-boot-enforced"])
         by = {e["after"]: e for e in snapshots}
         self.assertEqual(by["native-0"]["since"], "installation")
-        # The guest's variables as TUR wrote them are the reference for guest-1 (run 48619184277 had none).
+        # The guest's variables as TUR wrote them are the reference for guest-1 (run 48619184277 had none): the
+        # PC's entries and BootOrder (TUR's entry first), BootNext = Windows' entry.
         self.assertTrue(by[written]["guest_vars_only"])
-        self.assertEqual(by[written]["guest_vars_boot"]["boot_order"][0], "00D0")
-        self.assertEqual((by["guest-1"]["guest_vars_since"], by["guest-1"]["guest_vars_changed"]), (written, ["MTC"]))
+        self.assertEqual(by[written]["guest_vars_boot"]["boot_order"], ["00D0", "0003", "0002", "0000"])
+        self.assertEqual(by[written]["guest_vars_boot"]["boot_next"], "0003")
+        self.assertEqual((by["guest-1"]["guest_vars_since"], by["guest-1"]["guest_vars_changed"]),
+                         (written, ["BootNext", "MTC"]))     # the firmware spent BootNext; Windows counted
         # TUR's entry: written first by native0b, in place after every start that followed.
         self.assertEqual(by["tur-entry-written"]["pc_vars_changed"], ["Boot00D0", "BootOrder"])
-        for after in ["tur-entry-written", "native-0b"] + trips + ["native-final"]:
+        for after in ["tur-entry-written", "native-0b", "native-0c"] + trips + ["native-final"]:
             self.assertEqual({k: by[after]["tur_entry"][k] for k in ("number", "exists", "same_value", "position")},
                              {"number": "00D0", "exists": True, "same_value": True, "position": 0}, after)
         self.assertNotIn("tur_entry", by["native-0"])
@@ -692,9 +754,35 @@ class Phased(unittest.TestCase):
         self.assertTrue(all(e.get("bcd_objects") == 2 for e in snapshots if e.get("since") and "esp_files" in e))
         self.assertEqual(by["guest-3"]["since"], "native-2")
         self.assertEqual((by["native-2"]["pc_vars_changed"], by["native-2"]["guest_vars_changed"]), (["MTC"], []))
-        self.assertEqual((by["guest-2"]["pc_vars_changed"], by["guest-2"]["guest_vars_changed"]), ([], ["MTC"]))
+        self.assertEqual((by["guest-2"]["pc_vars_changed"], by["guest-2"]["guest_vars_changed"]), ([], ["BootNext", "MTC"]))
         self.assertEqual((by["guest-hv-full"]["guest_vars_changed"], by["guest-hv-full"]["session_vars_changed"]),
-                         ([], ["MTC"]))                     # a protected session writes only its own copy
+                         ([], ["BootNext", "MTC"]))         # a protected session writes only its own copy
+        # Report 5.19, arm A, per guest start: the mirror, BootNext = Windows' entry (TUR's 00D0 is first in
+        # BootOrder and excluded), the entry the firmware loaded, the store after against the mirror.
+        sessions = {s["tag"]: s for s in results["sessions"]}
+        for tag in [f"guest-{n}" for n in range(1, 6)] + ["state-fast-anyway", "state-locked-guest", "guest-hv-full"]:
+            store = sessions[tag]["guest_store"]
+            self.assertTrue(store["built_as"].startswith("mirror of the stand-in PC's store"), tag)
+            self.assertEqual((store["boot_next"], store["windows_entry"]["number"], store["excluded"]),
+                             ("0003", "0003", ["00D0"]), tag)
+            self.assertEqual(sessions[tag]["firmware_loaded"]["number"], "0003", tag)
+            after = store["after_session"]
+            self.assertEqual((after["boot_next_gone"], after["added"], after["removed"], after["changed"]),
+                             (True, ["MTC"], ["BootNext"], []), tag)
+            self.assertEqual(len(store["mirror_sha256"]), 16)
+        machines_seen = run.lines("machines")
+        self.assertTrue(all(m["no_reboot"] for m in machines_seen if m["name"].startswith("guest-")))
+        self.assertFalse(any(m["no_reboot"] for m in machines_seen if m["name"].startswith("pc-")))
+        for tag, entry in (("native-0", "0003"), ("native-0b", "00D0"), ("native-0c", "00D0"), ("native-1", "00D0")):
+            self.assertEqual(sessions[tag]["firmware_loaded"]["number"], entry, tag)
+        native0c = results["scenarios"]["native0c"]
+        self.assertTrue(native0c["result"].startswith("Windows started by itself with TUR's entry first, a second"))
+        self.assertEqual((native0c["tur_entry_after"]["position"], native0c["pc_vars_changed_by_this_start"]),
+                         (0, ["MTC"]))
+        locked = states["locked_guest"]
+        self.assertTrue(locked["locked"])
+        self.assertTrue(locked["power_button_obeyed"])
+        self.assertEqual(locked["discard"]["exit"], 0)
         self.assertTrue(all(e.get("esp_changed") == [] for e in snapshots[1:] if not e.get("guest_vars_only")))
         self.assertTrue(all(read["live"] == 0 for read in run.lines("esp_reads")))   # never with a machine running
         files = sorted((run.out / "boot-state").glob("*.json"))
@@ -712,7 +800,9 @@ class Phased(unittest.TestCase):
                                  rows[0][:80])
         self.assertNotIn("Device-install events", markdown)
         self.assertIn("Boot00D0 1 of 4", markdown)
+        self.assertIn("0003 Windows Boot Manager", markdown)
         for heading in ("## Phases (one workflow step each)", "## The host while the phases ran",
+                        "## The guest's store, per guest start (report 5.19, arm A)",
                         "## Round trips (H1)", "## Boot state after each start", "## Windows' own boot records (H10)"):
             self.assertIn(heading, markdown)
         self.assertIn("0 sectors, 0 writes", markdown)
@@ -1152,6 +1242,125 @@ class Phased(unittest.TestCase):
         self.assertEqual(by["guest-1"]["bcd_firmware_display_order_after"][0], "{11111111-0000-0000-0000-000000000001}")
         self.assertNotIn("bcd_added", by["native-1"])
 
+    # -- report 5.19, arm A: shutdown on a locked Windows, restarts inside the guest, the mirror's fallback -----
+
+    def test_locked_shutdown_is_asked_again_with_force(self):
+        # As state-resume of run 48649937193: `shutdown /s /t 0` answers 1271. That answer is kept, the request is
+        # sent again with /f, Windows goes down: no power button, no power cut, no cleaning start.
+        run = self.make({"shutdown_locked": ["pc-state-resume", "guest-guest-1"]})
+        for name in ("install", "native0", "trip-1", "states", "final"):
+            self.assertEqual(run.phase(name), 0)
+        results = run.results()
+        sessions = {s["tag"]: s for s in results["sessions"]}
+        for tag in ("state-resume", "guest-1"):
+            s = sessions[tag]
+            self.assertEqual([(r["how"], r.get("exit"), r.get("command")) for r in s["end_requests"]],
+                             [("shutdown", 1271, None), ("shutdown", 0, "shutdown /s /f /t 0")], tag)
+            locked = s["locked_at_end"]
+            self.assertEqual(locked["first_answer"]["exit"], 1271)
+            self.assertIn("locked", locked["first_answer"]["printed"])
+            self.assertEqual((locked["asked_again_with"], locked["forced_answer"]["exit"]), ("shutdown /s /f /t 0", 0))
+            self.assertIsInstance(locked["seconds_from_forced_request_to_exit"], float)
+            self.assertFalse(locked["ended_by_power_cut"])
+            self.assertNotIn("forced_sent_epoch", locked)
+            self.assertNotIn("forced_off", s)
+        self.assertEqual([e["how"] for e in run.lines("ends") if e["machine"] == "pc-state-resume"],
+                         ["shutdown /s /t 0", "shutdown /s /f /t 0"])
+        states = results["scenarios"]["states"]
+        self.assertTrue(states["ends_clean"])
+        self.assertNotIn("cleaning_start", states)
+        self.assertEqual(states["shutdown_after_resume"]["locked_at_end"]["first_answer"]["exit"], 1271)
+        self.assertIn("shutdown /f at", (run.out / "results.md").read_text())
+
+    def test_guest_restart_is_started_again(self):
+        # Under -no-reboot a restart inside the guest ends QEMU (SHUTDOWN reason guest-reset): recorded, the store
+        # rebuilt with BootNext, the guest started again; once before the agent, once instead of shutting down.
+        run = self.make({"restart_in_guest": {"guest-guest-1": 1}, "restart_on_end": ["guest-guest-1"]})
+        for name in ("install", "native0", "native0b", "trip-1"):
+            self.assertEqual(run.phase(name), 0)
+        results = run.results()
+        self.assertEqual(results["phases"]["trip-1"]["status"], "ran")
+        guest = {s["tag"]: s for s in results["sessions"]}["guest-1"]
+        restarts = guest["guest_restarted_itself"]
+        self.assertEqual([r["when"] for r in restarts],
+                         ["before the agent's hello", "when asked to end (shutdown): it restarted instead"])
+        self.assertTrue(all(r["qemu_exit_reason"] == "guest-reset" for r in restarts))
+        self.assertEqual([r["agent_had_answered"] for r in restarts], [False, True])
+        # Each attempt had its own mirror and spent its BootNext; the entry it loaded is read where a sample was
+        # taken (the stand-in's first attempt ends before the first sample: "not read", never a guess).
+        for r in restarts:
+            self.assertTrue(r["guest_store"]["after_session"]["boot_next_gone"])
+        self.assertIn("not_read", restarts[0]["firmware_loaded"])
+        self.assertEqual(restarts[1]["firmware_loaded"]["number"], "0003")
+        self.assertEqual(guest["guest_store"]["boot_next"], "0003")
+        self.assertIn("verdict", guest["restart_record"])           # Windows' own record of why, read afterwards
+        self.assertEqual(len([m for m in run.lines("machines") if m["name"] == "guest-guest-1"]), 3)
+        mirrors = [c for c in run.lines("tool") if c[0] == "vars" and "--mirror-from" in c]
+        self.assertEqual(len(mirrors), 3)                              # one mirror per start of guest-1
+        self.assertTrue(results["scenarios"]["trip-1"]["h1"]["guest_reached_agent"])
+        self.assertTrue(guest["detach"]["exit"] == 0)                  # detached once, after the last start
+        self.assertEqual(len([s for s in results["sessions"] if s["tag"] == "guest-1"]), 1)
+        self.assertIn("guest restarted itself x2", (run.out / "results.md").read_text())
+
+    def test_guest_that_keeps_restarting_fails_the_phase(self):
+        run = self.make({"restart_in_guest": {"guest-guest-1": 9}})
+        for name in ("install", "native0"):
+            self.assertEqual(run.phase(name), 0)
+        self.assertEqual(run.phase("trip-1"), 1)                     # the step fails, with the evidence...
+        self.assertEqual(run.phase("trip-2"), 0)                     # ...and the next phase still runs
+        results = run.results()
+        self.assertTrue(results["phases"]["trip-1"]["status"].startswith("failed: guest-1: the guest restarted itself 3"))
+        trip = results["scenarios"]["trip-1"]
+        self.assertEqual(len(trip["guest"]["guest_restarted_itself"]), 3)
+        self.assertIn("not started again", trip["guest"]["guest_restart_limit"])
+        self.assertFalse(trip["h1"]["guest_reached_agent"])
+        self.assertTrue(trip["h1"]["native_reached_agent"])          # Windows by itself still started
+        self.assertEqual(len([m for m in run.lines("machines") if m["name"] == "guest-guest-1"]), 3)
+        self.assertEqual(run.outputs("trip-1")["harness_failed"], "yes")
+
+    def test_mirror_that_cannot_be_built_is_recorded_as_not_arm_a(self):
+        run = self.make({"mirror_fails": True})
+        for name in ("install", "native0", "trip-1"):
+            self.assertEqual(run.phase(name), 0)
+        store = {s["tag"]: s for s in run.results()["sessions"]}["guest-1"]["guest_store"]
+        self.assertIn("NOT arm A", store["built_as"])
+        self.assertIn("no Windows entry", store["mirror_error"])
+        self.assertEqual(store["fallback_entry"]["entry"], "00D0")
+
+    def test_native0c_without_turs_entry_is_not_started(self):
+        run = self.make({"fill_store": ["pc-native-0"]})
+        for name in ("install", "native0", "native0b", "native0c"):
+            self.assertEqual(run.phase(name), 0)
+        native0c = run.results()["scenarios"]["native0c"]
+        self.assertTrue(native0c["result"].startswith("not started: TUR's entry is not in place"))
+        self.assertNotIn("pc-native-0c", [m["name"] for m in run.lines("machines")])
+
+    def test_native0c_that_fails_puts_the_store_back(self):
+        run = self.make({"never_ready": ["pc-native-0c"]})
+        for name in ("install", "native0", "native0b", "native0c", "trip-1"):
+            self.assertEqual(run.phase(name), 0)
+        results, state = run.results(), run.state()
+        native0c = results["scenarios"]["native0c"]
+        self.assertEqual(native0c["restore"]["why"], "native-0c did not reach the agent")
+        self.assertTrue(native0c["restore"]["restored"])
+        self.assertTrue(native0c["result"].endswith("the trips run without the entry"))
+        self.assertEqual(state["tur_entry"]["stage"], "restored")
+        from dualrunlib import ovmfvars
+        self.assertNotIn("Boot00D0", ovmfvars.current((run.work / "vm" / "vars-pc.fd").read_bytes()))
+        tags = [s["tag"] for s in results["sessions"]]
+        self.assertEqual(tags[:6], ["install", "native-0", "native-0b", "native-0c", "native-0c-restored", "guest-1"])
+
+    def test_native0c_stopped_from_outside_keeps_the_entry(self):
+        run = self.make({"die_on_start": ["pc-native-0c"]})
+        for name in ("install", "native0", "native0b"):
+            self.assertEqual(run.phase(name), 0)
+        self.assertEqual(run.phase("native0c"), 1)
+        self.assertEqual(run.phase("trip-1"), 0)
+        results = run.results()
+        self.assertNotIn("tur_entry_restored", results["phases"]["trip-1"])
+        from dualrunlib import ovmfvars
+        self.assertIn("Boot00D0", ovmfvars.current((run.work / "vm" / "vars-pc.fd").read_bytes()))
+
     def test_remoteapp_is_never_run(self):
         run = self.make()
         self.assertEqual(run.phase("install"), 0)
@@ -1491,6 +1700,16 @@ class Preflight(unittest.TestCase):
         self.assertEqual((native["cpus"], native["memory_mb"], native["identity"]),
                          (experiment.PC_CPUS, experiment.PC_MEMORY_MB, experiment.PC_IDENTITY))
         self.assertTrue(next(m for m in started if m.name.endswith("pc-tur-entry")).tpm.name == "tpm-pc")
+        # Arm A's BootNext (report 5.19): written and read back; the guest's machine, with -no-reboot, started once
+        # with it; what the firmware did is recorded (the stand-in firmware does nothing).
+        nxt = record["boot_next"]
+        self.assertTrue(nxt["written"], nxt)
+        self.assertEqual((nxt["entry"], nxt["boot_next"], nxt["in_boot_order"]), ("00D0", "00D0", False))
+        self.assertEqual(nxt["after_the_firmware_ran"]["boot_next_gone"], False)
+        self.assertEqual(nxt["after_the_firmware_ran"]["boot_entries"]["boot_next"], "00D0")
+        self.assertTrue(by["guest-boot-next"]["no_reboot"])
+        self.assertTrue(all(cfg.get("no_reboot") for name, cfg in by.items() if name.startswith("guest-")))
+        self.assertFalse(any(cfg.get("no_reboot") for name, cfg in by.items() if not name.startswith("guest-")))
         # A template the writer cannot change fails the check (before the download, not after the installation).
         blank.write_bytes(b"\0" * 4096)
         with mock.patch.object(preflight.qemu, "firmware",
@@ -1583,7 +1802,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(fallback, table[default])
 
     def test_budget_adds_up(self):
-        """The default selection's step limits fit the default budget; all twelve fit an offered budget."""
+        """The default selection's step limits fit the default budget; all fourteen fit an offered budget."""
         import experiment
         budgets, default = self.options("budget_minutes")
         install = experiment.INSTALL_DEFAULT_MINUTES + experiment.INSTALL_EXTRA_MINUTES
@@ -1591,8 +1810,9 @@ class Workflow(unittest.TestCase):
         all_sum = install + sum(experiment.PHASE_MINUTES.values())
         self.assertEqual(default, "240")
         self.assertLessEqual(default_sum, int(default))
-        self.assertEqual(default_sum, 208)
-        self.assertLessEqual(all_sum, int(default))
+        self.assertEqual(default_sum, 223)                    # 65 + 10 + 18 + 15 (native0c) + 5 x 15 + 30 + 10
+        # All fourteen no longer fit the default budget (251): they fit the budget option 315 (job 345).
+        self.assertEqual(all_sum, 251)
         self.assertLessEqual(all_sum, max(int(b) for b in budgets))
         self.assertIn(str(all_sum if str(all_sum) in budgets else min(int(b) for b in budgets if int(b) >= all_sum)),
                       re.search(r"budget_minutes:\n\s+description: \"([^\"]*)\"", self.text).group(1))
@@ -1704,6 +1924,232 @@ class BlankTemplate(unittest.TestCase):
                                             ESP["first_lba"], ESP["sectors"])
             problems = experiment.verify_tur_entry(bytes(now), before, record["number"], expected)
             self.assertTrue(any("Boot0007" in p for p in problems), problems)
+
+    def test_boot_next_probe_in_a_store_without_any_boot_order(self):
+        # Report 5.19's preflight check, on the real shape of the blank template (no BootOrder at all).
+        import preflight
+        from dualrunlib import ovmfvars
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "vars.fd"
+            path.write_bytes(blank_store())
+            record = preflight.write_boot_next_probe(path, ESP)
+            self.assertTrue(record["written"], record)
+            self.assertEqual(record["boot_order_before"], "absent")
+            now = ovmfvars.current(path.read_bytes())
+            self.assertEqual(sorted(now), ["Boot00D0", "BootNext"])
+            self.assertEqual(ovmfvars.boot_next(path.read_bytes()), 0x00D0)
+            full = pathlib.Path(folder) / "full.fd"
+            full.write_bytes(filled(blank_store()))
+            self.assertFalse(preflight.write_boot_next_probe(full, ESP)["written"])
+
+
+def blank_store(size: int = 64 * 1024) -> bytes:
+    """The firmware's blank template as it really is: a store with NO variables, not even a BootOrder (run
+    48646976259's preflight failed on exactly this)."""
+    from dualrunlib import ovmfvars
+    data = bytearray(b"\xff" * size)
+    data[0:16] = ovmfvars.AUTH_STORE.bytes_le
+    data[16:20] = size.to_bytes(4, "little")
+    data[20], data[21] = 0x5A, 0xFE
+    data[22:28] = b"\0" * 6
+    return bytes(data)
+
+
+def filled(data: bytes) -> bytes:
+    from dualrunlib import ovmfvars
+    data = bytearray(data)
+    try:
+        for n in range(10000):
+            ovmfvars.set_variable(data, f"FILL{n}", b"\0" * 256)
+    except ovmfvars.VarsError:
+        pass
+    return bytes(data)
+
+
+# Windows' optional data as efibootmgr shows it on ordinary PCs ("WINDOWS" then BCDOBJECT={9dea862c-...}).
+# NOT read from any run (5.18 kept only a hash of the value): a stand-in, to check that the rule neither needs
+# nor stumbles over it. What a real entry may have that these stand-ins lack: other optional bytes, another
+# letter case in the path (tested below), or extra device-path nodes (refused: see test_rule_is_strict).
+WINDOWS_OPTIONAL = (b"WINDOWS\0" + bytes([1, 0, 0, 0, 0x88, 0, 0, 0, 0x78, 0, 0, 0])
+                    + "BCDOBJECT={9dea862c-5cdd-4e70-acc1-f32b344d4795}\0".encode("utf-16-le"))
+
+
+def pc_store_of_5_18() -> bytes:
+    """The stand-in PC's store as run 48649937193 left it after native-2 (5.18): two identical "Windows Boot
+    Manager" entries, 0003 and 0001, TUR's 00D0 third, the disk 0002, UiApp 0000. One entry with attributes
+    other than NV|BS|RT (0x3), so that the copy of attributes is seen."""
+    from dualrunlib import ovmfvars
+    data = bytearray(blank_store())
+    option = ovmfvars.load_option
+    wbm = option("Windows Boot Manager", ESP["index"], ESP["part_guid"], ESP["first_lba"], ESP["sectors"]) \
+        + WINDOWS_OPTIONAL
+    ovmfvars.set_variable(data, "Boot0000", option("UiApp", 1, ESP["part_guid"], 1, 1, "\\ui"))
+    ovmfvars.set_variable(data, "Boot0002", option("UEFI QEMU NVMe Ctrl PCNVME0001 1", 1, ESP["part_guid"], 1, 1,
+                                                   "\\x"), attributes=0x3)
+    ovmfvars.set_variable(data, "Boot0003", wbm)
+    ovmfvars.set_variable(data, "Boot0001", wbm)
+    ovmfvars.set_variable(data, "Boot00D0", option("Fedora", ESP["index"], ESP["part_guid"], ESP["first_lba"],
+                                                   ESP["sectors"]))
+    ovmfvars.set_variable(data, "BootOrder", bytes([3, 0, 1, 0, 0xD0, 0, 2, 0, 0, 0]))
+    ovmfvars.set_variable(data, "Timeout", b"\0\0")               # not a boot variable: never copied
+    return bytes(data)
+
+
+class MirrorStore(unittest.TestCase):
+    """dualrunlib/ovmfvars: the guest's store of arm A (report 5.19) on real-format stores."""
+
+    def setUp(self):
+        from dualrunlib import ovmfvars
+        self.ov = ovmfvars
+
+    def test_mirror_equals_the_source_with_attributes(self):
+        source = self.ov.boot_variables(pc_store_of_5_18())
+        self.assertEqual(sorted(source), ["Boot0000", "Boot0001", "Boot0002", "Boot0003", "Boot00D0", "BootOrder"])
+        self.assertEqual(source["Boot0002"][0], 0x3)
+        template = bytearray(blank_store())
+        self.ov.set_variable(template, "Boot0009", self.ov.load_option("stale", 1, ESP["part_guid"], 1, 1, "\\s"))
+        data, record = self.ov.mirror(bytes(template), source)
+        self.assertEqual(self.ov.boot_variables(bytes(data)), source)        # names, values AND attributes
+        self.assertEqual(record["template_entries_removed"], ["Boot0009"])
+        self.assertNotIn("Timeout", self.ov.current(bytes(data)))
+        # The blank template has no BootOrder (run 48646976259): the mirror's comes from the source.
+        data, _ = self.ov.mirror(blank_store(), source)
+        self.assertEqual(self.ov.boot_entries(bytes(data))["boot_order"], ["0003", "0001", "00D0", "0002", "0000"])
+        with self.assertRaises(self.ov.VarsError):
+            self.ov.mirror(blank_store(), dict(source, Boot0004=(0x27, b"x" * 8)))     # authenticated: refused
+
+    def test_boot_next_set_and_read_back(self):
+        data, record = self.ov.guest_mirror(blank_store(), self.ov.boot_variables(pc_store_of_5_18()),
+                                            exclude=["00D0"], esp_guid=ESP["part_guid"])
+        self.assertEqual(self.ov.boot_next(bytes(data)), 0x0003)
+        self.assertEqual(self.ov.current(bytes(data))["BootNext"], bytes([3, 0]))
+        self.assertEqual(self.ov.boot_entries(bytes(data))["boot_next"], "0003")
+        self.assertEqual(record["boot_next"], "0003")
+        with self.assertRaises(self.ov.VarsError):
+            self.ov.set_boot_next(bytearray(data), 0x0042)                   # no Boot0042
+        with self.assertRaises(self.ov.VarsError):
+            self.ov.set_boot_next(bytearray(data), 0x10000)
+
+    def test_the_duplicate_case_of_5_18_picks_the_first_in_boot_order(self):
+        store = pc_store_of_5_18()
+        chosen = self.ov.windows_entry(store, exclude=["00D0"])
+        self.assertEqual((chosen["number"], chosen["position"]), ("0003", 0))
+        self.assertIn("WINDOWS", chosen["optional"])
+        self.assertIn("BCDOBJECT={9dea862c-5cdd-4e70-acc1-f32b344d4795}", chosen["optional"])
+        data = bytearray(store)
+        self.ov.set_variable(data, "BootOrder", bytes([0xD0, 0, 1, 0, 3, 0, 2, 0, 0, 0]))   # TUR's first, then 0001
+        self.assertEqual(self.ov.windows_entry(bytes(data), exclude=["00D0"])["number"], "0001")
+        # Without the exclusion TUR's stand-in entry (it points at bootmgfw.efi too) would be taken: hence it.
+        self.assertEqual(self.ov.windows_entry(bytes(data))["number"], "00D0")
+
+    def test_the_rule_is_strict(self):
+        data = bytearray(blank_store())
+        option = self.ov.load_option
+        self.ov.set_variable(data, "Boot0001", option("Windows Boot Manager", 1, ESP["part_guid"], 1, 1,
+                                                      "\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI"))
+        self.ov.set_variable(data, "Boot0002", option("Windows Boot Manager", 1, ESP["part_guid"], 1, 1,
+                                                      "\\EFI\\Boot\\bootx64.efi"))
+        self.ov.set_variable(data, "BootOrder", bytes([2, 0, 1, 0]))
+        self.assertEqual(self.ov.windows_entry(bytes(data))["number"], "0001")      # letter case ignored
+        with self.assertRaises(self.ov.VarsError):                                   # another partition
+            self.ov.windows_entry(bytes(data), esp_guid="00000000-0000-4000-8000-000000000001")
+
+    def test_no_windows_entry_is_refused(self):
+        data = bytearray(blank_store())
+        self.ov.set_variable(data, "Boot0000", self.ov.load_option("UiApp", 1, ESP["part_guid"], 1, 1, "\\ui"))
+        self.ov.set_variable(data, "Boot0005", self.ov.load_option("Windows Boot Manager", 1, ESP["part_guid"], 1, 1))
+        self.ov.set_variable(data, "BootOrder", bytes([0, 0]))
+        with self.assertRaises(self.ov.VarsError) as caught:
+            self.ov.windows_entry(bytes(data))
+        self.assertIn("no Windows entry in BootOrder", str(caught.exception))
+        self.assertIn("entries outside BootOrder: 0005", str(caught.exception))
+        with self.assertRaises(self.ov.VarsError) as caught:
+            self.ov.guest_mirror(blank_store(), self.ov.boot_variables(bytes(data)))
+        # A PC store with no BootOrder at all (a blank one): refused too, and says so.
+        with self.assertRaises(self.ov.VarsError) as caught:
+            self.ov.windows_entry(blank_store())
+        self.assertIn("BootOrder is empty or absent", str(caught.exception))
+
+    def test_a_full_store_is_refused(self):
+        with self.assertRaises(self.ov.VarsError) as caught:
+            self.ov.guest_mirror(filled(blank_store()), self.ov.boot_variables(pc_store_of_5_18()), exclude=["00D0"])
+        self.assertIn("full", str(caught.exception))
+
+    def test_diff_after_a_session(self):
+        mirror, _ = self.ov.guest_mirror(blank_store(), self.ov.boot_variables(pc_store_of_5_18()), exclude=["00D0"])
+        after = bytearray(mirror)
+        for v in self.ov.variables(bytes(after)):
+            if v["valid"] and v["name"] == "BootNext":
+                after[v["offset"] + 2] &= self.ov.VAR_DELETED            # as the firmware spends it
+        self.ov.set_variable(after, "Boot0004", self.ov.load_option("Windows Boot Manager", ESP["index"],
+                                                                    ESP["part_guid"], ESP["first_lba"], ESP["sectors"]))
+        found = self.ov.diff(bytes(mirror), bytes(after))
+        self.assertEqual((found["added"], found["removed"], found["changed"], found["boot_next_gone"]),
+                         (["Boot0004"], ["BootNext"], [], True))
+        self.assertEqual((found["boot_next_before"], found["boot_next_after"]), ("0003", None))
+        self.assertIn("0004", found["boot_after"]["entries"])
+        same = self.ov.diff(bytes(mirror), bytes(mirror))
+        self.assertEqual((same["added"], same["boot_next_gone"], "boot_after" in same), ([], False, False))
+
+    def test_efivarfs_files(self):
+        # Four bytes of attributes (little-endian), then the value: synthetic files, as Linux's efivarfs shows them.
+        self.assertEqual(self.ov.parse_efivarfs(bytes([7, 0, 0, 0]) + b"abc"), (7, b"abc"))
+        with self.assertRaises(self.ov.VarsError):
+            self.ov.parse_efivarfs(b"\x07\x00")
+        source = self.ov.boot_variables(pc_store_of_5_18())
+        with tempfile.TemporaryDirectory() as folder:
+            for name, (attributes, value) in source.items():
+                pathlib.Path(folder, f"{name}-{self.ov.GLOBAL}").write_bytes(attributes.to_bytes(4, "little") + value)
+            pathlib.Path(folder, f"BootCurrent-{self.ov.GLOBAL}").write_bytes(bytes([6, 0, 0, 0, 3, 0]))
+            pathlib.Path(folder, f"Boot0007-11111111-2222-3333-4444-555555555555").write_bytes(bytes([7, 0, 0, 0, 1]))
+            read = self.ov.efivarfs_boot_variables(folder)
+        self.assertEqual(read, source)
+        self.assertEqual(self.ov.mirror(blank_store(), read)[0], self.ov.mirror(blank_store(), source)[0])
+
+
+class LauncherVars(unittest.TestCase):
+    """tur-dualrun vars --mirror-from: the launcher's own command, as the harness calls it (no root)."""
+
+    def run_vars(self, *argv):
+        done = subprocess.run([sys.executable, "-B", str(CI.parent / "tur-dualrun"), "vars", *argv],
+                              capture_output=True, text=True, timeout=60)
+        try:
+            return done.returncode, json.loads(done.stdout), done.stderr
+        except ValueError:
+            return done.returncode, {}, done.stderr
+
+    def test_mirror_mode(self):
+        from dualrunlib import ovmfvars
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            pc, template, out = folder / "pc.fd", folder / "blank.fd", folder / "guest.fd"
+            pc.write_bytes(pc_store_of_5_18())
+            template.write_bytes(blank_store())
+            session = folder / "session.json"
+            session.write_text(json.dumps({"esp": dict(ESP)}))
+            before = pc.read_bytes()
+            code, value, err = self.run_vars("--mirror-from", str(pc), "--template", str(template), "--exclude", "00D0",
+                                             "--session", str(session), "--out", str(out))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(pc.read_bytes(), before)                        # the PC's store is only read
+            self.assertEqual((value["boot_next"], value["windows_entry"]["number"], value["excluded"]),
+                             ("0003", "0003", ["00D0"]))
+            self.assertEqual(value["sha256"], __import__("hashlib").sha256(out.read_bytes()).hexdigest()[:16])
+            self.assertEqual(ovmfvars.boot_next(out.read_bytes()), 3)
+            code, value, _ = self.run_vars("--mirror-from", str(pc), "--template", str(template), "--boot-next", "0001",
+                                           "--out", str(out))
+            self.assertEqual((code, value["boot_next"]), (0, "0001"))
+            code, _, err = self.run_vars("--mirror-from", str(pc), "--template", str(template), "--out", str(pc))
+            self.assertEqual(code, 1)
+            self.assertIn("never the PC's store", err)
+            self.assertEqual(pc.read_bytes(), before)
+            empty = folder / "empty.fd"
+            empty.write_bytes(blank_store())
+            code, value, err = self.run_vars("--mirror-from", str(empty), "--template", str(template), "--out",
+                                             str(folder / "x.fd"))
+            self.assertEqual(code, 1)
+            self.assertIn("no Windows entry", value["error"])
+            self.assertFalse((folder / "x.fd").exists())
 
 
 if __name__ == "__main__":

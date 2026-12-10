@@ -61,6 +61,29 @@ class Qmp:
         except (OSError, ValueError) as error:
             raise QmpError(f"{name}: {error}")
 
+    def drain(self, timeout: float = 2.0) -> list[dict]:
+        """Once QEMU has exited: the events it sent before closing the socket (its SHUTDOWN event says why it
+        ended: 'guest-shutdown', 'guest-reset' under -no-reboot, 'host-signal', ...), added to `events`.
+        Reads until the socket closes or `timeout` passes; never raises."""
+        try:
+            self.sock.settimeout(timeout)
+            while True:
+                while b"\n" in self.buffer:
+                    line, self.buffer = self.buffer.split(b"\n", 1)
+                    try:
+                        message = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(message, dict) and "event" in message:
+                        self.events.append(message)
+                chunk = self.sock.recv(65536)
+                if not chunk:
+                    break
+                self.buffer += chunk
+        except (OSError, ValueError):
+            pass
+        return list(self.events)
+
     def hmp(self, line: str) -> str:
         return str(self.command("human-monitor-command", **{"command-line": line}))
 

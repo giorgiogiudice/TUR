@@ -105,6 +105,12 @@ def build(cfg: dict) -> list[str]:
         # No S3 and no S4: the guest cannot sleep or hibernate, and Fast Startup
         # cannot leave a hibernation image made on virtual hardware.
         args += ["-global", "ICH9-LPC.disable_s3=1", "-global", "ICH9-LPC.disable_s4=1"]
+    if cfg.get("no_reboot"):
+        # The guest (report 5.19): a restart asked for inside it ends QEMU (its SHUTDOWN event says
+        # "guest-reset") instead of going through the firmware again, where BootNext is spent and BootOrder's
+        # first entry (on a real PC TUR's own shim) would start. The launcher rebuilds the store, sets
+        # BootNext and starts again. Never for the stand-in PC: its installation restarts several times.
+        args += ["-no-reboot"]
     args += _smbios(cfg.get("identity") or {})
     for table in cfg.get("acpi_tables", []):
         args += ["-acpitable", f"file={table}"]

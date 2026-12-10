@@ -131,6 +131,56 @@ def repair_match(text: str | None) -> str | None:
     return None
 
 
+# The firmware's own line naming the boot entry it starts (edk2's BdsDxe): `BdsDxe: loading Boot0003 "Windows
+# Boot Manager" from HD(1,GPT,...)`, `BdsDxe: failed to load Boot00D0 "Fedora" from ...: Not Found`,
+# `BdsDxe: starting Boot0003 ...`. Read leniently, because tesseract reads it imperfectly (run 48649937193:
+# "BootO0D0" for Boot00D0, curly quotes): a letter that stands for a digit is read as that digit, and a number
+# that is still not four hexadecimal digits is "not read", never guessed.
+_FIRMWARE_LINE = re.compile(r"(?P<verb>failed\s*to\s*load|loading|starting)\s*:?\s*B[o0O]{2}t\s*"
+                            r"(?P<number>[0-9A-Za-z|]{4})(?=(?P<rest>.{0,120}))", re.I | re.S)
+_AS_DIGIT = str.maketrans("OoQIl|SsZz", "0001115522")
+_QUOTED = re.compile(r"^\s*[\"“”'`]+\s*([^\"“”]{1,80}?)\s*[\"“”'`]")
+
+
+def firmware_lines(text: str | None) -> list[dict]:
+    """Every boot entry the firmware's lines in this screen text name, in order: {verb, number, description}."""
+    found = []
+    for match in _FIRMWARE_LINE.finditer(text or ""):
+        number = match.group("number").translate(_AS_DIGIT).upper()
+        verb = " ".join(match.group("verb").lower().split()).replace("failedto", "failed to").replace("toload", "to load")
+        entry: dict = {"verb": "failed to load" if verb.startswith("failed") else verb, "raw": match.group(0)[:60]}
+        if re.fullmatch(r"[0-9A-F]{4}", number):
+            entry["number"] = number
+        else:
+            entry["not_read"] = f"the entry's number reads {match.group('number')!r}"
+        quoted = _QUOTED.match(match.group("rest"))
+        if quoted:
+            entry["description"] = quoted.group(1).strip()
+        found.append(entry)
+    return found
+
+
+def firmware_loaded(samples: list[dict] | None) -> dict:
+    """The entry the firmware loaded at this start, from the FIRST early screen sample whose text names one
+    (report 5.19: which entry a start went through). `loaded` is the first entry with "loading" or
+    "starting"; `tried` every entry named in that sample, failed ones included."""
+    samples = samples or []
+    for sample in samples:
+        lines = firmware_lines(sample.get("text"))
+        if not lines:
+            continue
+        loaded = next((line for line in lines if line["verb"] in ("loading", "starting")), None)
+        out = {"at_s": sample.get("t"), "tried": [f"{line['verb']} {line.get('number', '?')}" for line in lines]}
+        if loaded is None:
+            out["not_read"] = "the firmware's lines name no entry it loaded (only failed ones)"
+        elif "number" not in loaded:
+            out["not_read"] = loaded["not_read"]
+        else:
+            out.update(number=loaded["number"], description=loaded.get("description"))
+        return out
+    return {"not_read": f"no early screen sample names a boot entry ({len(samples)} samples)"}
+
+
 def classify(text: str | None) -> str | None:
     """The name of the dead end this screen text shows, or None."""
     lowered = (text or "").lower()

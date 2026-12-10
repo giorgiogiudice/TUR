@@ -1,0 +1,97 @@
+{
+ "spdx": "SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0",
+ "what": "Screen text as tesseract read it in run 48649937193 (artifact exp-dualrun-experiment): the first early screen samples of some starts, two later ones and the installation's, and two screens of the checks before the download. ci/test_watchdog.py feeds them to watchdog.firmware_loaded and firmware_lines. Nothing secret: the firmware's lines name boot entries and the EFI system partition's random GUID of that disposable installation.",
+ "samples": [
+  {
+   "from": "sessions/guest-1/early-screens.jsonl, sample 1 (t 3.0 s)",
+   "text": "BdsDxe: loading BootO0D0 “Windows Boot Manager (TUR guest)” from HD (1,GPT,0192E75B-E603-4AAS-8F36-7C ‘31 73FDACFB Ox800 .0x82000) /\\EFI\\Microsoft\\Boot\\bootmgfu",
+   "expect": {
+    "number": "00D0",
+    "description": "Windows Boot Manager (TUR guest)"
+   }
+  },
+  {
+   "from": "sessions/guest-2/early-screens.jsonl, sample 1 (t 3.0 s)",
+   "text": "BdsDxe: loading Boot0002 “Windows Boot Manager” from HD (1,GPT,0192E75B-E603-4AAS-8F36-7C3173FDACEB 0 x800.0x82000) /\\EFI\\Microsoft\\Boot\\bootmgfu.efi BdsDxe: st",
+   "expect": {
+    "number": "0002",
+    "description": "Windows Boot Manager"
+   }
+  },
+  {
+   "from": "sessions/native-0b/early-screens.jsonl, sample 1 (t 3.0 s)",
+   "text": "BdsDxe: loading Boot00D0 “Fedora” from HD (1,GPT ,.6192E75B-E603-4AAS-8F36-7C3173FDACEB . Ox800 .0x82000) / NEFIMicrosoft\\Boot\\bootmgfu.efi BdsDxe: starting Boo",
+   "expect": {
+    "number": "00D0",
+    "description": "Fedora"
+   }
+  },
+  {
+   "from": "sessions/native-1/early-screens.jsonl, sample 1 (t 3.0 s)",
+   "text": "BdsDxe: loading Boot00D0 “Fedora” from HD (1,GPT ,.6192E75B-E603-4AAS-8F36-7C3173FDACEB . Ox800 .0x82000) / NEFIMicrosoft\\Boot\\bootmgfu.efi BdsDxe: starting Boo",
+   "expect": {
+    "number": "00D0",
+    "description": "Fedora"
+   }
+  },
+  {
+   "from": "sessions/native-2/early-screens.jsonl, sample 1 (t 3.0 s)",
+   "text": "BdsDxe: loading Boot0001 “Windows Boot Manager” from HD (1,GPT,0192E75B-E603-4AAS-8F36-7C3173FDACEB 0 x800.0x82000) /\\EFI\\Microsoft\\Boot\\bootmgfu.efi BdsDxe: st",
+   "expect": {
+    "number": "0001",
+    "description": "Windows Boot Manager"
+   }
+  },
+  {
+   "from": "sessions/state-resume/early-screens.jsonl, sample 1 (t 3.0 s)",
+   "text": "BdsDxe: loading Boot0003 “Windows Boot Manager” from HD (1,GPT,0192E75B-E603-4AAS-8F36-7C3173FDACEB 0 x800.0x82000) /\\EFI\\Microsoft\\Boot\\bootmgfu.efi BdsDxe: st",
+   "expect": {
+    "number": "0003",
+    "description": "Windows Boot Manager"
+   }
+  },
+  {
+   "from": "sessions/native-0/early-screens.jsonl, sample 2 (t 8.3 s)",
+   "text": "~",
+   "expect": {
+    "not_read": true
+   }
+  },
+  {
+   "from": "sessions/guest-1/early-screens.jsonl, sample 2 (t 8.3 s)",
+   "text": "",
+   "expect": {
+    "not_read": true
+   }
+  },
+  {
+   "from": "sessions/install/early-screens.jsonl, sample 1 (t 63.3 s)",
+   "text": "Installing Windows 11",
+   "expect": {
+    "not_read": true
+   }
+  },
+  {
+   "from": "preflight.json, checks.qemu.machines.pc-tur-entry.screen_text",
+   "text": "BdsDxe: failed to load Boot00D0 “Fedora” from HD (1,GPT ,60000000-0000-4000-8000-0000000000ES . 0x800 . Ox 32000) /\\EFI\\Microsoft\\Boot\\bootmgfu.efi: Not Found BdsDxe: failed to load Boot0001 “UEFI QEM",
+   "expect": {
+    "not_read": true,
+    "tried": [
+     "failed to load 00D0",
+     "failed to load 0001"
+    ]
+   }
+  },
+  {
+   "from": "preflight.json, checks.qemu.machines.install.screen_text",
+   "text": "BdsDxe: failed to load Boot0001 “UEFI QEMU DUD-ROM QNO0003 ” from PciRoot (6x0) /Pci (Ox1F .Ox2) /Sata (Ox 1,0xFFFF 0x0): Not Found BdsDxe: failed to load Boot0002 “UEFI QEMU NUMe Ctr] PCNUMEO001 1” f",
+   "expect": {
+    "not_read": true,
+    "tried": [
+     "failed to load 0001",
+     "failed to load 0002"
+    ]
+   }
+  }
+ ]
+}

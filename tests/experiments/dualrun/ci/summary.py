@@ -108,13 +108,54 @@ def early(s: dict) -> str | None:
         f"; REPAIR: {', '.join(sorted({r['name'] for r in found}))}" if found else "; none")
 
 
+def loaded(s: dict) -> str | None:
+    """The entry the firmware loaded at this start, by its own line on the first early sample naming one."""
+    found = s.get("firmware_loaded") or {}
+    if not found:
+        return None
+    if found.get("number"):
+        return f"{found['number']} {found.get('description') or ''}".strip() + f" ({found.get('at_s')} s)"
+    return f"not read: {found.get('not_read')}"
+
+
+def store_names(names) -> str:
+    return ", ".join(names or []) or "none"
+
+
+def guest_store_rows(sessions: list) -> list[list]:
+    """Per guest start (report 5.19, arm A): how its store was built, BootNext, the entry the firmware loaded,
+    and the store after the session against the mirror it started with; one row per attempt."""
+    rows = []
+    for s in sessions:
+        if s.get("kind") != "guest":
+            continue
+        attempts = [(r.get("guest_store") or {}, r.get("firmware_loaded") or {}, f"restarted itself ({r.get('when')})")
+                    for r in s.get("guest_restarted_itself") or []]
+        if s.get("guest_store") is not None:
+            attempts.append((s["guest_store"], s.get("firmware_loaded") or {}, "last start"))
+        for store, firmware, which in attempts:
+            after = store.get("after_session") or {}
+            windows = store.get("windows_entry") or {}
+            rows.append([s.get("tag"), which, store.get("built_as"), store.get("mirror_sha256"),
+                         f"{store.get('boot_next')} {windows.get('description') or ''}".strip()
+                         if store.get("boot_next") else store.get("mirror_error"),
+                         loaded({"firmware_loaded": firmware}),
+                         after.get("boot_next_gone") if after else None,
+                         store_names(after.get("added")) if after else None,
+                         store_names(after.get("removed")) if after else None,
+                         store_names(after.get("changed")) if after else None,
+                         "boot entries changed" if after.get("boot_after") else ("same" if after else None)])
+    return rows
+
+
 def end_steps(s: dict) -> str:
     """Every end request in order, with its time and answer."""
     steps = []
     for r in s.get("end_requests") or []:
         answer = (f" exit {r['exit']}" if "exit" in r else "") + (f" ({r['answer']})" if r.get("answer") not in (None, "sent") else "") \
             + (f" error: {r['error'][:60]}" if r.get("error") else "")
-        steps.append(f"{r.get('how')} at {r.get('at_s')} s{answer}")
+        forced = " /f" if r.get("command") else ""
+        steps.append(f"{r.get('how')}{forced} at {r.get('at_s')} s{answer}")
     probe = s.get("end_probe")
     if probe:
         steps.append(f"probe at {probe.get('at_s')} s: {'going down' if probe.get('going_down') else 'no sign'}")
@@ -205,11 +246,14 @@ def write(out: pathlib.Path) -> None:
             len(facts.get("devices_with_problems") or []) if facts else None,
             device_change(facts),
             early(s),
+            loaded(s),
             s.get("tur_partition_unchanged"),
             (s.get("detach") or {}).get("partition_table", {}) and (s["detach"]["partition_table"] or {}).get("guest_changed_its_copy"),
             outside_writes(s),
             (s.get("previous_end") or {}).get("verdict") or (s.get("previous_end") or {}).get("error"),
             ("restarted, asked again" if s.get("restarted_instead") else "")
+            + (f"; guest restarted itself x{len(s['guest_restarted_itself'])}" if s.get("guest_restarted_itself") else "")
+            + ("; locked: asked again with /f" if s.get("locked_at_end") else "")
             + ("; power button not obeyed" if s.get("power_button_not_obeyed_after_s") else "")
             + ("; power button after the request" if s.get("power_button_after_request") else ""),
             end_steps(s),
@@ -219,7 +263,7 @@ def write(out: pathlib.Path) -> None:
     lines += table(["Start", "Kind", "Mode", "Identity", "TPM", "Enlightenments (asked: ran)", "Start to agent (s)", "Ended by", "End (s)", "Forced",
                     "Refusals", "Model reported", "UUID reported", "Licence status", "Grace (min)",
                     "Devices present/known", "Devices with problems", "Known devices +added/-gone",
-                    "Early screens (samples, repair)",
+                    "Early screens (samples, repair)", "Firmware loaded (its own line, first early sample)",
                     "TUR's partition unchanged", "Partition table written by guest",
                     "Writes outside Windows' partitions", "How the start before ended (Windows' record)",
                     "End anomalies", "End requests (time, answer)", "Boot state changed by this start",
@@ -246,6 +290,16 @@ def write(out: pathlib.Path) -> None:
         lines += table(["Trip", "Identity, TPM, enlightenments", "Guest closed by", "Guest to agent (s)", "Guest end (s)",
                         "Writes outside Windows' partitions", "Check-list after the guest", "Native to agent (s)",
                         "Native end (s)", "Boot drivers as the baseline", "H1 kill criterion"], rows)
+
+    store_rows = guest_store_rows(sessions)
+    if store_rows:
+        lines += ["## The guest's store, per guest start (report 5.19, arm A)", "",
+                  "Built before every guest start as a mirror of the stand-in PC's store, BootNext = Windows' entry; "
+                  "after the session compared with that mirror (variables added, removed, changed by Windows or "
+                  "the firmware). The decoded entries are in results.json (guest_store.after_session).", ""]
+        lines += table(["Start", "Attempt", "Built as", "Mirror (SHA-256)", "BootNext (Windows' entry)",
+                        "Firmware loaded", "BootNext gone after", "Added", "Removed", "Changed", "Boot entries"],
+                       store_rows)
 
     boot_state = results.get("boot_state") or []
     if boot_state:

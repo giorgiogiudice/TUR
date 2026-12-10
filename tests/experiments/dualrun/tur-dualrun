@@ -23,6 +23,9 @@ Root (the view and the layers):
 
 The person's own user:
   vars --session FILE --out FILE     guest firmware variables with a Windows boot entry
+  vars --mirror-from STORE|--mirror-efivarfs [DIR] --out FILE [--boot-next windows|HEX] [--exclude HEX]
+                                     the guest's store as a mirror of the PC's, BootNext = Windows' entry
+                                     (the PC's variables are only read, never written)
   identity                           this computer's SMBIOS strings (root for serials)
   run --config FILE --run DIR        start QEMU from a JSON description and wait
 
@@ -154,6 +157,11 @@ def cmd_esp_backup(args) -> int:
 
 
 def cmd_vars(args) -> int:
+    if args.mirror_from or args.mirror_efivarfs:
+        return cmd_vars_mirror(args)
+    if not args.session:
+        print("vars needs --session (TUR's own entry) or --mirror-from/--mirror-efivarfs", file=sys.stderr)
+        return 1
     record = json.loads(pathlib.Path(args.session).read_text())
     esp = record.get("esp")
     if not esp:
@@ -164,6 +172,47 @@ def cmd_vars(args) -> int:
     number = ovmfvars.add_windows_entry(data, esp["index"], esp["part_guid"], esp["first_lba"], esp["sectors"])
     pathlib.Path(args.out).write_bytes(data)
     print(json.dumps({"entry": number, "template": template, **ovmfvars.boot_entries(bytes(data))}, indent=2))
+    return 0
+
+
+def cmd_vars_mirror(args) -> int:
+    """The guest's store as a mirror of the PC's (report 5.19, arm A): a blank template, every `Boot####` and
+    `BootOrder` of the PC's (same numbers, values, attributes), and `BootNext` = Windows' own entry. The PC's
+    variables are only READ, from a store file (the CI harness) or from efivarfs (a real PC); the result is
+    written only to --out, a file of TUR's own, never to the firmware."""
+    out = pathlib.Path(args.out).resolve()
+    source_path = pathlib.Path(args.mirror_from).resolve() if args.mirror_from else None
+    if str(out).startswith("/sys/") or (source_path is not None and out == source_path) \
+            or (args.mirror_efivarfs and str(out).startswith(str(pathlib.Path(args.mirror_efivarfs).resolve()))):
+        print("vars: --out must be a file of TUR's own, never the PC's store or efivarfs", file=sys.stderr)
+        return 1
+    esp_guid = None
+    if args.session:
+        esp_guid = (json.loads(pathlib.Path(args.session).read_text()).get("esp") or {}).get("part_guid")
+    template = args.template or qemu.firmware()["vars_blank"]
+    try:
+        if source_path is not None:
+            source = ovmfvars.boot_variables(source_path.read_bytes())
+        else:
+            source = ovmfvars.efivarfs_boot_variables(args.mirror_efivarfs)
+        number = None if args.boot_next in (None, "windows") else int(args.boot_next, 16)
+        data, record = ovmfvars.guest_mirror(pathlib.Path(template).read_bytes(), source,
+                                             exclude=args.exclude or [], esp_guid=esp_guid, boot_next_number=number)
+    except (OSError, ValueError, ovmfvars.VarsError) as error:
+        print(json.dumps({"error": f"{type(error).__name__}: {error}"[:600]}, indent=2))
+        print(f"tur-dualrun vars: {error}", file=sys.stderr)
+        return 1
+    temporary = out.with_name(out.name + ".new")
+    temporary.write_bytes(data)
+    os.replace(temporary, out)
+    written = out.read_bytes()
+    if written != bytes(data):
+        print("tur-dualrun vars: the store does not read back as written", file=sys.stderr)
+        return 1
+    record.update(template=template, source=str(source_path) if source_path else f"efivarfs {args.mirror_efivarfs}",
+                  esp_guid=esp_guid, sha256=hashlib.sha256(written).hexdigest()[:16],
+                  **ovmfvars.boot_entries(written))
+    print(json.dumps(record, indent=2))
     return 0
 
 
@@ -271,7 +320,12 @@ def main() -> int:
     p.add_argument("--dest", required=True); p.add_argument("--manifest-only", action="store_true")
     p.set_defaults(func=cmd_esp_backup)
     p = sub.add_parser("vars")
-    p.add_argument("--session", required=True); p.add_argument("--out", required=True); p.add_argument("--template")
+    p.add_argument("--session"); p.add_argument("--out", required=True); p.add_argument("--template")
+    p.add_argument("--mirror-from", help="mirror the Boot#### and BootOrder of this store file (read only)")
+    p.add_argument("--mirror-efivarfs", nargs="?", const="/sys/firmware/efi/efivars",
+                   help="mirror those of this PC, read from efivarfs (read only; never written)")
+    p.add_argument("--boot-next", default="windows", help="'windows' (the rule in dualrunlib/ovmfvars.py) or HEX")
+    p.add_argument("--exclude", action="append", help="an entry (HEX) that is not Windows' own: TUR's")
     p.set_defaults(func=cmd_vars)
     p = sub.add_parser("identity"); p.set_defaults(func=cmd_identity)
     p = sub.add_parser("run")

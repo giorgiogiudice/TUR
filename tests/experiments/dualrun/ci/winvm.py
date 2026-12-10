@@ -251,6 +251,7 @@ class Machine:
         self.oom: dict | None = None             # QEMU's out-of-memory score and priority, as read back
         self.exited_at: float | None = None      # when QEMU was first seen to have exited (time.time())
         self.last_shot: dict = {}                # what the last screenshot cost: grab_s, ocr_s
+        self.exit_events: list[dict] = []        # QMP events read once QEMU exited (exit_reason)
 
     # -- life cycle -------------------------------------------------------
 
@@ -355,12 +356,29 @@ class Machine:
                 self.swtpm.kill()
             self.swtpm = None
 
+    def exit_reason(self) -> str | None:
+        """Why QEMU ended, by its SHUTDOWN event: 'guest-shutdown' (Windows powered off), 'guest-reset' (a
+        restart inside the guest, which ends QEMU under -no-reboot), 'host-signal', ...; None while it runs,
+        and when it sent none (a power cut: SIGKILL)."""
+        if self.alive():
+            return None
+        self._drain_events()
+        for event in reversed(self.exit_events):
+            if event.get("event") == "SHUTDOWN":
+                return str((event.get("data") or {}).get("reason") or "not given")
+        return None
+
+    def _drain_events(self) -> None:
+        if self.qmp is not None and not self.alive():
+            self.exit_events = self.qmp.drain()
+
     def _after_exit(self) -> None:
         if self in LIVE:
             LIVE.remove(self)
         for name in ("qemu.pid", "swtpm.pid"):
             (self.run / name).unlink(missing_ok=True)
         if self.qmp is not None:
+            self._drain_events()
             self.qmp.close()
             self.qmp = None
         self.agent.close()
