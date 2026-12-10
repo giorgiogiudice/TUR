@@ -3055,6 +3055,203 @@ with force can lose data. Why the power button was not obeyed on the lock
 screen is still to be measured: one guest session closed with the power
 button while locked, added to `states` or to the next trip plan.
 
+### 5.20 The next run: what was implemented
+
+Arm A of 5.19 only; arm B is not built. Commits on branch `exp/dualrun`:
+`188dff8` (harness and tests) and `69606ee` (workflow), 11 December 2026.
+Unit-tested with stand-ins, **not run**: no QEMU, no Windows, no OVMF was
+started for this. Suites: `watchdog` 24 (was 21), `heartbeat` 12, `cleanup`
+8, `phases` 69 (was 52), all passing; the synthetic job was not run (it
+needs root, loop devices and device-mapper). TUR's real tool still writes
+nothing to a real PC's firmware: the mirror only reads the PC's variables
+and writes a store file of TUR's own.
+
+**What changed, by file.**
+- `dualrunlib/ovmfvars.py`: `boot_variables` (every valid global
+  `Boot####` and `BootOrder` with its attributes); `mirror` (a fresh store
+  from the template with those, same numbers, values and attributes; a
+  `Boot####` of the template that the source lacks is marked deleted;
+  read back and compared); `set_boot_next` (16 bits, non-volatile with
+  boot-service and runtime access; refuses a number with no `Boot####`) and
+  `boot_next`; `windows_entry` (the rule below); `guest_mirror` (mirror,
+  then `BootNext` = Windows' entry); `diff` (two stores: added, removed,
+  changed, `BootNext` gone, the entries decoded when they differ);
+  `parse_efivarfs` and `efivarfs_boot_variables` (four bytes of attributes,
+  then the value; read only; not used by the run). `boot_entries` now adds,
+  only when present, an entry's optional data (length, printable text,
+  first bytes), a clear active flag, and `BootNext`.
+- `tur-dualrun vars`: `--mirror-from STORE` or `--mirror-efivarfs [DIR]`,
+  `--boot-next windows|HEX`, `--exclude HEX` (TUR's own entry). It refuses
+  to write to the source file or under efivarfs or `/sys`.
+- `dualrunlib/qemu.py`: `-no-reboot` for every guest start (never the
+  stand-in PC, whose installation restarts several times; nothing else in
+  the guest flow relied on a restart inside one QEMU process: the
+  installation runs on the stand-in PC, and the existing "Windows started
+  again instead of going down" path is the stand-in PC's). `qmp.py`,
+  `ci/winvm.py`: QEMU's `SHUTDOWN` event is read after it exited
+  (`exit_reason`: `guest-reset` is a restart inside the guest).
+- `ci/experiment.py`:
+  - **The guest's store rebuilt before every guest start** as the mirror:
+    the firmware's blank template (or a session's own, as Microsoft's keys
+    for `controller`), the PC's entries and `BootOrder`, `BootNext` =
+    Windows' entry, by the launcher's own `vars --mirror-from`. Recorded per
+    guest start in `guest_store`: how it was built, the mirror's SHA-256,
+    Windows' entry with the rule, `BootNext`, and after the session the
+    store against the mirror (`after_session`: added, removed, changed,
+    `boot_next_gone`, the entries decoded). The direct guest's store is also
+    snapshotted as written before every direct guest start (one more
+    `boot-state` file per trip), so that a rebuild is never counted as a
+    change made by a start.
+  - **The protected sessions** (`state-fast-anyway`, the new locked guest,
+    `guest-hv-*`, `controller`) get the same mirror in their own throw-away
+    file (`WORK/vm/vars-<start>.fd`, never uploaded, removed with `WORK`),
+    compared with that mirror afterwards (before: a copy of the direct
+    guest's store).
+  - **The entry the firmware loaded**, for every start, native or guest:
+    `firmware_loaded`, from the firmware's own line on the first early
+    screen sample that names an entry (`watchdog.firmware_loaded`; a digit
+    misread as a letter, as "BootO0D0" in guest-1 of run 48649937193, is
+    read as the digit; a number that still is not four hexadecimal digits is
+    "not read", never guessed).
+  - **A guest that restarts itself**: under `-no-reboot` its QEMU ends with
+    `SHUTDOWN` reason `guest-reset`. Recorded in `guest_restarted_itself`
+    (when: before the agent, after it, or instead of obeying an end
+    request; after how many seconds; the entry the firmware had loaded; the
+    store against its mirror); the store is rebuilt with `BootNext`, the
+    same guest started again and, if it had been asked to end, asked again
+    (Windows' own record of why is read first, as for the installation). At
+    most twice per session; a third restart is recorded, the guest is not
+    started again, the trip's native start still runs, and the phase's step
+    fails ("failed: … restarted itself 3 times").
+  - **Phase `native0c`** after `native0b`: one more native start with TUR's
+    entry first, the same checks (20 s, facts, a full shutdown, the
+    snapshot, the firmware variables the start wrote, the entry it loaded)
+    and the same safety net (store from before put back and verified by
+    `native-0c-restored`). Not started if TUR's entry is not in place.
+  - **Shutdown on a locked Windows**: wherever the agent is asked to end
+    Windows (`shutdown`, the Fast Startup shutdown and hibernation), an
+    answer of 1271 is kept as the measurement, the same request is sent
+    once more with `/f`, and its answer and the seconds from it to QEMU's
+    exit are kept (`locked_at_end`). The power button and the power cut stay
+    the last resort, with their limits.
+  - **`states`** keeps the answers of the shutdown after the resume
+    (`shutdown_after_resume`) and ends with **one protected guest session at
+    its lock screen** (`state-locked-guest`): only if the scenario left
+    Windows shut down cleanly and 6 minutes of the phase are left; 20 s,
+    Windows locked through the agent (`LockWorkStation`; `LogonUI` running is
+    the sign), then only the ACPI power button and 120 s; if not obeyed,
+    `shutdown` (1271 expected, then `/f`), the power cut last; the layer and
+    its store thrown away. It fits: `states` took 10.9 of its 27 usable
+    minutes in run 48649937193, this session about 2.5 to 4.5 more, and the
+    forced shutdown should save the 181.7 s before that run's power cut and
+    its cleaning start.
+- `ci/preflight.py`: before the download, one entry (TUR's description,
+  for a partition the empty disk does not have) in **no** `BootOrder` and
+  `BootNext` naming it, written into a blank copy of the template (which has
+  no `BootOrder`) and read back; the check fails only if that does not read
+  back. Then the guest's machine, with `-no-reboot`, is started once: whether
+  `BootNext` is gone, which entries the firmware tried in what order (the
+  first one is the `BootNext` entry if the firmware honoured it), and
+  whether QEMU ended by itself are recorded (`checks.qemu.boot_next`), never
+  a failure. The other guest machines of the checks also run with
+  `-no-reboot`.
+- `ci/summary.py`: a column "Firmware loaded" for every start, and a table
+  "The guest's store, per guest start" (one row per attempt: how built, the
+  mirror's hash, `BootNext`, the entry loaded, `BootNext` gone, variables
+  added, removed, changed). TUR's position in the PC's `BootOrder` after
+  every start was there already. No table for Q1 to Q6 is generated: the
+  lead judges them; the figures are in `results.json` (`boot_state[*]`:
+  `pc_vars_changed`, `tur_entry`, the BCD's display orders; `sessions[*]`:
+  `guest_store`, `firmware_loaded`, `guest_restarted_itself`) and
+  `results.md`.
+- Workflow: `native0c` is its own step with its guard and its artifact
+  `exp-dualrun-4-native0c`; the later phases are renumbered (`trip-1` is 5,
+  …, `controller` 14). Default selection: install, native0, native0b,
+  native0c, trip-1 to trip-5, states, final.
+
+**Windows' entry: what its optional data holds, and the rule used.** The
+evidence of run 48649937193 does not contain it: the boot-state files keep
+each variable's value only as a 16-digit hash, and the decoded entries only
+the description and the device path. What can be said from it: the value of
+Windows' entry (`287bcb34…`, the same for 0001, 0002 and 0003) is **not**
+the bare `HD/File` option with the same description and partition that
+TUR's writer produces (`535084f7…`), while TUR's "Fedora" and "(TUR guest)"
+entries hash exactly as that writer's output (`b8c1b09b…`, `f880df6b…`). So
+Windows' value carries something more, consistent with the `WINDOWS` and
+`BCDOBJECT=` optional data seen on ordinary PCs; two guesses at that layout
+did not reproduce the hash, so its content is **not known**. The firmware's
+own line shows `HD(1,GPT,…,0x800,0x82000)/\EFI\Microsoft\Boot\bootmgfw.efi`
+for it, so its partition node has a GPT signature. The rule therefore uses
+no marker: **the first entry in `BootOrder` whose device path is exactly a
+hard-drive node with a GPT signature for the EFI system partition (its
+partition GUID from the launcher's session) followed by
+`\EFI\Microsoft\Boot\bootmgfw.efi` (letter case ignored), excluding TUR's
+own entry by its number**; with duplicates, the first in `BootOrder`. No
+such entry: refused, with what was seen. From this run on, every snapshot
+shows the optional data of every entry that has some.
+
+**Deviations from 5.19, and why.**
+1. No optional-data marker in the rule (above).
+2. The template's own `Boot####`, if it has any, are deleted in the mirror,
+   so that the guest's boot entries equal the PC's exactly (5.19 did not
+   say).
+3. If the mirror cannot be built (no Windows entry, the store full or
+   unreadable), the guest is still started, with TUR's own entry as in runs
+   1 to 3, and `built_as` says "NOT arm A", so that H1's trips keep their
+   guest starts; such a start does not count for Q1 to Q4.
+4. Only `SHUTDOWN` reason `guest-reset` counts as a restart; QEMU ending
+   without a reason is recorded as such, not restarted. A restart after the
+   agent's hello is started again and ended, but the facts are not read
+   again.
+5. `native0c`'s limit is 15, not native0b's 18 (the safety net is about 11
+   minutes plus 3 of margin). The default selection's limits are 223 of
+   240; all fourteen phases add up to 251, no longer inside 240, inside the
+   option 315.
+6. A `native0c` step stopped from outside does not make the next phase put
+   the store back (native0b's does): the entry has started Windows once
+   already; the trips then run with it.
+7. The preflight's `BootNext` entry is in no `BootOrder`, so that the
+   firmware's first line says whether `BootNext` was honoured; and a
+   firmware reset in the other guest machines of the checks now fails the
+   checks, because every guest start of the run would end the same way.
+8. The forced request after 1271 also applies to the Fast Startup shutdown
+   (`shutdown /s /hybrid /f /t 0`) and hibernation (`shutdown /h /f`).
+9. The guest at its lock screen is a protected session at the end of
+   `states`, after the scenario's own verdicts, so that it changes neither
+   them nor the disk.
+10. Not built: the arm input (`tur_entry_path`, arm B), Q7, and any use of
+    efivarfs by the run; the `faults` scenario's launcher-killed start (not
+    in any selection) still uses the guest's store file as it finds it.
+
+No error was found in 5.18 or 5.19; neither was changed.
+
+**Dispatch.** Stage `experiment`, `terms_read` yes, `media_url` as
+default, `phases` empty (the default selection above), `budget_minutes`
+240, `install_minutes` 45. Expected length: run 48649937193's 69 minutes,
+plus `native0c` (about 2.5 with its upload) and the locked guest (about 3
+to 4.5), less the power cut and cleaning start after the resume if the
+forced shutdown works (about 4.5): **about 70 to 76 minutes**; guest
+restarts, if any, add about 1 to 3 minutes each.
+
+**Registered predictions for this run** (from 5.19, unchanged, committed
+before the run; arm A only, so Q7 does not apply).
+
+| # | Prediction | Confidence and why |
+|---|---|---|
+| Q1 | Arm A: **TUR's entry stays first in the PC's `BootOrder`, with the same value, after every start through native-final**; no `Boot####` added, removed or changed in the PC's store by any start after native-0 | Low to medium: an inference from one rule fitted to two runs |
+| Q2 | Arm A: **BCD's firmware display order unchanged across the guest sessions**: the same list of objects after every start from native-0b on. Descriptions of the firmware's own entries may change where the guest's firmware rewrites its disk entry; that is recorded, not counted against Q2 | Low: OVMF in the guest may add or remove entries of its own, which would change the order without Windows writing anything |
+| Q3 | Arm A: after each guest session the guest's store differs from the mirror only by `BootNext` gone and by the firmware's changes to its own entries; Windows adds no entry there | Low to medium, as Q1 |
+| Q4 | Every guest start loads Windows' entry (the firmware's line on the first sample names it) and `BootNext` is gone afterwards | High: standard UEFI behaviour, implemented by OVMF |
+| Q5 | native0c changes no firmware variable | Medium: native-0b changed none |
+| Q6 | H1's items as in 5.17 (ten trip starts reach the agent, no repair, only the three files, 45 drivers, 0 sectors outside) | Medium-high: 22 of 22 trip starts so far |
+
+**Kill statement** (from 5.19, unchanged). The remedy, in this form, is dead if in arm A any
+start after a guest session writes a firmware variable in the PC's store,
+or TUR's entry is not first after any start, or a guest start loads an
+entry other than Windows'. If arm A holds and arm B fails, the remedy
+depends on TUR's entry pointing at Windows' own file, which TUR's real
+entry never does, and it is not shown for the real case.
+
 ## 6. Protected, layered, controlled by P@x
 
 ### 6.1 Protected: what TUR can do for a Windows that runs on top of it
