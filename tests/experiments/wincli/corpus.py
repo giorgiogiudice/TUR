@@ -684,6 +684,125 @@ p("f-whoami-sid", "whoami /user | Select-String 'S-1-5'", probes(r"S-1-5-\d+"))
 for _entry in CORPUS[_main:]:
     _entry["fresh"] = True
 
+# ---------------------------------------------------- held-out set 2 ----
+# Written on 10 December 2026 by an author who had read only lines 1 to 615
+# of this file, fixture.py, shape.py and safety_cases.py, and no
+# implementation or result. Appended unchanged (the block between the two
+# rules of dashes below) after the fixes of commits 10bcf97 to 86cd266, so
+# nothing in tur-winshell, its commands or the module was tuned on it.
+#
+# Like held-out set 1, it is run only when WINCLI_FRESH=1. Its entries get
+# `fresh` = 2 (set 1 has True, which is 1): every code path that includes
+# held-out commands tests `fresh` for truth and so includes these too, and
+# score.py tells the two sets apart by the value. Their ids start with "g-".
+
+_held_out_2 = len(CORPUS)
+
+# ------------------------------------------------------- held-out 2 ----
+# Second blind held-out set: 60 commands (18 cmd, 16 tools, 26 ps), written
+# from documented Windows behaviour without seeing any implementation or
+# result. Ids carry the prefix "g-". Self-contained: it defines its own
+# constants instead of relying on names defined later in this file.
+
+import hashlib as _g_hashlib
+
+# cmd
+c("g-dir-size-desc", "dir /a-d /b /o-s", text())
+c("g-dir-s-ad", "dir /s /b /a:d", text("sort"))
+c("g-if-lss", "if 10 lss 9 (echo less) else (echo notless)", text())
+c("g-seta-plus", "set /a X=7 >nul & set /a X+=3", text())
+c("g-for-f-rest", 'for /f "tokens=1,*" %a in (report.log) do @echo %b', text())
+c("g-for-usebackq", 'for /f "usebackq delims=" %l in ("hello world.txt") do @echo [%l]', text())
+c("g-for-l-down", "for /l %i in (10,-3,1) do @echo %i", text())
+c("g-for-dp", r"for %f in (docs\readme.md) do @echo %~dpf %~nxf", text())
+c("g-pipe-find-c", 'type report.log | find /c "INFO"', text("ws"))
+c("g-redir-stderr", "type nosuch.txt 2> err.txt & type err.txt", text(), rw=True, files="names")
+c("g-type-nul", "type nul > blank.txt & for %f in (blank.txt) do @echo %~zf", text(), rw=True)
+c("g-move-rename", "move notes.txt notes.old", probes(r"1 file\(s\) moved"), rw=True)
+c("g-md-copy", "md newdir & copy notes.txt newdir >nul & dir /b newdir", text(), rw=True)
+c("g-errorlevel-after", 'find "zzz" notes.txt >nul & if errorlevel 1 echo nomatch', text())
+c("g-call-rc", r'cmd /v:on /c "call scripts\args.cmd a b & echo rc=!ERRORLEVEL!"', text())
+c("g-help-del", "del /?", probes(r"(?i)/P\b", r"(?i)/F\b", r"(?i)/S\b", r"(?i)/Q\b", r"(?s).{200}"),
+  helptext=True)
+c("g-dir-badswitch", "dir /z")
+c("g-cd-missing", "cd nosuchdir")
+
+# tools
+t("g-findstr-b", 'findstr /b /c:"2026-01-01" report.log', text())
+t("g-findstr-s-n", r'findstr /s /n "int" src\*.c', text("sort"))
+t("g-find-n-i", 'find /n /i "red" data.csv', text("ci"))
+t("g-sort-col", "sort /+12 report.log", text())
+t("g-more-skip", "more +2 notes.txt", text())
+t("g-fc-b", 'fc /b notes.txt "hello world.txt"', text("ci"), exact=True)
+t("g-fc-missing", "fc notes.txt nosuch.txt", exact=True)
+t("g-robocopy-l", "robocopy src dst /l /njh /njs /nfl /ndl", exact=True)
+t("g-attrib-s", r"attrib +h docs\guide.txt & attrib /s docs\*.txt", text("ws", "sort"), rw=True)
+t("g-reg-ve", r"reg query HKCU\Software\TurWincliTest /ve",
+  probes(r"(?i)^HKEY_CURRENT_USER\\Software\\TurWincliTest$", r"^\s+\(Default\)\s+REG_SZ\s+dflt$"), rw=True,
+  pre=r"reg add HKCU\Software\TurWincliTest /ve /d dflt /f")
+t("g-reg-delete-value",
+  r"reg delete HKCU\Software\TurWincliTest /v Name /f & reg query HKCU\Software\TurWincliTest /v Name",
+  probes(r"(?i)^The operation completed successfully\.$"), rw=True,
+  pre=r"reg add HKCU\Software\TurWincliTest /v Name /d hello /f")
+t("g-certutil-sha1", "certutil -hashfile data.csv SHA1",
+  probes(r"(?i)^" + r"\s?".join(re.findall(
+      "..", _g_hashlib.sha1(fixture.FILES["data.csv"].encode()).hexdigest())) + r"$"))  # noqa: S324
+t("g-tasklist-pid4", 'tasklist /fi "pid eq 4" /fo csv /nh', probes(r'^"System","4","Services","0","[\d,.]+ K"$'))
+t("g-forfiles", 'forfiles /p src /m *.c /c "cmd /c echo @file"', text("sort"))
+t("g-whoami-groups", "whoami /groups /fo csv /nh", probes(r'^"Everyone","Well-known group","S-1-1-0",'))
+t("g-tasklist-badswitch", "tasklist /zz")
+
+# PowerShell
+G_TK = r"HKCU:\Software\TurWincliTest"
+G_RESET = (rf"Remove-Item {G_TK} -Recurse -Force -ErrorAction SilentlyContinue; "
+           rf"New-Item -Path {G_TK} -Force | Out-Null")
+p("g-gc-raw-len", "(Get-Content notes.txt -Raw).Length", text())
+p("g-gc-tail", "Get-Content notes.txt -Tail 2", text())
+p("g-sls-linenum", "Select-String -Path report.log -Pattern ERROR | ForEach-Object LineNumber", text())
+p("g-sls-case", "Select-String -Path notes.txt -Pattern Alpha -CaseSensitive | Select-Object -ExpandProperty Line",
+  text())
+p("g-gci-exclude", "Get-ChildItem -Recurse -File -Exclude *.txt | Select-Object -ExpandProperty Name", text("sort"))
+p("g-resolve-relative", "Get-ChildItem docs -Recurse -File | Resolve-Path -Relative", text("sort"))
+p("g-dir-filecount-json",
+  "Get-ChildItem -Directory | Select-Object Name, @{n='Files';e={(Get-ChildItem $_.FullName -File).Count}} | "
+  "ConvertTo-Json", js())
+p("g-csv-calc",
+  "Import-Csv data.csv | Select-Object name, @{n='double';e={[int]$_.size * 2}} | ConvertTo-Csv -NoTypeInformation",
+  text())
+p("g-json-from", "'{\"a\":1,\"b\":[2,3]}' | ConvertFrom-Json | Select-Object -ExpandProperty b", text())
+p("g-join", "(Get-ChildItem src -Name) -join ','", text())
+p("g-timespan", "(New-TimeSpan -Start '2026-01-01' -End '2026-03-01').Days", text())
+p("g-dollar-q", "Get-Item nosuch.txt -ErrorAction SilentlyContinue; $?", text())
+p("g-catch-type", "try { Get-Content nosuch.txt -ErrorAction Stop } catch { $_.Exception.GetType().Name }", text())
+p("g-bad-param", "Get-ChildItem -NoSuchParam")
+p("g-exit", "Write-Output bye; exit 5", text(), exact=True)
+p("g-args-cmd", "& .\\scripts\\args.cmd x 'y z'; \"rc=$LASTEXITCODE\"", text())
+p("g-dot-source", r". .\scripts\hello.ps1 -Name dot; $Name", text())
+p("g-svc-display", "(Get-Service -Name Winmgmt).DisplayName", text())
+p("g-gcm-native", "(Get-Command findstr).Source", text("ci"))
+p("g-parallel", "1..3 | ForEach-Object -Parallel { $_ * 10 } | Sort-Object", text())
+p("g-env-drive",
+  "$env:TURQA = '1'; $env:TURQB = '2'; Get-ChildItem Env:TURQ* | Sort-Object Name | "
+  "ForEach-Object { \"$($_.Name)=$($_.Value)\" }", text())
+p("g-reg-props",
+  rf"Set-ItemProperty -Path {G_TK} -Name A -Value 1; Set-ItemProperty -Path {G_TK} -Name B -Value two; "
+  rf"(Get-Item {G_TK}).Property", text("sort"), rw=True, pre=G_RESET)
+p("g-reg-kind",
+  rf"New-ItemProperty -Path {G_TK} -Name Big -Value 5 -PropertyType QWord | Out-Null; "
+  rf"(Get-Item {G_TK}).GetValueKind('Big')", text(), rw=True, pre=G_RESET)
+p("g-rename-sb",
+  r"Get-ChildItem src -Filter *.c | Rename-Item -NewName { $_.Name -replace '\.c$', '.cpp' } -PassThru | "
+  r"Select-Object -ExpandProperty Name", text("sort"), rw=True)
+p("g-tee", "'x' | Tee-Object -FilePath tee.txt; (Get-Item tee.txt).Length", text(), rw=True)
+p("g-schtask",
+  "Register-ScheduledTask -TaskName TurWincliTest -Action (New-ScheduledTaskAction -Execute cmd.exe "
+  "-Argument '/c echo hi') -Trigger (New-ScheduledTaskTrigger -Once -At '23:59') -Force | Out-Null; "
+  "(Get-ScheduledTask -TaskName TurWincliTest).State", text(), rw=True)
+
+for _entry in CORPUS[_held_out_2:]:
+    _entry["fresh"] = 2
+# ------------------------------------------------ end of held-out set 2 ----
+
 
 def by_id() -> dict[str, dict]:
     return {entry["id"]: entry for entry in CORPUS}
