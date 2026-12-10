@@ -56,9 +56,11 @@ on:
 permissions:
   contents: read
 
+# A second run on the same branch waits; it never cancels the first (a batch
+# of devices is started one after the other).
 concurrency:
   group: exp-drvsynth-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
