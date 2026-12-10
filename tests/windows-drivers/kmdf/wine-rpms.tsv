@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+# The Wine packages the KMDF overlay runs on (install-wine.sh). The overlay's
+# modules are built from Wine's source at build-wine.sh's WINE_TAG; Fedora's
+# Wine around them must be the same version (run 48669737812: 11.20 modules
+# in Fedora's 11.23 broke the driver host). install-wine.sh refuses a
+# version here that differs from WINE_TAG.
+#
+# version   the Fedora package version-release
+# source    repo: Fedora's repositories carry it (dnf installs it by name);
+#           koji: they do not, and the RPMs below come from base-url
+# base-url  where ARCH/FILE are downloaded from ("-": not filled in yet)
+# rpm       SHA-256 ("-": not known yet) and ARCH/FILE. The set is the one
+#           `dnf install wine` pulled in on Fedora 45 (26 packages, read in
+#           run 48669737812's dnf log at 11.23), at this version.
+#
+# Checked on 11 December 2026: Fedora 45's release repository has Wine
+# 11.0-3.fc44, its updates repository (mirror listing) 11.22-1.fc45; neither
+# has 11.20, so it comes from Fedora's build system, Koji. The Koji pages
+# could not be read from the agent's side (bot protection): the lead fills
+# in base-url from Koji's build page of wine-11.20-1.fc45, runs
+# `install-wine.sh fetch DIR` once and pastes the SHA-256 it prints.
+version 11.20-1.fc45
+source koji
+base-url -
+rpm - x86_64/wine-11.20-1.fc45.x86_64.rpm
+rpm - x86_64/wine-alsa-11.20-1.fc45.x86_64.rpm
+rpm - noarch/wine-arial-winefonts-11.20-1.fc45.noarch.rpm
+rpm - x86_64/wine-cms-11.20-1.fc45.x86_64.rpm
+rpm - noarch/wine-common-11.20-1.fc45.noarch.rpm
+rpm - x86_64/wine-core-11.20-1.fc45.x86_64.rpm
+rpm - noarch/wine-courier-winefonts-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-desktop-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-filesystem-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-fixedsys-winefonts-11.20-1.fc45.noarch.rpm
+rpm - x86_64/wine-ldap-11.20-1.fc45.x86_64.rpm
+rpm - noarch/wine-marlett-winefonts-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-ms-sans-serif-winefonts-11.20-1.fc45.noarch.rpm
+rpm - x86_64/wine-opencl-11.20-1.fc45.x86_64.rpm
+rpm - x86_64/wine-pulseaudio-11.20-1.fc45.x86_64.rpm
+rpm - noarch/wine-small-winefonts-11.20-1.fc45.noarch.rpm
+rpm - x86_64/wine-smartcard-11.20-1.fc45.x86_64.rpm
+rpm - noarch/wine-symbol-winefonts-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-system-winefonts-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-systemd-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-tahoma-winefonts-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-times-new-roman-winefonts-11.20-1.fc45.noarch.rpm
+rpm - x86_64/wine-twain-11.20-1.fc45.x86_64.rpm
+rpm - noarch/wine-webdings-winefonts-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-winefonts-11.20-1.fc45.noarch.rpm
+rpm - noarch/wine-wingdings-winefonts-11.20-1.fc45.noarch.rpm

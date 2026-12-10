@@ -117,6 +117,30 @@ jobs:
           path: ${{ runner.temp }}/drvsynth-cache
           key: drvsynth-kmdf-runtime-v1-${{ hashFiles('third-party/wdf/**', 'third-party/wine-patches/**', 'tests/windows-drivers/kmdf/build-wine.sh', 'tests/windows-drivers/kmdf/build-wdf.sh', 'tests/windows-drivers/kmdf/link-wdf.sh', 'tests/windows-drivers/kmdf/implibs.sh', 'tests/windows-drivers/kmdf/incmap.py', 'tests/windows-drivers/kmdf/salgen.py') }}
 
+      # Exactly the Wine the overlay is built from (tests/windows-drivers/kmdf/
+      # install-wine.sh and wine-rpms.tsv; Fedora's updates repository moves
+      # on): about 270 MB of RPMs, downloaded once and then kept in the
+      # Actions cache under the lock file's hash.
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: wine-rpms
+        timeout-minutes: 10
+        with:
+          path: ${{ runner.temp }}/wine-rpms
+          key: wine-rpms-${{ hashFiles('tests/windows-drivers/kmdf/wine-rpms.tsv') }}
+
+      - name: Wine at the overlay's version (RPMs checked against the lock file)
+        timeout-minutes: 10
+        run: |
+          . "$BENCH/bench/ci-steptime.sh" wine-rpms
+          bash tests/windows-drivers/kmdf/install-wine.sh fetch "$RUNNER_TEMP/wine-rpms"
+
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.wine-rpms.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        with:
+          path: ${{ runner.temp }}/wine-rpms
+          key: ${{ steps.wine-rpms.outputs.cache-primary-key }}
+
       - name: The device's sealed material (the key is in this step's environment only)
         timeout-minutes: 3
         env:
@@ -219,6 +243,7 @@ jobs:
             docker run --rm --privileged --network host -e SESSIONS_SCRIPT -e SEALED \
               -v /dev:/dev -v /sys:/sys -v /run/udev:/run/udev:ro \
               -v "$GITHUB_WORKSPACE:/src:ro" -v "$D/build/artifact:/build:ro" -v "$D/run:/run/drvsynth" \
+              -v "$RUNNER_TEMP/wine-rpms:/wine-rpms:ro" \
               -v "$D/work:/work" "$FEDORA_IMAGE" bash "/src/$BENCH/bench/ci-capture.sh"
           }
           if [ "$SEALED" = true ]; then

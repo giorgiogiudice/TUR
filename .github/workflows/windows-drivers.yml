@@ -137,6 +137,29 @@ jobs:
           sudo python3 -I tests/windows-drivers/virtual-usb/usbip_devices.py show | tee "$RUNNER_TEMP/kmdf-run/evidence/devices.txt"
           [ "$(cat "$RUNNER_TEMP/kmdf-run/evidence/virtual-usb/ready")" = 2 ]
 
+      # Exactly the Wine the overlay is built from (tests/windows-drivers/kmdf/
+      # install-wine.sh and wine-rpms.tsv; Fedora's updates repository moves
+      # on): about 270 MB of RPMs, downloaded once and then kept in the
+      # Actions cache under the lock file's hash.
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: wine-rpms
+        timeout-minutes: 10
+        with:
+          path: ${{ runner.temp }}/wine-rpms
+          key: wine-rpms-${{ hashFiles('tests/windows-drivers/kmdf/wine-rpms.tsv') }}
+
+      - name: Wine at the overlay's version (RPMs checked against the lock file)
+        timeout-minutes: 10
+        run: |
+          bash tests/windows-drivers/kmdf/install-wine.sh fetch "$RUNNER_TEMP/wine-rpms"
+
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.wine-rpms.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        with:
+          path: ${{ runner.temp }}/wine-rpms
+          key: ${{ steps.wine-rpms.outputs.cache-primary-key }}
+
       - name: KMDF drivers in Fedora 45's Wine with the overlay
         env:
           KMDF_ONLY: ${{ github.event.inputs.only }}
@@ -145,6 +168,7 @@ jobs:
           docker run --rm --privileged --network host -e KMDF_ONLY \
             -v /dev:/dev -v /sys:/sys -v /run/udev:/run/udev:ro \
             -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/kmdf-binaries:/kmdf:ro" -v "$RUNNER_TEMP/kmdf-run:/work" \
+            -v "$RUNNER_TEMP/wine-rpms:/wine-rpms:ro" \
             "$FEDORA_IMAGE_PULL" bash /src/tests/windows-drivers/kmdf/kmdf-run.sh
 
       - name: Results

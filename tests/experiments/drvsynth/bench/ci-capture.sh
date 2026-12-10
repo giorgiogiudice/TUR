@@ -6,6 +6,7 @@
 # "capture"):
 #
 #   docker run --privileged --network host -e SESSIONS_SCRIPT -e SEALED -v /dev:/dev -v /sys:/sys \
+#       -v WINE_RPMS:/wine-rpms:ro \
 #       -v /run/udev:/run/udev:ro -v CHECKOUT:/src:ro -v BUILD:/build:ro \
 #       -v RUN_DIR:/run/drvsynth -v WORK:/work fedora:45@sha256:... \
 #       bash /src/tests/experiments/drvsynth/bench/ci-capture.sh
@@ -21,8 +22,13 @@ set -euo pipefail
 work=/work
 mkdir -p "${work}/evidence" "${work}/handoff"
 dnf -y --setopt=install_weak_deps=False install \
-    wine acl util-linux python3 findutils procps-ng libusb1 wireshark-cli \
+    acl util-linux python3 findutils procps-ng libusb1 wireshark-cli \
     >"${work}/evidence/dnf.log" 2>&1 || { tail -n 50 "${work}/evidence/dnf.log"; exit 1; }
+# Exactly the Wine the overlay is built from (RPMs fetched on the runner into
+# /wine-rpms), and a check of it before anything runs.
+bash /src/tests/windows-drivers/kmdf/install-wine.sh install /wine-rpms \
+    >>"${work}/evidence/dnf.log" 2>&1 || { tail -n 50 "${work}/evidence/dnf.log"; exit 1; }
+python3 -I /src/tests/windows-drivers/kmdf/wine_guard.py
 id tur >/dev/null 2>&1 || useradd -m -u 1001 tur
 {
     . /etc/os-release
