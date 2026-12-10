@@ -200,7 +200,7 @@ jobs:
       - name: Results
         if: always()
         run: |
-          sudo pkill -f "$BENCH/sealed/" || true
+          sudo pkill -f "drvsynth/[s]ealed/" || true
           sleep 2
           sudo dmesg | grep -iE 'usb|vhci' | tail -n 200 > "$D/work/evidence-dmesg.txt" || true
           sudo mkdir -p "$D/sealed-evidence"
@@ -242,7 +242,7 @@ jobs:
     needs: unit
     if: inputs.score
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -252,7 +252,25 @@ jobs:
         run: |
           python3 -I "$BENCH/bench/manifest.py" env "${DEVICE_INPUT}" >> "$GITHUB_ENV"
           echo "D=$RUNNER_TEMP/drvsynth" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/drvsynth/run" "$RUNNER_TEMP/drvsynth/score"
+          mkdir -p "$RUNNER_TEMP/drvsynth"
+
+      # Every driver under test is an untrusted program: it runs as one of
+      # these users, which cannot read the checkout or $RUNNER_TEMP (the
+      # runner's home is closed to them), cannot reach the network, and can
+      # reach only the device node (an ACL set per device by score_all.py).
+      - name: Tools, and unprivileged users without network for the drivers under test
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends python3-usb acl usbutils
+          python3 -c 'import usb, sys; print("pyusb", usb.__version__, "python", sys.version.split()[0])'
+          for u in drvsynth drvsynth-ref; do
+            sudo useradd -m -s /bin/bash "$u"
+            sudo chmod 700 "/home/$u"
+            sudo iptables -A OUTPUT -m owner --uid-owner "$u" -j REJECT
+            sudo ip6tables -A OUTPUT -m owner --uid-owner "$u" -j REJECT
+          done
+          sudo chmod o-rwx "$HOME"
 
       - name: The device's sealed material (the key is in this step's environment only)
         timeout-minutes: 3
@@ -267,73 +285,23 @@ jobs:
           sudo chown -R root:root "$BENCH/sealed"
           sudo chmod -R go-rwx "$BENCH/sealed"
 
-      - name: Tools and an unprivileged user for the drivers under test
+      # bench/score_all.py: the suite drivers on one fresh device, then each
+      # candidate on its own; one JSON per run as soon as it is scored. The
+      # batch's deadline (40 min) is below this step's limit, which is below
+      # the job's.
+      - name: Score the suite drivers and every candidate
+        timeout-minutes: 45
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends python3-usb acl usbutils
-          python3 -c 'import usb, sys; print("pyusb", usb.__version__, "python", sys.version.split()[0])'
-          sudo useradd -m -s /bin/bash drvsynth
-          # The drivers under test must not read the checkout (the sealed files).
-          sudo chmod o-rwx "$HOME"
-
-      - name: Plug in a fresh device (firmware, serial and nonces in no capture)
-        run: |
-          sudo chmod 700 "$D/run"; sudo chown root:root "$D/run"
-          mapfile -t args < <(python3 -I - "$DEVICE" <<'PY'
-          import sys
-          sys.path.insert(0, "tests/experiments/drvsynth/bench")
-          import manifest
-          print("\n".join(manifest.expand(manifest.load(sys.argv[1])["fresh_args"])))
-          PY
-          )
-          echo "fresh device: ${args[*]}"
-          sudo nohup python3 -I "$BENCH/sealed/$EMULATOR" run --log-dir "$D/run" --control "$D/run/world.sock" \
-            "${args[@]}" > "$D/emulator.out" 2>&1 &
-          for _ in $(seq 1 60); do sudo test -f "$D/run/ready" && break; sleep 1; done
-          cat "$D/emulator.out"
-          node="$(sudo python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["node"])' "$D/run/ready")"
-          sudo setfacl -m u:drvsynth:rw "${node}"
-          getfacl -p "${node}"
-          lsusb -d "$VIDPID"
-
-      - name: Drivers under test, copied where the unprivileged user can read them
-        run: |
-          sudo mkdir -p /opt/drvsynth/drivers
-          sudo cp -r "$BENCH/sealed/reference" "$BENCH/sealed/wrong" /opt/drvsynth/drivers/
-          if [ -f "$BENCH/candidates/$DEVICE/stage-b/gadget.py" ]; then
-            sudo cp -r "$BENCH/candidates/$DEVICE/stage-b" /opt/drvsynth/drivers/candidate
-            echo "CANDIDATE=1" >> "$GITHUB_ENV"
-          fi
-          sudo chown -R drvsynth:drvsynth /opt/drvsynth
-          find /opt/drvsynth -type f | sort
-
-      - name: Score the reference and the two wrong drivers
-        run: |
-          for d in reference:reference wrong-replay:wrong/replay wrong-quirks:wrong/quirks; do
-            sudo python3 -I "$BENCH/sealed/score.py" run --name "${d%%:*}" --program "/opt/drvsynth/drivers/${d#*:}/gadget.py" \
-              --run-dir "$D/run" --handoff "$BENCH/devices/$DEVICE/handoff" --out "$D/score" --user drvsynth
-          done
-
-      - name: Score the candidate
-        if: env.CANDIDATE == '1'
-        run: |
-          sudo python3 -I "$BENCH/sealed/score.py" run --name candidate --program /opt/drvsynth/drivers/candidate/gadget.py \
-            --run-dir "$D/run" --handoff "$BENCH/devices/$DEVICE/handoff" --out "$D/score" --user drvsynth
+          sudo python3 -I "$BENCH/bench/score_all.py" run --device "$DEVICE" --out "$D/score" \
+            --command-timeout 600 --budget 420 --deadline 2400
 
       - name: Results; the suite must tell the drivers apart
         if: always()
+        timeout-minutes: 3
         run: |
+          sudo pkill -f "drvsynth/[s]ealed/" || true
           sudo chown -R "$(id -u):$(id -g)" "$D/score" || true
-          for f in "$D"/score/score-*.md; do cat "$f" >> "$GITHUB_STEP_SUMMARY"; echo >> "$GITHUB_STEP_SUMMARY"; done
-          sudo python3 -I "$BENCH/sealed/score.py" validate --out "$D/score" | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Unplug
-        if: always()
-        run: |
-          sudo pkill -f "$BENCH/sealed/" || true
-          sleep 1
-          sudo cp "$D/run/emulator.log" "$D/run/commands.log" "$D/score/" 2>/dev/null || true
-          sudo chown -R "$(id -u):$(id -g)" "$D/score" || true
+          python3 -I "$BENCH/bench/score_all.py" summary --out "$D/score" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
