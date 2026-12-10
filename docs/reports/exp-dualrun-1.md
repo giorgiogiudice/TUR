@@ -1,22 +1,27 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-dualrun-1 — the person's own Windows, started inside TUR from its real partitions (experiment)
 
-> **Status (16 November 2026, second engineer): the synthetic tests pass,
-> 31 of 31 (run 43769505329); the licence terms were read and did not
-> plainly permit the experiment on a hosted runner; the owner, as
-> licensee, decided on 16 November 2026 to run it on GitHub without Remote
-> Desktop (section 2.1), and the experiment stage was dispatched.** Pull request 131. The hypotheses
-> were committed first (`01d0df6`), before any run. The first synthetic run
-> (43554037179, on `65a6280`) passed 9 of 30: a harness bug (ntfs-3g mounts
-> a volume that looks hibernated read-only, without failing) left a
-> stand-in `hiberfil.sys` stuck for every later case; fixed in `9a29ba2`.
-> The second (43753949520) found a real launcher bug: the view failed every
-> cache flush (section 3.2); fixed in `4aea64d`. The terms (runs
-> 43549695840 and 43753952778) are quoted and judged in section 2.1;
-> whether to run the evaluation on a hosted runner is the owner's decision
-> 1 (section 14). **Every number about a real Windows in this report is NOT
-> RUN.** What is measured is the launcher on synthetic volumes (section
-> 5.0).
+> **Status (10 December 2026, third engineer): the experiment stage has
+> run to the end once, run 48592965021 on `db063ef`.** Microsoft's Windows
+> 11 Enterprise evaluation was installed unattended in a virtual machine
+> standing in for a PC, started from the same disk once as TUR's guest
+> (direct, through TUR's view, TUR's partition hidden, another machine
+> identity, its own TPM), then started by itself twice more. No repair was
+> needed in either direction and Windows' own checks found nothing wrong
+> (section 5.12). **This is one round trip, not the five registered; only
+> the generic guest identity ran; the evaluation was never activated; both
+> configurations are QEMU/KVM virtual machines on a CI runner.** H1 is
+> partly supported, H8 supported for this case, H2, H6 and H10 partly;
+> H3, H4, H5, H7's criterion and H9 are not measured; nothing is killed
+> (section 1). Starting an installed Windows from its own disk in a virtual
+> machine is not new (section "Prior art"). Pull request 131. The
+> hypotheses were committed first (`01d0df6`), before any run. Earlier: the
+> synthetic tests pass, 31 of 31 (section 5.0); the licence terms were read
+> (section 2.1) and the owner, as licensee, decided on 16 November 2026 to
+> run the evaluation on GitHub without Remote Desktop. Two earlier
+> experiment runs ended without a result (43782185137: the TPM under
+> AppArmor; 48440550631: the runner was lost after about 67 minutes and
+> nothing was kept); the harness was rebuilt in between (section 5.11).
 
 ```text
 TUR DEVELOPMENT REPORT
@@ -25,7 +30,8 @@ Task ID:          exp-dualrun-1 (time-boxed research spike `dualrun`)
 Subsystem:        Windows applications (the last route: the person's own
                   Windows as a guest); storage safety; no TUR service changed
 Build ID:         not applicable: this task builds no image
-Source revision:  exp/dualrun (pull request 131)
+Source revision:  exp/dualrun (pull request 131); the experiment run of
+                  section 5.12 is on db063ef
 
 SUMMARY
 - What changed: an experiment, not a feature. A prototype launcher
@@ -44,7 +50,8 @@ SUMMARY
 FILES
 - Added: tests/experiments/dualrun/** (README with the registered
   hypotheses, tur-dualrun, dualrunlib/, guest/, ci/),
-  .github/workflows/exp-dualrun.yml, docs/reports/exp-dualrun-1.md
+  .github/workflows/exp-dualrun.yml, docs/reports/exp-dualrun-1.md,
+  docs/reports/exp-dualrun-breakthrough-draft.md (a draft for the owner)
 - Modified: none
 - Removed: none
 
@@ -58,17 +65,23 @@ TESTS
 - Unit tests: the synthetic job, no Microsoft software: **31 of 31 pass**
   (run 43769505329 on `39de56d`; 30 of 30 in 43764669843 and 43757600470
   before the dropped-write case); section 5.0
-- Integration tests: stage `experiment` dispatched after the owner's
-  decision of 16 November 2026 (section 2.1), without `remoteapp`; results
-  in section 5
+- Integration tests: stage `experiment`, run 48592965021 on `db063ef`
+  (10 December 2026, dispatched by hand, all eight phases, 37 minutes,
+  green): one native→guest→native round trip, a final native start with
+  Windows' own checks, four protected sessions; section 5.12. Earlier runs
+  43782185137 and 48440550631 ended without a result (section 5)
 - Boot tests: NOT RUN (nothing here changes TUR's boot)
-- Hardware tests: NOT RUN (no hardware runner; the owner's PC procedure is
-  section 10)
-- Performance tests: NOT RUN
+- Hardware tests: NOT RUN (no hardware runner; every "native" start is a
+  virtual machine; the owner's PC procedure is section 10)
+- Performance tests: NOT RUN (start times in section 5.12 are from nested
+  virtualisation and are not a performance measurement)
 
 DIAGNOSTICS
-- Log paths: CI artifacts exp-dualrun-synthetic, exp-dualrun-terms,
-  exp-dualrun-experiment (results.json, results.md, per-start logs)
+- Log paths: CI artifacts exp-dualrun-synthetic, exp-dualrun-terms;
+  for run 48592965021 exp-dualrun-0-checks to exp-dualrun-8-controller
+  (one per phase) and exp-dualrun-experiment (results.json, results.md,
+  host-monitor.jsonl, preflight.json, medium-check.json, facts/,
+  sessions/<start>/)
 - Diagnostic bundle path: not applicable
 - Relevant error IDs: TUR-DUALRUN-001 to -072 (experiment-local, section 3.4)
 
@@ -82,28 +95,56 @@ KNOWN LIMITATIONS
 - Section 13.
 
 NEXT SAFE ACTION
-- The owner takes decision 1 (section 14). If (b), he dispatches workflow
-  exp-dualrun on exp/dualrun with stage=experiment and terms_read=yes; the
-  next engineer fixes what the first run of the harness finds (about 6,000
-  lines that have never run against Windows) and fills section 5, H1 and
-  H2 first. If (a), a self-hosted runner on his PC or section 10's steps 1
-  to 3, which cannot write to his disk.
+- Section 5.15: three small harness changes (QEMU's priority read back
+  after it has taken; the direct session's count of writes outside
+  Windows' partitions kept; the boot partition's manifest and both
+  firmware variable stores read after every start), then one hand-started
+  run of about the same length: five round trips as registered (trips 3
+  to 5 with the PC's identity carried, trip 5 without a TPM) and the
+  `states` scenario (Fast Startup and hibernation on the real Windows,
+  against the check-list).
 ```
 
 ## The answer
 
-Not known yet. The experiment that would answer H1 (round trips without
-damage) and H2 (reliable refusals) on a real Windows, which everything else
-stands on, is written and **was not dispatched**: the evaluation's licence
-terms allow evaluation and testing in a virtual machine but not plainly on
-a hosted CI server that nobody uses (section 2.1). The launcher's own
-mechanics were measured on synthetic volumes (no Microsoft software):
-**30 of 30 cases pass** (section 5.0): every refusal fires, the view never
-exposes TUR's bytes, and layers are thrown away, kept through an interrupted
-commit, and undone byte for byte. Getting there found one launcher bug that
-would have sunk H1 for a harness reason: the first design of the view failed
-every cache flush. What can be said otherwise, from sources and from the design
-work:
+**Once, in virtual machines: yes.** In run 48592965021 (section 5.12) a
+Windows 11 installed unattended on the stand-in PC's configuration (an
+emulated NVMe disk, its own firmware variables, SMBIOS identity and TPM)
+started from the same disk as TUR's guest: directly, through TUR's
+device-mapper view, with TUR's partition hidden as zeros, a different
+machine identity, a different disk serial and its own TPM, and with no
+Hyper-V enlightenments and no memory device. It reached TUR's test agent
+in 41.4 s and shut down in 9.2 s. Windows then started by itself again
+(34.1 s, and 33.5 s at the final start). Windows' own checks found
+nothing wrong: the volume not dirty, its online scan and `chkdsk /scan`
+without problems, the same 45 boot-start drivers as before the guest
+session, both NTFS volumes clean with no hibernation data, the guest's
+copy of the partition table unchanged, TUR's partition byte-identical.
+Four more guest sessions on throw-away layers (two enlightenment sets,
+the AHCI controller, Secure Boot enforced) started in 20.7 to 23.8 s and
+were discarded without a write outside Windows' partitions.
+
+What that does **not** show, plainly: it is **one** round trip, not the
+five registered; only the generic guest identity ran, so H3's comparison
+did not happen; the evaluation was **never activated**, so nothing is
+known about what the change of machine identity does to activation; no
+Windows was hibernated or left by Fast Startup, so the check-list's main
+refusal was not tried on real Windows; no fault was injected; and both
+configurations are QEMU/KVM virtual machines on a CI runner, so **nothing
+here is a result about a real PC** (AGENTS.md). Three files on the EFI
+system partition changed between the manifest taken before the first
+native start and the one after the last (BCD, BCD.LOG, BOOTSTAT.DAT);
+the run cannot say which start changed them (section 5.12, H10). The
+installation's own shutdown turned into a restart and had to be powered
+off (section 5.13).
+
+Before that run, the launcher's own mechanics were measured on synthetic
+volumes (no Microsoft software): **31 of 31 cases pass** (section 5.0):
+every refusal fires, the view never exposes TUR's bytes, and layers are
+thrown away, kept through an interrupted commit, and undone byte for byte.
+Getting there found one launcher bug that would have sunk H1 for a harness
+reason: the first design of the view failed every cache flush. What can be
+said otherwise, from sources and from the design work:
 
 - **The idea is buildable from parts Fedora ships**, with no kernel patch and
   no change to Windows: QEMU/KVM with an emulated NVMe or AHCI disk, an Intel
@@ -126,6 +167,47 @@ work:
   sharing instead.
 - **Windows 10 cannot be tested in CI lawfully**: Microsoft no longer offers
   an evaluation of it. The owner's PC is the Windows 10 test.
+
+## Prior art, and what is new here
+
+Starting an installed Windows from its real disk or partition as a virtual
+machine is **not new**. This is common knowledge, stated here without
+sources gathered for this report: VMware Fusion and Parallels Desktop
+offered to start the Windows of a Mac's Boot Camp partition as a virtual
+machine; VirtualBox and VMware Workstation can give a virtual machine a
+physical disk, and VirtualBox's raw disk access can be limited to chosen
+partitions; handing a physical disk or partition to QEMU/KVM is a
+well-known practice among Linux users who dual-boot. Those products and
+practices also met the problems this report deals with: activation after
+a change of machine identity, a Windows left hibernated or by Fast
+Startup, and the danger of both systems using the volume at once.
+
+What this experiment adds is narrower, and only partly measured:
+
+1. **A check-list that refuses unsafe states before every start**, in
+   plain words and without an override (section 3.1). Measured on
+   synthetic volumes (31 of 31); on real Windows only the "may start"
+   answer was seen (a fully shut down Windows passed six times, on three
+   different disk states: after native-0, after the guest session and
+   after the final native start); the
+   refusals of a hibernated or Fast Startup Windows are not yet tried on
+   real Windows.
+2. **A view that gives Windows only its own partitions** and hides TUR's
+   as zeros, with the partition table a private copy and writes outside
+   Windows' partitions counted (sections 3.2, 3.2.1). Measured on
+   synthetic volumes, and in one direct and four protected sessions of a
+   real Windows (section 5.12).
+3. **A protected mode on a throw-away layer** over the real partitions
+   opened read-only (section 6). Discard measured four times on real
+   Windows after ordinary sessions; commit, undo and a destructive session
+   measured only on synthetic volumes.
+4. **A measured round trip with integrity checks on both sides**: Windows'
+   own disk checks, boot-start drivers, every file of the EFI system
+   partition, the firmware entries, TUR's partition hashed (section 5.12).
+   One round trip so far.
+
+None of these is claimed as a first. The claim is the combination,
+checked by measurement, and so far only in virtual machines.
 
 ## The experience
 
@@ -441,16 +523,16 @@ during the first hours; nothing had run.
 
 | | Hypothesis | Kill criterion | Result |
 |---|---|---|---|
-| H1 | A natively installed Windows starts unmodified as a guest from the same disk and natively again, repeatedly | Repair needed in either direction | **NOT RUN** |
-| H2 | Reliable refusals; the guest gets only Windows' partitions; a kill leaves Windows no worse than a power cut | A state that must be refused is accepted; a byte outside the given partitions changes; damage Windows cannot repair itself | Synthetic part **passed** (run 43757600470, 30 of 30: every refusal, the view, TUR's partition untouched; section 5.0); real-Windows part and kills **NOT RUN** |
-| H3 | Identity can be carried; with it Windows reports fewer changes | none (decides only the explanation) | **NOT RUN** |
-| H4 | Memory return, USB hand-over and clean shutdown with built-in drivers | None of them possible without added drivers | **NOT RUN** |
-| H5 | Each Windows application as its own host window: (a) RemoteApp, (b) TUR's own helper | (a) no separate windows; (b) hidden content cannot be obtained without Remote Desktop | **NOT RUN** |
-| H6 | Protected sessions: discard leaves every byte; commit is seen natively; interrupted commit completes; undo; repair from outside | A discarded session changes a byte, or a kept one needs repair | Synthetic part **passed** (run 43757600470: discard byte-identical; interrupted commit completed; undo byte-identical; undo refused after a change); real-Windows part **NOT RUN** |
-| H7 | The guest's start fits a budget; a saved guest can be resumed | No controller Windows starts from can be saved | **NOT RUN** |
-| H8 | Letters and labels unchanged in the guest; TUR's partition has no letter | Any differs | **NOT RUN** |
-| H9 | The same files both ways, the volume clean both times | A write missing, or the volume dirty or damaged | **NOT RUN** |
-| H10 | After guest sessions Windows by itself is unchanged: speed, boot drivers, boot files, firmware entry | A boot-critical change | **NOT RUN** |
+| H1 | A natively installed Windows starts unmodified as a guest from the same disk and natively again, repeatedly | Repair needed in either direction | **Partly supported** (run 48592965021, section 5.12): one round trip on NVMe, no repair either way, Windows' checks clean after; H1x: started on AHCI (on a layer) without repair. "Repeatedly" (five trips) **not measured** |
+| H2 | Reliable refusals; the guest gets only Windows' partitions; a kill leaves Windows no worse than a power cut | A state that must be refused is accepted; a byte outside the given partitions changes; damage Windows cannot repair itself | **Partly.** Synthetic part passed (31 of 31, section 5.0). Real Windows: the guest got partitions 1 to 5 and never TUR's (five sessions, TUR's partition hashed unchanged each time, no write outside Windows' partitions in the four counted sessions); no false refusal of a shut-down Windows. Refusals of real hibernated or Fast Startup volumes, and kills: **not measured** |
+| H3 | Identity can be carried; with it Windows reports fewer changes | none (decides only the explanation) | **Not measured**: only the generic identity ran; the evaluation was never activated |
+| H4 | Memory return, USB hand-over and clean shutdown with built-in drivers | None of them possible without added drivers | **Not measured** (the memory device was present and Windows started with it; nothing was reclaimed; shutdown was asked inside Windows by TUR's agent, not from outside) |
+| H5 | Each Windows application as its own host window: (a) RemoteApp, (b) TUR's own helper | (a) no separate windows; (b) hidden content cannot be obtained without Remote Desktop | **Not measured** in the guest; (a) excluded for good by the owner's licence decision; (b) see section 7.2 (`inwin`, not a guest) |
+| H6 | Protected sessions: discard leaves every byte; commit is seen natively; interrupted commit completes; undo; repair from outside | A discarded session changes a byte, or a kept one needs repair | Synthetic part passed (section 5.0). Real Windows: **(1) partly**: four ordinary sessions discarded, the disk's state token unchanged, no write outside Windows' partitions; no destructive change, no whole-disk hash, no native start after. (2) to (5) **not measured** |
+| H7 | The guest's start fits a budget; a saved guest can be resumed | No controller Windows starts from can be saved | **Not measured** against its criterion: cold starts in CI recorded (41.4 s first guest start, 20.7 to 23.8 s later ones; nested virtualisation); saved state not run |
+| H8 | Letters and labels unchanged in the guest; TUR's partition has no letter | Any differs | **Supported for this case**: C: "Windows" and D: "Data" in every start, native and guest, NVMe and AHCI; TUR's partition listed without a letter. "Not offered for formatting" not measured |
+| H9 | The same files both ways, the volume clean both times | A write missing, or the volume dirty or damaged | **Not measured** |
+| H10 | After guest sessions Windows by itself is unchanged: speed, boot drivers, boot files, firmware entry | A boot-critical change | **Partly**: not slower, the same boot-start drivers, the Windows Boot Manager firmware entry present; three boot files changed and the run cannot say by which start; no sign that a native start depends on anything the guest session left |
 
 ## 2. A real Windows in CI, lawfully
 
@@ -462,7 +544,7 @@ on 14 November 2026.
 | Does Microsoft publish an evaluation of Windows 11? | Yes: Windows 11 Enterprise, version 26H2, 90 days; also Enterprise LTSC 2024. "Register, then download and install the full-featured software for a 90-day evaluation." No product key. "Designed for IT professionals" | [S1], [S2] |
 | Can CI fetch it from Microsoft's own server by a stable link? | Yes. The download page lists `go.microsoft.com/fwlink` links per language; the English x64 one redirects (302) to `software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso`. The registration form is on another page and is not enforced by the link | [S1]; a HEAD request, 14 November |
 | Size | 8,225,329,152 bytes (7.66 GiB), range requests accepted, last modified 17 September 2026 | the same request |
-| Its terms for automated testing | **Read (section 2.1); not plainly permitted, so the experiment was not dispatched.** The page does not publish the evaluation's licence terms; they are inside the medium. Stage `terms` (run 43549695840) took them out of it | [S1], [S3], run 43549695840 |
+| Its terms for automated testing | **Read (section 2.1); not plainly permitted, so the experiment was not dispatched until the owner, as licensee, decided on 16 November 2026 to run it without Remote Desktop.** The page does not publish the evaluation's licence terms; they are inside the medium. Stage `terms` (run 43549695840) took them out of it | [S1], [S3], run 43549695840 |
 | Windows 10 | **No evaluation is offered any more.** The Windows 10 Enterprise evaluation page answers 301 to a 2024 blog post about the end of Windows 10 support. No other lawful automated source was found; old direct links, if any still answer, would be media Microsoft has withdrawn from evaluation and were not tried | [S4] |
 | GitHub's Windows runners | Allowed by ADR-0015's amendment for the guest-side helper. They cannot stand in here: the experiment needs one installed disk started under two machine configurations | ADR-0015 |
 
@@ -796,8 +878,12 @@ Fast Startup off, the one Windows setting TUR asks for.
   Startup, whatever its setting says, so a guest session can never leave a
   hibernation image made on virtual hardware for the next native start to
   find. Windows' setting itself is not changed. Whether a session without
-  S4 makes Windows drop its hibernation file or setting is measured (the
-  power facts before and after).
+  S4 makes Windows drop its hibernation file or setting was measured once
+  (run 48592965021, section 5.12): in the guest `powercfg /a` listed
+  hibernation as not supported by the firmware; Windows' Fast Startup
+  setting stayed on (`HiberbootEnabled` 1) and `hiberfil.sys` stayed on
+  the volume (header all zeros); in the next native start hibernation and
+  Fast Startup were offered again.
 - **Direct session**: QEMU opens the view with `cache=none`; a completed
   write is on the disk. Killing QEMU is a power cut for Windows: an unclean
   journal, replayed at the next start, natively or inside TUR. The fault
@@ -860,7 +946,24 @@ variable store in edk2's own format. No boot index is passed to QEMU, so
 OVMF leaves the order alone (the finding of `tests/iso/isovm.py`). The
 experiment starts the guest once with Secure Boot enforced and Microsoft's
 keys enrolled (on a layer): Windows 11 26H2's boot manager may be signed
-with Microsoft's 2023 certificate, which older key sets lack. NOT RUN.
+with Microsoft's 2023 certificate, which older key sets lack. **Ran once**
+(run 48592965021, section 5.12): with Ubuntu's `OVMF_VARS_4M.ms.fd` as the
+template, Windows reached the agent in 22.3 s and reported Secure Boot on
+(`Confirm-SecureBootUEFI` True).
+
+**Measured in the same run: Windows writes a firmware entry of its own in
+the guest.** The guest's variables started with only TUR's entry
+(`Boot00D0`, "Windows Boot Manager (TUR guest)"). After the direct guest
+session they also held `Boot0002` "Windows Boot Manager", with the same
+path, first in `BootOrder` ahead of TUR's (the firmware's own automatic
+entries look different: `Boot0001` "UEFI QEMU NVMe Ctrl TURGUEST0001 1",
+a device path without a file). It does no harm here (both
+point at `bootmgfw.efi` on the same partition), but TUR's entry does not
+stay first, and the design should not rely on its position. On the stand-in
+PC's own variables, Windows Boot Manager moved from `Boot0003` to
+`Boot0001` between the end of native-0 and the end of the final native
+start, a change made by a native start, since the guest never had that
+file (section 5.12, H10).
 
 ### 4.4 Identity
 
@@ -874,11 +977,12 @@ lawyer (section 11), and CI has no such table and fabricates none.
 
 ## 5. Measurements
 
-**Everything in this section is NOT RUN at hand-back.** The tables below are
-the forms the run fills; `ci/summary.py` writes them into the run's summary
-and `results.md`. Both configurations are QEMU/KVM virtual machines on a
-runner (nested virtualisation): times are comparable with each other, not
-with a PC.
+The tables 5.1 to 5.10 are the forms a full run fills; `ci/summary.py`
+writes them into the run's summary and `results.md`. **The one run that
+completed (48592965021) filled only parts of them; what it measured is in
+5.12, and everything not named there is still NOT RUN.** Both
+configurations are QEMU/KVM virtual machines on a runner (nested
+virtualisation): times are comparable with each other, not with a PC.
 
 | Table | Scenario (`ci/experiment.py`) | What it records |
 |---|---|---|
@@ -904,19 +1008,21 @@ protected session thrown away with the whole disk hashed; a commit killed
 and run again, undo, and undo refused after the disk changed; the firmware
 entry; the copy of the boot files. A volume made by `mkfs.ntfs` is not one
 left by Windows: the same reader is run against real Windows in 5.2 and 5.3
-(NOT RUN).
+(NOT RUN; run 48592965021 read only a fully shut down real Windows, 5.12).
 
 ### Runs of the experiment stage (real Windows 11 evaluation, `remoteapp` excluded)
 
 | Run | Commit | How far it got | What broke / what it showed |
 |---|---|---|---|
-| 43782185137 | `f0aa549` | 10 s into the installation; every scenario "the installation did not finish" | **Harness:** QEMU could not connect to the software TPM: `swtpm` never created its socket. Ubuntu confines `swtpm` with an AppArmor profile that allows only libvirt's and the user's own directories, and the TPM state and socket were under `/mnt/dualrun`. The job ended green because a failed installation is recorded as a finding, not a job failure. The medium was downloaded (89 s), its SHA-256 matched `bc3f2408…c10e38`, and the artifact guard removed nothing (the artifact held only TUR's JSON, logs and the QEMU command) |
-| 43786779446 | `448915e` | **queued at hand-back** | Fix: `host-setup.sh` unloads the `swtpm` profile on the runner; `winvm.py` keeps `swtpm`'s output and, if its socket does not appear, stops with that output and the kernel's AppArmor lines |
+| 43782185137 | `f0aa549` | Seconds into the installation (10 s in this table's first entry; 13 s in the message of commit `1f606f3`; the log was not read again); every scenario "the installation did not finish" | **Harness:** QEMU could not connect to the software TPM: `swtpm` never created its socket. Ubuntu confines `swtpm` with an AppArmor profile that allows only libvirt's and the user's own directories, and the TPM state and socket were under `/mnt/dualrun`. The job ended green because a failed installation is recorded as a finding, not a job failure. The medium was downloaded (89 s), its SHA-256 matched `bc3f2408…c10e38`, and the artifact guard removed nothing (the artifact held only TUR's JSON, logs and the QEMU command) |
+| 43786779446 | `448915e` | Queued on 16 November; gave no result (the message of `1f606f3`, 10 December, still calls 43782185137 "the only real run"; Actions were disabled for the owner's account from 16 November to 9 December) | Fix it carried: `host-setup.sh` unloads the `swtpm` profile on the runner; `winvm.py` keeps `swtpm`'s output and, if its socket does not appear, stops with that output and the kernel's AppArmor lines |
+| 48440550631 | probably `5423d04`, the branch head then (not read again) | 10 December, 00:31Z: the hosted runner was lost about 67 minutes into the single long Experiment step | **Nothing kept**: no artifact, no log. Why the runner was lost is **not known** |
+| **48592965021** | **`db063ef`** | **All eight phases, green, 37 minutes** (16:27:33Z to 17:04:11Z) | After the rebuild of 5.11. Windows installed, one round trip, the final native start with Windows' checks, four protected sessions: section 5.12 |
 
-**No Windows has started yet, so H1 to H10 on a real Windows are still NOT RUN.**
-
-**Hardening for the first real run (9 December 2026; NOT RUN: none of it
-has run on a runner yet).** So that one dispatch by hand cannot waste hours:
+**Hardening for the first real run (9 December 2026).** First ran in
+48440550631, which lost its runner; then partly replaced by the rebuild of
+section 5.11 (one step per phase instead of one Experiment step). As
+written on 9 December, so that one dispatch by hand cannot waste hours:
 
 - **By hand only.** The `pull_request` trigger is gone; `lint` runs only as
   `stage=lint`. A second dispatch waits for the first (`cancel-in-progress:
@@ -1017,7 +1123,10 @@ partitions and never TUR's bytes; layers can be thrown away, kept through an
 interrupted commit, and undone, byte for byte, on a 2 GiB disk. It says
 nothing yet about volumes left by a real Windows (Fast Startup, real
 hibernation, real journals) or about a Windows guest using the view: those
-are H1, H2's real part and H6's real part, NOT RUN.
+are H1, H2's real part and H6's real part. Run 48592965021 (5.12) has since
+shown a real Windows guest using the view once, and the reader on a fully
+shut down real Windows; Fast Startup and hibernation of a real Windows are
+still NOT RUN.
 
 **The flush finding, stated exactly.** With `flakey … error_writes` in the
 hidden ranges a complete `qemu-img commit` into the view failed with EIO
@@ -1035,13 +1144,351 @@ failed. `zero` receives no flushes and drops writes: the guarantee that TUR's
 blocks have no mapping is unchanged, only the guest's error on a stray write
 is lost.
 
+### 5.11 The rebuild after the lost runner (commits `5aa160b`, `db063ef`)
+
+Run 48440550631 lost its hosted runner about 67 minutes into its single
+Experiment step and kept nothing. Its cause is still not known. The
+harness was rebuilt so that a second loss would leave evidence, and so
+that the harness itself could not be one of the causes
+(`git diff --stat 5423d04..db063ef`: 13 files, 2,854 lines added, 228
+removed, about half of it unit tests):
+
+- **Eight phases, one workflow step each, each with its own artifact
+  upload** (`exp-dualrun-1-install` to `exp-dualrun-8-controller`, after
+  `exp-dualrun-0-checks`): install, native0, guest-plain, native1, final,
+  guest-hv-basic, guest-hv-full, controller. A later phase needs only the
+  installed disk and a small state file kept outside the artifact.
+- **A heartbeat outside the runner**: every two minutes one line to a
+  GitHub check run, so that the last state survives a lost runner; and
+  **a host monitor** every 30 s (memory, swap, load, pressure stall
+  information, steal, free space, QEMU's processor share and memory, new
+  kernel lines) in `host-monitor.jsonl`.
+- **Headroom**: the stand-in PC was made smaller, 3 processors and 6144 MB
+  instead of 4 and 8192 on a host of 4 processors and 16 GiB; the guest
+  2 and 4096 MB. QEMU's out-of-memory score raised to 500, so that the
+  kernel would take QEMU and not the runner's own agent, and QEMU started
+  under `nice -n 10` (whether that took is in 5.13).
+- **Targeted cleanup**: `pkill`, `dmsetup remove_all` and `losetup -D`
+  replaced by a cleanup that touches only the QEMU and swtpm processes,
+  views and loop devices this experiment made under its work directory.
+- **The riskiest configurations last**: Hyper-V enlightenments, the memory
+  device, AHCI and Secure Boot run after the round trip and the final
+  native start, each on a layer.
+
+Several things changed at once, so **no single change can be credited
+with this run reaching its end**, and this run does not say why the
+earlier one lost its runner. What can be said: in 48440550631 the
+Experiment step ran 67 minutes without finishing; in 48592965021 the
+whole installation took 12 minutes of virtual-machine time (721.6 s from
+QEMU's start to the agent, `results.json`).
+
+### 5.12 Run 48592965021: the first completed run (10 December 2026)
+
+Dispatched by hand by the owner's account (`giorgiogiudice`, as
+`results.json` records), stage `experiment`, all eight phases, budget 240
+minutes, installation limit 90 minutes, commit `db063ef`. The job ran
+16:27:33Z to 17:04:11Z (36 min 38 s) and was green. Every number below is
+from the final artifact `exp-dualrun-experiment` (`results.json`,
+`results.md`, `facts/<start>.json`, `sessions/<start>/`,
+`host-monitor.jsonl`, `preflight.json`, `medium-check.json`) unless
+another file is named. The artifact holds only TUR's own output; the
+artifact guard removed nothing (`artifact-guard.json`).
+
+**The set-up.**
+
+| Item | Value |
+|---|---|
+| Host | GitHub-hosted runner, AMD EPYC 9V45, 4 processors, 15,983 MiB, kernel 7.0.0-1020-azure, QEMU 8.2.2 (Ubuntu), OVMF `OVMF_CODE_4M.secboot.fd` |
+| Medium | The accepted one: SHA-256 `bc3f2408…c10e38` compared in full, downloaded in 101 s; the four licence texts inside it equal to the accepted one (`medium-check.json`) |
+| Windows | "Microsoft Windows 11 Enterprise Evaluation 10.0.26300", image 1 of 1, installed unattended; one local account, signed in automatically by the test rig |
+| Stand-in PC ("native") | 3 processors, 6144 MB; emulated NVMe disk (a raw file), serial `PCNVME0001`; SMBIOS "Example Computers" "Deskbox 5", UUID `11111111-2222-3333-4444-555555555555`; its own firmware variables (from the blank template, so no Secure Boot keys: Windows reported Secure Boot off) and its own software TPM; e1000e on a restricted user network |
+| TUR's guest | 2 processors, 4096 MB; the disk through TUR's device-mapper view (direct) or through a qcow2 layer over the read-only view (protected); NVMe serial `TURGUEST0001` (AHCI in one session); QEMU's standard SMBIOS ("Standard PC (Q35 + ICH9, 2009)") with UUID `AAAAAAAA-…-EEEEEEEEEEEE` only; another network address; its own TPM; firmware variables written by TUR (`Boot00D0`); no S3, no S4 |
+| The disk after the installation | 1 EFI system partition 260 MiB, 2 Microsoft reserved 16 MiB, 3 C: 67.5 GiB, 4 recovery 892 MiB, 5 D: 2.0 GiB, then **6 TUR, 1 GiB, type Linux root (x86-64), ext4**, added by the harness after the installation as TUR's installer would, with 8 MiB of known data, hashed (SHA-256 `a606f042…cdf8d0d4`); 16.1 GiB of the 100 GiB image allocated |
+
+**The phases** (minutes from `results.json`; step times from the API's
+step list):
+
+| Phase | Step (UTC) | Minutes | What ran |
+|---|---|---|---|
+| (before) | 16:27:35–16:30:49 | 3.2 | checkout, packages, checks before the download (KVM, firmware, memory, disk, swtpm, QEMU started four times on empty disks), the download, the licence text compared |
+| install | 16:30:50–16:51:20 | 20.5 | unattended installation; facts; 20 documents written; Windows' shutdown (forced off, 5.13); TUR's partition added and hashed |
+| native0 | 16:51:22–16:54:12 | 2.8 | the EFI system partition's manifest; the first native start after the installation; the baseline of boot-start drivers; the stand-in PC's firmware entries |
+| guest-plain | 16:54:13–16:56:23 | 2.2 | **the central measurement**: the same disk as TUR's guest, direct, no enlightenments, no memory device; Windows' own disk check inside; detach; the launcher's reader and check-list afterwards |
+| native1 | 16:56:25–16:57:49 | 1.4 | Windows by itself again |
+| final | 16:57:51–17:00:23 | 2.5 | Windows by itself; its disk check, `chkdsk /scan`, its boot records; the manifest compared; drivers compared; firmware entries |
+| guest-hv-basic | 17:00:25–17:01:27 | 1.0 | protected session, 7 enlightenments; discarded |
+| guest-hv-full | 17:01:29–17:02:34 | 1.1 | protected session, 12 enlightenments and Hyper-V's memory device; discarded |
+| controller | 17:02:37–17:04:04 | 1.5 | protected sessions on AHCI and with Secure Boot enforced; discarded |
+
+**Every start.** "Agent" is seconds from QEMU's start to the first line of
+TUR's test agent; "end" is seconds from the request to power-off.
+"Windows' boot record" is Windows' own boot duration (event 100 of
+`Diagnostics-Performance`), read in the final start.
+
+| Start | Configuration, mode | Agent (s) | End (s) | Windows' boot record (s) | Devices present / known | Devices with a problem | TUR's partition unchanged |
+|---|---|---|---|---|---|---|---|
+| install | stand-in PC | 721.6 | 421.1, **forced off** | none for this start | 60 / 60 | `ACPI\QEMU0002` | (added after) |
+| native-0 | stand-in PC | 43.9 | ≤ 60 (5.13) | 54.8 | 57 / 61 | `ACPI\QEMU0002` | not checked here (the stand-in PC sees the whole disk; covered by the hash at the final start) |
+| guest-plain | guest, **direct**, no enlightenments | 41.4 | 9.2 | 46.5 | 56 / 63 | `ACPI\QEMU0002` | **yes** (hashed) |
+| native-1 | stand-in PC | 34.1 | 13.6 | none (shut down before Windows writes it) | 57 / 64 | `ACPI\QEMU0002` | not checked here (as native-0) |
+| native-final | stand-in PC | 33.5 | 9.6 | 36.2 | 57 / 64 | `ACPI\QEMU0002` | **yes** (hashed after this start: covers every start before it) |
+| guest-hv-basic | guest, protected, 7 flags | 21.3 | 8.1 | (on a layer) | 56 / 64 | `ACPI\QEMU0002` | yes (hashed) |
+| guest-hv-full | guest, protected, 12 flags + memory device | 20.7 | 7.6 | (on a layer) | 64 / 72 | `ACPI\QEMU0002` | yes (hashed) |
+| on-ahci | guest, protected, AHCI, 12 flags | 23.8 | 5.1 | (on a layer) | 55 / 72 | `ACPI\QEMU0002` | yes (hashed) |
+| secure-boot-enforced | guest, protected, Microsoft's keys, 12 flags | 22.3 | 4.1 | (on a layer) | 56 / 64 | `ACPI\QEMU0002` | yes (hashed) |
+
+In every start: licence status 5 with reason `0xC004F009` and 0 minutes
+of grace, two rearms left, no key in the firmware; Windows' boot type 0x0
+(a full start, not a resume from Fast Startup); the same machine GUID; the
+same two device-installation events (`UserPnp` 20003, twice); C: "Windows"
+and D: "Data", NTFS, the EFI system partition and the recovery partition
+without a letter; from native-0 on, partition 6 listed by Windows as type
+"Unknown", without a letter, in native and guest starts alike.
+
+**What each phase showed.**
+
+- **install.** Setup ran unattended on the stand-in PC's configuration:
+  "Installing Windows 11" at 124 s, the first restart (the "Press any key
+  to boot from CD or DVD" prompt left unanswered, as intended) at about
+  365 s, "Installing 33 %" to "54 %" from 425 s, "Just a moment" at 606 s
+  (`sessions/install/timeline.jsonl`); Windows' start in which the agent
+  ran began at 16:40:19.5Z and the agent answered at 721.6 s. Windows
+  offered hibernation and Fast Startup, and Fast Startup was on
+  (`HiberbootEnabled` 1) in every start. The installation's own shutdown
+  did not end in a power-off (5.13).
+- **native0.** The manifest of the EFI system partition was taken before
+  this start: 146 files. The start reached the agent in 43.9 s. Its
+  System log since that start holds one `Kernel-Power` 41 and one
+  `EventLog` 6008: Windows recorded the forced power-off at the end of the
+  installation as an unexpected shutdown, and started normally after it.
+  Baseline: 45 boot-start drivers, `stornvme` and `storahci` among them.
+- **guest-plain.** The check-list let the direct session start (no
+  refusal, no note), so it was not routed through a layer
+  (`via_layer` false). The launcher gave partitions 1 to 5 and hid 6 as a
+  `zero` target. Windows reported the guest's identity (model "Standard PC
+  (Q35 + ICH9, 2009)", manufacturer QEMU, UUID `AAAAAAAA-…`, no serial,
+  firmware "Ubuntu distribution of EDK II", disk serial `TURGUEST0001`)
+  and its TPM present and ready. Agent after 41.4 s. Windows' own check
+  inside the guest: `fsutil dirty query C:` "NOT Dirty",
+  `Repair-Volume -Scan` "NoErrorsFound", no unexpected-shutdown event
+  since that start (the query covers only the current start), one warning
+  of the storage kind (`Wininit` 15), which appears in every start, native
+  ones included. Shut down from inside by TUR's agent in 9.2 s. Detach
+  exit 0; the guest did not change its copy of the partition table; TUR's
+  partition hash unchanged. Afterwards, by TUR's reader: both NTFS
+  volumes not dirty, journals clean, `hiberfil.sys` present on C: with
+  its header all zeros ("empty"), none on D:, the boot configuration's
+  resume element not set; the check-list again: may start, no refusal,
+  no note. In the guest, `powercfg /a` listed hibernation as not
+  supported by the firmware (no S4), and Windows' own setting was left as
+  it was.
+- **native1.** Agent after 34.1 s, shut down in 13.6 s, nothing forced.
+- **final.** Agent after 33.5 s. Windows' disk check as above, again
+  clean; `chkdsk C: /scan` exit 0, "Windows has scanned the file system
+  and found no problems"; the 20 documents written at the end of the
+  installation still there; the 45 boot-start drivers identical to the
+  baseline; the EFI system partition compared (below); TUR's partition
+  unchanged. Windows' own boot records: 54.8 s for native-0, 46.5 s for
+  the guest start, 36.2 s for this one.
+- **guest-hv-basic, guest-hv-full.** Both enlightenment sets started (7
+  flags; 12 flags, with VMBus and Hyper-V's memory device added). With the memory
+  device Windows knew 8 more devices (72) and listed no device with a
+  problem except `ACPI\QEMU0002`. Discard exit 0 each; device-mapper's
+  counters on the view and the layer's own map both showed **0 sectors
+  written outside Windows' partitions**; the disk's state token (6.2) was
+  the same before and after each session.
+- **controller.** On emulated AHCI instead of NVMe (H1x), with the full
+  set, Windows reached the agent in 23.8 s and saw the disk as "QEMU
+  HARDDISK" on SATA; it knew 8 more devices (72). With Microsoft's keys
+  enrolled and Secure Boot enforced, 22.3 s, Secure Boot reported on. Both
+  discarded as above: exit 0, nothing written outside Windows' partitions,
+  token unchanged.
+
+**The EFI system partition, and what the comparison can show.** The
+"before" manifest (146 files, each with its SHA-256) was taken at the
+start of phase native0, before native-0. The "after" manifest was taken
+at the end of phase final, after native-final had shut down. Between the
+two lie **four** starts that could write to the partition: native-0, the
+direct guest session, native-1 and native-final (the protected sessions
+came later and wrote only to layers). The result: 146 files after, none
+added, none removed, three changed: `EFI/Microsoft/Boot/BCD`, `BCD.LOG`
+and `BOOTSTAT.DAT`. Windows' boot manager and its other files, the
+fallback loader (still Windows' own) and the code-integrity policies are
+unchanged.
+
+What this can show: the guest session added and removed nothing on the
+partition and changed no executable file there. What it **cannot** show:
+which of the four starts changed the three files. There is no control
+(no manifest after a native start alone), so "the guest changed only what
+Windows changes on any start" is an **inference, not a measurement**. Two
+things in the artifact make it plausible without proving it: (1) Windows
+writes boot state during native starts: the stand-in PC's firmware
+variables, which no guest ever opened, show Windows Boot Manager as
+`Boot0003` after native-0 and as `Boot0001` (same path, still first)
+after native-final, so native-1 or native-final rewrote that entry; (2)
+inside the guest, Windows added a "Windows Boot Manager" entry of its own
+to the guest's variables (section 4.3). Windows' BCD store also keeps a
+copy of the firmware's boot entries, so the renumbering is one possible
+reason for the BCD change; the artifact does not show it. The boot
+configuration's hive sequence numbers were read once (30 and 30, after the
+guest session), with nothing before to compare. `BOOTSTAT.DAT` is commonly
+understood to be the boot manager's status file, written at every start;
+that is also not shown here. The control is cheap and is in 5.15.
+
+**The host** (79 samples, 16:28:53Z to 17:04:04Z, `host-monitor.jsonl`):
+least memory available 8.57 GiB (during the installation, with the 6 GiB
+stand-in PC running), no swap used, highest one-minute load 6.82, processor
+pressure (some, avg10) at most 13.9 %, memory pressure at most 0.28 %,
+steal 0 %, QEMU's resident memory at most 6,239 MiB, at least 60.6 GiB free
+on the work disk, no kernel line naming a cause (out-of-memory kill, hung
+task, lockup, I/O error). The heartbeat: 21 calls to GitHub during the
+phases, all accepted, no error (`phases.*.heartbeat` in `results.json`).
+
+**Each hypothesis against its registered criterion** (README, `01d0df6`),
+from this run only.
+
+| | Registered measurement | What this run gives | Kill met? | Reading |
+|---|---|---|---|---|
+| H1 | ≥ 5 native→guest→native trips, each start's time, Windows' disk check after the last, boot-start drivers and boot files compared | **1 trip** (native-0 → guest-plain → native-1, then native-final); times above; disk check and `chkdsk` clean after the last; drivers identical; boot files: 3 changed, not attributable. H1x: started on AHCI without repair, on a layer | No: no repair, no recovery environment, in either direction | **Partly supported.** The direction "installed natively, started as a guest, natively again" held once; "repeatedly" is not measured |
+| H2 | Each refusal on synthetic volumes and on volumes left by real Windows (hybrid shutdown, hibernation, kill); TUR's partition byte-identical after every session; kills at four moments, then Windows' check | Synthetic: 31 of 31 (section 5.0). Real Windows: six check-list answers "may start" on a fully shut down Windows (no false refusal); TUR's partition unchanged after all five guest sessions; 0 sectors outside Windows' partitions in the four protected sessions (the direct session's count was not kept, 5.13); no real hibernated or Fast Startup volume, no kill | No | **Partly.** The isolation half holds in what ran; the refusal half (a real hibernated or Fast Startup volume must be refused) and the kill half are **not measured** |
+| H3 | What Windows reports with the identity carried and without | Only "without" ran: the guest's own model, UUID and disk serial reported; 2 more devices known after the first guest start, 1 more after the next native start; licence status 5 everywhere because the evaluation was **never activated** | (no kill) | **Not measured.** Nothing about activation on an activated Windows |
+| H4 | Memory reclaimed with `hv-balloon`, a USB disk handed over, clean shutdown from outside, start-up time | The memory device was present and Windows started with it; nothing was reclaimed; no USB; every shutdown was asked inside Windows by TUR's agent (`shutdown /s /t 0`), not by the power button from outside | — | **Not measured** |
+| H5 | (a) RemoteApp windows; (b) hidden window content without Remote Desktop | Neither scenario ran; (a) is excluded for good (owner's licence decision, 16 November 2026) | — | **Not measured** here (section 7.2 has `inwin`'s answer to (b) on GitHub's Windows runners, not in a guest) |
+| H6 | (1) destructive session discarded, every byte as before, native start as before; (2) commit seen natively; (3) interrupted commit; (4) undo; (5) boot configuration restored | (1) in part: four ordinary sessions discarded, exit 0, state token unchanged, nothing written outside Windows' partitions, TUR's partition unchanged; no destructive change, the whole disk not hashed, and no native start after them (they ran last). (2) to (5) not run | No, in what ran | **(1) partly; (2) to (5) not measured** |
+| H7 | Cold start times in CI; whether a saved guest resumes | Cold starts: 41.4 s (first guest start, no enlightenments), 20.7 to 23.8 s (later guest starts). Which part of the difference is the enlightenments and which is the first start in a new configuration cannot be separated. Saved state not run | Not measured | **Not measured** against the criterion; the times are nested virtualisation, not the owner's class of PC |
+| H8 | Windows' volume and partition lists in both configurations | Identical letters and labels in all nine starts (native, guest on NVMe, guest on AHCI); TUR's partition listed, type "Unknown", no letter | No | **Supported for this case.** "Not offered for formatting" was not checked |
+| H9 | A file written by TUR seen by the guest; a file written through the guest on the volume; clean both times | Not run | — | **Not measured** |
+| H10 | After guest sessions: not slower, same boot-start drivers, same boot files, same firmware entry | Agent 33.5 s at the final start against 43.9 s at native-0; Windows' own boot record 36.2 s against 54.8 s; 45 boot-start drivers identical; Windows Boot Manager entry present, first, same path, renumbered by a native start; boot files: 3 changed, not attributable | No sign of a boot-critical change a native start depends on: two native starts after the guest session, without repair | **Partly.** Speed, drivers and the firmware entry as registered; the boot files are not settled until a control is run |
+
+### 5.13 Anomalies
+
+- **The installation's shutdown became a restart.** After the facts and
+  the 20 documents, the harness asked Windows to shut down
+  (`shutdown /s /t 0` through the agent, which answered). QEMU did not
+  exit within 420 s; the harness took a screenshot
+  (`sessions/install/screen-011-did-not-stop.png`: the desktop, clock
+  4:51 PM, the evaluation's watermark "Windows License is expired") and
+  powered the machine off after 421 s. The artifact shows that Windows
+  **started again** in that time rather than hanging on the way down:
+  Windows' own boot records hold a start at 16:44:39Z (boot 93.3 s,
+  written at 16:46:26Z) that belongs to no session (`final.windows_boot_records`;
+  the shutdown was asked between the host monitor's samples at 16:43:54Z
+  and 16:44:24Z); the serial log shows a third start of `Boot0003`
+  "Windows Boot Manager" during the installation session
+  (`sessions/install/serial.log`; the other two fit Setup's own restarts, at about 365 s and at 16:40:19Z); the disk
+  image grew by 0.75 GiB and QEMU used 2.4 to 2.9 processors for about a
+  minute and a half, then 0.4 to 0.8 (an idle desktop) until it was
+  powered off (`host-monitor.jsonl`); a PowerShell window open in the
+  last screenshot before the agent answered (`screen-010-watch.png`) is
+  not on the later one, as after a fresh sign-in.
+  **Why Windows restarted instead of powering off is not known**: the
+  harness asked nothing after the shutdown command, and Windows' record
+  of the restart's reason was not collected in the next start. The
+  forced power-off was then recorded by native-0 as an unexpected
+  shutdown (`Kernel-Power` 41, `EventLog` 6008), and native-0 started and
+  shut down normally. It happened before any guest session and on the
+  stand-in PC's configuration, so it says nothing about the guest; it
+  does mean that the first native start after the installation followed a
+  power cut.
+- **native-0's "60 s" shutdown is the harness's wait, not a duration.** The
+  agent did not answer the shutdown request within its 60 s
+  (`end_error` "no answer within 60 s"); by then QEMU had already exited,
+  so nothing was forced. Its real shutdown time is not known beyond "at
+  most 60 s".
+- **QEMU's lower priority is not confirmed.** Every QEMU command line
+  begins `nice -n 10` (`sessions/*/qemu-command.txt`), and the
+  out-of-memory score read back 500 in all nine starts and the four
+  preflight starts, but the priority read back 0 every time
+  (`qemu_priority.nice`). `ci/winvm.py` reads both right after
+  `subprocess.Popen` returns, which happens as soon as `nice` itself has
+  been executed: `nice` then still has to lower its priority and execute
+  QEMU. The more likely reading is therefore that the value was read
+  before `nice` set it, not that it failed (raising one's own nice value
+  needs no privilege). The out-of-memory score was written to the same
+  process and survives the execution of QEMU. Not fixed in this commit;
+  5.15.
+- **`ACPI\QEMU0002` has a problem in every start** (`CM_PROB_FAILED_INSTALL`),
+  the installation included. It is QEMU's firmware-configuration device,
+  present in both configurations; no driver for it is expected. It is not
+  something the guest session caused.
+- **On AHCI, `stornvme` was not among the boot-start drivers** (44 instead
+  of 45; `controller.on-ahci.boot_drivers`). The session was on a layer
+  that was thrown away, and the final native start, before it, had all
+  45. Why Windows reported it so is not shown. It matters for a direct
+  session on another controller (not run): whether such a session would
+  leave the next native NVMe start without its boot driver is exactly
+  H1x's kill question.
+- **The direct session's count of writes outside Windows' partitions was
+  not kept.** `detach` returns it (section 3.2.1), but `ci/experiment.py`
+  keeps only the exit code, the partition-table result and the token from
+  it. TUR's partition is unchanged by construction in a direct session
+  (its range is a `zero` target); whether Windows tried to write there is
+  what the count would have said. For the four protected sessions it is
+  recorded: 0.
+- **Device counts grew by one at native-1** (61 known at native-0, 63
+  after the guest start, 64 at native-1 and native-final). The run
+  records counts only, not which devices, so what was added is not known.
+
+### 5.14 What this run did not measure
+
+- **More than one round trip** (the registration asks for at least five).
+- **The carried identity** (the PC's own UUID, serial and disk serial
+  kept) and **a start without a TPM**: H3 and the registered trips 3 to 5.
+- **Activation on an activated Windows.** The evaluation was never
+  activated (no network, by design); licence status 5 everywhere says
+  nothing about what a change of machine identity does to a real,
+  activated Windows.
+- **A Windows hibernated or shut down with Fast Startup.** The check-list
+  is designed to refuse it; the synthetic tests cover the refusal (31 of
+  31; the lead reports lint run 48591997206 on `db063ef` with the same
+  result, not read for this report), but no real Windows was put in that
+  state. Fast Startup was on in this Windows; every shutdown in the run
+  was a full `shutdown /s`.
+- **BitLocker or device encryption.**
+- **Scenarios** `states`, `faults`, `layers` (commit and undo), `files`,
+  `integration`, `seamless`, `savedstate`. `remoteapp` is excluded for
+  good by the owner's licence decision of 16 November 2026.
+- **Real hardware.** Both configurations are QEMU/KVM virtual machines on
+  a CI runner under nested virtualisation; "native" means the stand-in
+  PC's configuration. A virtual-machine result is never a bare-metal
+  result (AGENTS.md). Real PCs differ exactly where this is hard: storage
+  controllers and their drivers (RAID/VMD modes), graphics cards,
+  firmware quirks, vendor recovery partitions, and device encryption,
+  which is on by default on many Windows 11 computers.
+
+### 5.15 The next run
+
+A whole run now costs about 37 minutes, of which the installation is
+about 20 and one round trip about 6 (native0, guest-plain and native1
+together took 6.4 minutes). The cheapest run that adds the most:
+
+1. **Three small harness changes first** (unit-tested, no run needed for
+   them): read QEMU's priority after it has started (and record the
+   process name with it); keep the direct session's `dropped_writes` from
+   `detach`; take the EFI system partition's manifest and read both
+   firmware variable stores **after every start**, so that each change is
+   attributed to one start (this is the control for the three boot files);
+   and collect, in the next start, Windows' own record of why the
+   previous start ended (shutdown or restart, and who asked), so that the
+   installation's restart can be explained.
+2. **Then one hand-started run**: install, native0, **five round trips as
+   registered** (trips 1 and 2 with the generic identity, 3 to 5 with the
+   PC's identity carried, trip 5 without a TPM) and the **`states`**
+   scenario (Fast Startup, then hibernation, of the real Windows, against
+   the check-list, and what Windows does with a Fast Startup volume
+   started on a layer). By the times above that is roughly 20 + 5 × 6 +
+   the states scenario, inside the present budget.
+3. Afterwards, one at a time: `faults` (H2's kills), `layers` (H6's
+   commit, interrupted commit and undo, with a native start after), `files`
+   (H9), `integration` (H4), `savedstate` (H7).
+
 ## 6. Protected, layered, controlled by P@x
 
 ### 6.1 Protected: what TUR can do for a Windows that runs on top of it
 
 | Superpower | Mechanism | Built here | Measured |
 |---|---|---|---|
-| "Try this installer; undo it if it goes wrong" | A protected session: the view read-only, writes to a qcow2 layer on TUR's side; discard deletes the layer | Yes | NOT RUN (5.4) |
+| "Try this installer; undo it if it goes wrong" | A protected session: the view read-only, writes to a qcow2 layer on TUR's side; discard deletes the layer | Yes | Discard after four ordinary sessions of a real Windows (5.12); a destructive session NOT RUN (5.4) |
 | Ransomware-style damage contained | The same: nothing reaches the partitions until the person keeps the session. What is contained is the *disk*; files reached through a shared folder are not | Yes | NOT RUN (5.4) |
 | A restore point before a Windows update, and a rollback of Windows itself | At commit, the blocks about to be overwritten are saved first (an undo record); `undo` writes them back | Yes | NOT RUN (5.4) |
 | Windows will not start: explain and fix from outside | TUR keeps a copy and checksums of the person's own boot files (their files, on their computer: not redistribution); it can compare, restore one, rewrite the guest's firmware entry, read the boot configuration, and start Windows' own recovery environment inside the guest on a layer, keeping the repair only if Windows then starts | Copy, compare and restore: yes. The recovery environment on a layer: no | NOT RUN (5.4, the boot configuration case) |
@@ -1304,7 +1751,8 @@ operate.
 > passed on real hardware.
 
 Status to propose: **not yet**. The text is ready; the evidence (H1, H2) is
-not.
+not: one round trip in virtual machines so far, and H2's refusals of real
+hibernated or Fast Startup volumes and its kills not run (section 5.12).
 
 ## 10. Trial on the owner's own PC
 
@@ -1372,7 +1820,7 @@ Nothing was built whose purpose is to defeat licensing. The questions:
 
 ## 12. Effort
 
-One session of design and writing; a second session read the licence terms (two `terms` runs) and took the synthetic job from 9 to 30 of 30 in three iterations (two fixes, one probe). About 6,100
+One session of design and writing; a second session read the licence terms (two `terms` runs) and took the synthetic job from 9 to 30 of 30 in three iterations (two fixes, one probe). On 9 and 10 December the harness was bounded, then rebuilt into phases after a lost runner (section 5.11), and the first complete run was written up (section 5.12). Before that rebuild, about 6,100
 lines: the launcher and its library (about 2,400), the synthetic tests
 (about 640), the experiment with its guest scripts, the seamless-desktop
 part and the summary (about 2,400), the workflow and CI helpers (about
@@ -1380,16 +1828,23 @@ part and the summary (about 2,400), the workflow and CI helpers (about
 
 ## 13. Limits, and what was not run
 
-- **Nothing has run against Windows.** Every claim about Windows'
-  behaviour in this report is either from a source or a design
-  expectation, and is marked. The launcher and its library ran in the
-  synthetic job (30 of 30); the experiment harness (`ci/experiment.py`,
-  `winvm.py`, `seamless.py`, `guestscripts.py`, the guest agent, about
-  3,000 lines) has never run, and its first run will find errors in the
-  harness before it finds anything about Windows.
-- **Not real hardware.** Real firmware, a real TPM, real BitLocker sealing,
-  OEM activation, a real graphics card, real USB devices: NOT RUN until the
+- **One run against Windows** (48592965021, section 5.12): one round trip,
+  the generic guest identity only, an evaluation never activated, no
+  Windows hibernated or left by Fast Startup, no fault injected. Every
+  other claim about Windows' behaviour in this report is from a source or
+  a design expectation, and is marked. Section 5.14 lists what the run
+  did not measure. The harness's scenarios `states`, `faults`, `layers`,
+  `files`, `integration`, `seamless` and `savedstate` have still never
+  run.
+- **Not real hardware.** Both configurations of that run are virtual
+  machines; "native" is the stand-in PC's configuration, with Secure Boot
+  off (blank firmware variables) and a software TPM. Real firmware, a real
+  TPM, real BitLocker sealing, OEM activation, a real graphics card, real
+  storage controllers and their modes, real USB devices: NOT RUN until the
   owner's PC.
+- **Three boot files changed and are not attributed** (section 5.12):
+  until a manifest is taken after every start, "the guest changes only
+  what any start changes" is an inference.
 - **Windows 10: NOT RUN** and not runnable in CI lawfully. **Windows 11 Home
   and Pro: NOT RUN** (the evaluation is Enterprise); edition differences
   (Remote Desktop host, BitLocker management) are from Microsoft's
