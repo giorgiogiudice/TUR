@@ -79,7 +79,7 @@ jobs:
       - name: Unit tests
         timeout-minutes: 5
         run: |
-          gpg --version | head -n 1
+          gpg --version | sed -n 1p
           python3 -m py_compile "$BENCH"/bench/*.py
           python3 -m unittest discover -s "$BENCH/tests" -v
 
@@ -98,17 +98,18 @@ jobs:
         env:
           DEVICE_INPUT: ${{ inputs.device }}
         run: |
-          python3 -I "$BENCH/bench/manifest.py" env "${DEVICE_INPUT}" >> "$GITHUB_ENV"
           D="$RUNNER_TEMP/drvsynth"
           mkdir -p "$D"/{build,work/handoff,run,logs,upload/build,upload/capture} "$RUNNER_TEMP/drvsynth-cache"
           echo "D=$D" >> "$GITHUB_ENV"
           . "$BENCH/bench/ci-steptime.sh" device
+          python3 -I "$BENCH/bench/manifest.py" env "${DEVICE_INPUT}" >> "$GITHUB_ENV"
 
       # The KMDF runtime and Wine overlay take about 25 minutes to build and
       # change only with their inputs; saved as soon as they are built, so a
       # later failure in this job does not lose them.
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: runtime
+        timeout-minutes: 10
         with:
           path: ${{ runner.temp }}/drvsynth-cache
           key: drvsynth-kmdf-runtime-v1-${{ hashFiles('third-party/wdf/**', 'third-party/wine-patches/**', 'tests/windows-drivers/kmdf/build-wine.sh', 'tests/windows-drivers/kmdf/build-wdf.sh', 'tests/windows-drivers/kmdf/link-wdf.sh', 'tests/windows-drivers/kmdf/implibs.sh', 'tests/windows-drivers/kmdf/incmap.py', 'tests/windows-drivers/kmdf/salgen.py') }}
@@ -148,6 +149,7 @@ jobs:
           echo "rc=${rc}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        timeout-minutes: 10
         if: steps.runtime.outputs.cache-hit != 'true' && steps.build.outputs.runtime == 'yes'
         with:
           path: ${{ runner.temp }}/drvsynth-cache
@@ -168,6 +170,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        timeout-minutes: 5
         if: always()
         with:
           name: drvsynth-${{ env.DEVICE }}-build-evidence
@@ -288,6 +291,7 @@ jobs:
       # Only what the blind engineer may see; for a sealed device only once
       # the lint has passed.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        timeout-minutes: 5
         if: always() && (env.SEALED != 'true' || steps.lint.outcome == 'success')
         with:
           name: drvsynth-${{ env.DEVICE }}-handoff
@@ -312,6 +316,7 @@ jobs:
           bash "$BENCH/bench/ci-steptime.sh" --report "$D/timings.tsv" >> "$GITHUB_STEP_SUMMARY" || true
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        timeout-minutes: 5
         if: always()
         with:
           name: drvsynth-${{ env.DEVICE }}-sealed-capture-evidence
@@ -327,16 +332,19 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # No token left in the checkout of the job that runs untrusted drivers.
+          persist-credentials: false
 
       - name: The device
         env:
           DEVICE_INPUT: ${{ inputs.device }}
         run: |
-          python3 -I "$BENCH/bench/manifest.py" env "${DEVICE_INPUT}" >> "$GITHUB_ENV"
           D="$RUNNER_TEMP/drvsynth"
           mkdir -p "$D/upload"
           echo "D=$D" >> "$GITHUB_ENV"
           . "$BENCH/bench/ci-steptime.sh" device
+          python3 -I "$BENCH/bench/manifest.py" env "${DEVICE_INPUT}" >> "$GITHUB_ENV"
 
       # Every driver under test is an untrusted program: it runs as one of
       # these users, which cannot read the checkout or $RUNNER_TEMP (the
@@ -410,6 +418,7 @@ jobs:
           bash "$BENCH/bench/ci-steptime.sh" --report "$D/timings.tsv" >> "$GITHUB_STEP_SUMMARY" || true
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        timeout-minutes: 5
         if: always()
         with:
           name: drvsynth-${{ env.DEVICE }}-sealed-score
