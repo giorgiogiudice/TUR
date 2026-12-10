@@ -413,7 +413,9 @@ def verify_tur_entry(data: bytes, before: dict, number: str, expected: bytes) ->
     if order[1:] != [n for n in old if n != int(number, 16)]:
         problems.append("the rest of BootOrder is not as before")
     changed = sorted(k for k, v in before.items() if k != "BootOrder" and now.get(k) != v)
-    added = sorted(set(now) - set(before) - {name})
+    # BootOrder itself is new in a store that never had one (the firmware's blank template: run 48646976259's
+    # preflight refused its own correct write for this); its content is checked above.
+    added = sorted(set(now) - set(before) - {name, "BootOrder"})
     if changed or added:
         problems.append(f"other variables differ: changed {changed[:5]}, added {added[:5]}")
     return problems

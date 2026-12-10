@@ -1675,6 +1675,37 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("remoteapp", experiment.PHASES)
 
 
+
+class BlankTemplate(unittest.TestCase):
+    """The firmware's blank variable template has no BootOrder at all (run 48646976259: the preflight's
+    check refused TUR's entry there, 'added [BootOrder]', and the run stopped before the download)."""
+
+    def test_entry_into_a_store_without_any_boot_order(self):
+        import experiment
+        from dualrunlib import ovmfvars
+        size = 64 * 1024
+        data = bytearray(b"\xff" * size)
+        data[0:16] = ovmfvars.AUTH_STORE.bytes_le
+        data[16:20] = size.to_bytes(4, "little")
+        data[20], data[21] = 0x5A, 0xFE
+        data[22:28] = b"\0" * 6
+        self.assertNotIn("BootOrder", ovmfvars.current(bytes(data)))
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "vars.fd"
+            path.write_bytes(bytes(data))
+            record = experiment.write_tur_entry(path, ESP)
+            self.assertTrue(record["written"], record)
+            self.assertEqual(record["boot_order_after"], [record["number"]])
+            # Any other new variable is still refused.
+            now = bytearray(path.read_bytes())
+            before = ovmfvars.current(bytes(data))
+            ovmfvars.set_variable(now, "Boot0007", ovmfvars.load_option("x", 1, ESP["part_guid"], 1, 1, "\\x"))
+            expected = ovmfvars.load_option(experiment.TUR_ENTRY_DESCRIPTION, ESP["index"], ESP["part_guid"],
+                                            ESP["first_lba"], ESP["sectors"])
+            problems = experiment.verify_tur_entry(bytes(now), before, record["number"], expected)
+            self.assertTrue(any("Boot0007" in p for p in problems), problems)
+
+
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "--drive":
         sys.exit(drive(sys.argv[2], sys.argv[3]))
