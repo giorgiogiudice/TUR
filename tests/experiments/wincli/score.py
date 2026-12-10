@@ -147,9 +147,13 @@ def main() -> int:
     parser.add_argument("--truth-other", default="")
     parser.add_argument("--candidates", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--rule", choices=("two-judges", "judge-only"), default="two-judges",
-                        help="two-judges: also exclude what the two Windows judges disagree on (default); "
-                             "judge-only: only checks that fail on the judge itself (run 48379107269)")
+    # judge-only is the rule the hypothesis was registered and first measured with, so it stays the
+    # default and decides the verdict; two-judges was written after results were seen and is shown
+    # beside it (the comparison table below), never instead of it.
+    parser.add_argument("--rule", choices=("two-judges", "judge-only"), default="judge-only",
+                        help="judge-only: only checks that fail on the judge itself are not counted (default; the "
+                             "registered rule, run 48379107269); two-judges: also exclude what the two Windows "
+                             "judges disagree on")
     args = parser.parse_args()
     out_dir = pathlib.Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
