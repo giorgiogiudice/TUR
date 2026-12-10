@@ -566,6 +566,52 @@ class BridgeStderr(unittest.TestCase):
         self.assertIn(b"nosuchproc_tur.exe", err_file)
 
 
+# --------------------------------------------- the PowerShell module ----
+
+class ModuleSource(unittest.TestCase):
+    """compat/TurWinCompat, checked as text: PowerShell cannot run here (the
+    CI job runs it, integration.py group `module`)."""
+
+    DIR = HERE / "compat" / "TurWinCompat"
+
+    def functions(self) -> dict[str, list[tuple[str, str]]]:
+        """name -> [(file, body)], bodies up to the next top-level function."""
+        found: dict[str, list[tuple[str, str]]] = {}
+        for path in (self.DIR / "TurWinCompat.psm1", self.DIR / "TurWinView.ps1"):
+            text = path.read_text()
+            heads = list(re.finditer(r"^function ([A-Za-z]+-[A-Za-z]+)\b[^\n]*\n", text, re.M))
+            for n, head in enumerate(heads):
+                end = heads[n + 1].start() if n + 1 < len(heads) else len(text)
+                found.setdefault(head.group(1), []).append((path.name, text[head.end():end]))
+        return found
+
+    def test_every_wrapper_forwards_help_and_is_in_the_table(self):
+        view = (self.DIR / "TurWinView.ps1").read_text()
+        table = dict(re.findall(r"'([A-Za-z]+-[A-Za-z]+)' = '(Microsoft\.PowerShell\.\w+)'",
+                                view[view.index("$script:TurWraps = @{"):view.index("function Test-TurOnlyWrapped")]))
+        wrappers: dict[str, str] = {}
+        for name, defs in self.functions().items():
+            for file, body in defs:
+                match = re.search(r"(Microsoft\.PowerShell\.\w+)\\" + re.escape(name) + r"\b", body)
+                if not match:
+                    continue
+                wrappers[name] = match.group(1)
+                # about_Comment_Based_Help: the block at the start of the body.
+                self.assertTrue(body.lstrip().startswith(
+                    f"<#\n    .ForwardHelpTargetName {match.group(1)}\\{name}\n    .ForwardHelpCategory Cmdlet\n"),
+                    f"{file}: {name}")
+        self.assertEqual(wrappers, table)
+
+    def test_batch_hook_has_no_nested_closure_and_names_the_router(self):
+        view = (self.DIR / "TurWinView.ps1").read_text()
+        hook = view[view.index("$hook = @\""):view.index("PreCommandLookupAction = [scriptblock]::Create($hook)")]
+        self.assertNotIn("GetNewClosure", hook)
+        # The router's path is written into the command at build time ($quoted),
+        # the file's at lookup time (`$file), both single-quoted.
+        self.assertIn("& 'python3' '$quoted' --run-file '`$file' @args", hook)
+        self.assertIn("$quoted = $winshell.Replace(\"'\", \"''\")", view)
+
+
 # --------------------------------------------------- consistency checks ----
 
 class Consistency(unittest.TestCase):

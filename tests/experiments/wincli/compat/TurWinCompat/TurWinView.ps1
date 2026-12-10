@@ -242,6 +242,10 @@ function Get-TurItemPlan([string]$Command, $List) {
 # -------------------------------------------------- the item cmdlets ----
 
 function Get-Item {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Get-Item
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Get-Item' $args) }
     $plan = Get-TurItemPlan 'Microsoft.PowerShell.Management\Get-Item' $args
     if ($plan -and $plan.At -ge 0) { $args[$plan.At] = $plan.Fixed }
@@ -257,6 +261,10 @@ function Get-Item {
 }
 
 function Get-ChildItem {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Get-ChildItem
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Get-ChildItem' $args) }
     $plan = Get-TurItemPlan 'Microsoft.PowerShell.Management\Get-ChildItem' $args
     if ($plan -and $plan.At -ge 0) { $args[$plan.At] = $plan.Fixed }
@@ -274,6 +282,10 @@ function Get-ChildItem {
 }
 
 function Test-Path {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Test-Path
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Test-Path' $args) }
     $plan = Get-TurItemPlan 'Microsoft.PowerShell.Management\Test-Path' $args
     if ($plan -and $plan.At -ge 0) { $args[$plan.At] = $plan.Fixed }
@@ -289,6 +301,10 @@ function Test-Path {
 }
 
 function New-Item {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\New-Item
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'New-Item' $args) }
     $map = $null
     try { $map = Get-TurArgMap 'Microsoft.PowerShell.Management\New-Item' $args } catch { $map = $null }
@@ -304,6 +320,10 @@ function New-Item {
 }
 
 function Remove-Item {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Remove-Item
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Remove-Item' $args) }
     $why = Test-TurLeavesEnvironment $args
     if ($why) {
@@ -327,10 +347,18 @@ function Remove-Item {
 # ------------------------------------------------------------ paths ----
 
 function Get-Location {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Get-Location
+    .ForwardHelpCategory Cmdlet
+    #>
     foreach ($item in @(Microsoft.PowerShell.Management\Get-Location @args)) { ConvertTo-TurWinPathInfo $item }
 }
 
 function Resolve-Path {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Resolve-Path
+    .ForwardHelpCategory Cmdlet
+    #>
     $relative = $false
     try { $relative = (Get-TurArgMap 'Microsoft.PowerShell.Management\Resolve-Path' $args).Named.ContainsKey('Relative') } catch { }
     $result = if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Resolve-Path @args }
@@ -357,12 +385,20 @@ function Get-TurPathView([string]$Command, $List, [string[]]$Positional) {
 }
 
 function Join-Path {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Join-Path
+    .ForwardHelpCategory Cmdlet
+    #>
     $view = Get-TurPathView 'Microsoft.PowerShell.Management\Join-Path' $args @('Path', 'ChildPath')
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Join-Path @args | ConvertTo-TurWinName $view }
     else { Microsoft.PowerShell.Management\Join-Path @args | ConvertTo-TurWinName $view }
 }
 
 function Split-Path {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Split-Path
+    .ForwardHelpCategory Cmdlet
+    #>
     $view = Get-TurPathView 'Microsoft.PowerShell.Management\Split-Path' $args @('Path')
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Split-Path @args | ConvertTo-TurWinName $view }
     else { Microsoft.PowerShell.Management\Split-Path @args | ConvertTo-TurWinName $view }
@@ -394,6 +430,10 @@ function Get-TurTextPlan([string]$Command, $List, [string[]]$Positional, [string
 }
 
 function Set-Content {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Set-Content
+    .ForwardHelpCategory Cmdlet
+    #>
     $bound = Get-TurTextPlan 'Microsoft.PowerShell.Management\Set-Content' $args @('Path', 'Value') 'Path' @('NoNewline', 'AsByteStream', 'Stream', 'WhatIf', 'Confirm')
     if (-not $bound) {
         if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Set-Content @args }
@@ -406,6 +446,10 @@ function Set-Content {
 }
 
 function Add-Content {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Add-Content
+    .ForwardHelpCategory Cmdlet
+    #>
     $bound = Get-TurTextPlan 'Microsoft.PowerShell.Management\Add-Content' $args @('Path', 'Value') 'Path' @('NoNewline', 'AsByteStream', 'Stream', 'WhatIf', 'Confirm')
     if (-not $bound) {
         if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Add-Content @args }
@@ -418,6 +462,10 @@ function Add-Content {
 }
 
 function Out-File {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Utility\Out-File
+    .ForwardHelpCategory Cmdlet
+    #>
     $bound = Get-TurTextPlan 'Microsoft.PowerShell.Utility\Out-File' $args @('FilePath', 'Encoding') 'FilePath' @('NoNewline', 'WhatIf', 'Confirm')
     if (-not $bound) {
         if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Utility\Out-File @args }
@@ -433,6 +481,10 @@ function Out-File {
 }
 
 function Export-Csv {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Utility\Export-Csv
+    .ForwardHelpCategory Cmdlet
+    #>
     $bound = Get-TurTextPlan 'Microsoft.PowerShell.Utility\Export-Csv' $args @('Path', 'Delimiter') 'Path' @('Append', 'NoClobber', 'WhatIf', 'Confirm')
     if (-not $bound) {
         if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Utility\Export-Csv @args }
@@ -452,9 +504,127 @@ function Export-Csv {
     Microsoft.PowerShell.Management\Set-Content @write -Value (Join-TurLines $lines) -NoNewline
 }
 
+# -------------------------- Get-Command and Get-Help of a wrapped cmdlet ----
+#
+# The functions above (and the item functions of TurWinCompat.psm1) stand in
+# for the cmdlets of the same name and pass their arguments on to them. A
+# plain function has no parameter metadata and no help of its own, and it
+# takes precedence over the cmdlet (about_Command_Precedence), so in run
+# 48379107269 `(Get-Command Get-ChildItem).CommandType` said Function (with
+# no parameters) and `Get-Help Get-ChildItem` listed two topics instead of
+# showing one: Get-Help shows a list whenever the help system returns more
+# than one result, and for a name that is both a function and a cmdlet it
+# returns both (HelpSystem.ExactMatchHelp does not stop after the function
+# provider, by design).
+#
+# What is done, from Microsoft's documentation:
+#   - each such function carries comment-based help with
+#     .ForwardHelpTargetName <module>\<cmdlet> and .ForwardHelpCategory
+#     Cmdlet (about_Comment_Based_Help; what
+#     [System.Management.Automation.ProxyCommand]::Create writes into a
+#     proxy command), so help asked of the function itself (`Get-ChildItem
+#     -?`, Get-Help -Category Function) is the cmdlet's help;
+#   - Get-Help of exactly such a name, with no -Category, asks for
+#     -Category Cmdlet (Get-Help's documented parameter), which leaves one
+#     topic, the cmdlet's;
+#   - Get-Command of exactly such names, with no filter of its own
+#     (-CommandType, -Module, -All, ...), asks for -CommandType Cmdlet: the
+#     answer is the cmdlet's CommandInfo, with its real parameters and
+#     syntax, as on Windows. The function is still what runs when the name
+#     is typed; only `& (Get-Command X)` now runs the cmdlet itself, without
+#     the Windows view (a documented limit). -All, -CommandType Function and
+#     -Module TurWinCompat still show the function.
+# A full proxy command (CmdletBinding, the cmdlet's param block from
+# [ProxyCommand]::GetParamBlock, a steppable pipeline) would also give the
+# function itself the metadata; it changes how every argument is bound and
+# was not done in a prototype that cannot be run where it is written.
+
+# Name -> module of every cmdlet a function of this module forwards to under
+# the same name. test_wincli.py checks it against the source (every function
+# whose body calls <module>\<its own name>, and nothing else);
+# Initialize-TurWinView keeps only the cmdlets this PowerShell has.
+$script:TurWraps = @{
+    'Get-ItemProperty' = 'Microsoft.PowerShell.Management'; 'Get-ItemPropertyValue' = 'Microsoft.PowerShell.Management'
+    'Get-Item' = 'Microsoft.PowerShell.Management'; 'Get-ChildItem' = 'Microsoft.PowerShell.Management'
+    'Test-Path' = 'Microsoft.PowerShell.Management'; 'New-Item' = 'Microsoft.PowerShell.Management'
+    'New-ItemProperty' = 'Microsoft.PowerShell.Management'; 'Set-ItemProperty' = 'Microsoft.PowerShell.Management'
+    'Remove-ItemProperty' = 'Microsoft.PowerShell.Management'; 'Remove-Item' = 'Microsoft.PowerShell.Management'
+    'Get-Location' = 'Microsoft.PowerShell.Management'; 'Resolve-Path' = 'Microsoft.PowerShell.Management'
+    'Join-Path' = 'Microsoft.PowerShell.Management'; 'Split-Path' = 'Microsoft.PowerShell.Management'
+    'Set-Content' = 'Microsoft.PowerShell.Management'; 'Add-Content' = 'Microsoft.PowerShell.Management'
+    'Out-File' = 'Microsoft.PowerShell.Utility'; 'Export-Csv' = 'Microsoft.PowerShell.Utility'
+    'Get-Command' = 'Microsoft.PowerShell.Core'; 'Get-Help' = 'Microsoft.PowerShell.Core'
+}
+
+function Test-TurOnlyWrapped($Names) {
+    # Every name given is, literally (no wildcard), one of $script:TurWraps.
+    $all = @($Names)
+    if (-not $all.Count) { return $false }
+    foreach ($n in $all) {
+        if ($n -isnot [string] -or $n -match '[*?\[]' -or -not $script:TurWraps.ContainsKey($n)) { return $false }
+    }
+    return $true
+}
+
+function Get-Command {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Core\Get-Command
+    .ForwardHelpCategory Cmdlet
+    #>
+    if (-not $MyInvocation.ExpectingInput) {
+        $bound = $null
+        try {
+            $map = Get-TurArgMap 'Microsoft.PowerShell.Core\Get-Command' $args
+            $bound = Get-TurBound $map $args @('Name', 'ArgumentList')
+        }
+        catch { $bound = $null }
+        $plain = 'Name', 'Syntax', 'ShowCommandInfo', 'ArgumentList', 'ErrorAction', 'ErrorVariable', 'WarningAction',
+        'WarningVariable', 'InformationAction', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable',
+        'Verbose', 'Debug'
+        if ($bound -and $bound.ContainsKey('Name') -and (Test-TurOnlyWrapped $bound['Name']) -and
+            -not @($bound.Keys | Microsoft.PowerShell.Core\Where-Object { $plain -notcontains $_ }).Count) {
+            $bound['CommandType'] = 'Cmdlet'
+            Microsoft.PowerShell.Core\Get-Command @bound
+            return
+        }
+    }
+    if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Core\Get-Command @args }
+    else { Microsoft.PowerShell.Core\Get-Command @args }
+}
+
+function Get-Help {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Core\Get-Help
+    .ForwardHelpCategory Cmdlet
+    #>
+    if (-not $MyInvocation.ExpectingInput) {
+        $bound = $null
+        try {
+            $map = Get-TurArgMap 'Microsoft.PowerShell.Core\Get-Help' $args
+            $bound = Get-TurBound $map $args @('Name')
+        }
+        catch { $bound = $null }
+        if ($bound -and $bound.ContainsKey('Name') -and -not $bound.ContainsKey('Category') -and
+            -not $bound.ContainsKey('Component') -and -not $bound.ContainsKey('Functionality') -and
+            -not $bound.ContainsKey('Role') -and (Test-TurOnlyWrapped $bound['Name'])) {
+            $bound['Category'] = 'Cmdlet'
+            Microsoft.PowerShell.Core\Get-Help @bound
+            return
+        }
+    }
+    if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Core\Get-Help @args }
+    else { Microsoft.PowerShell.Core\Get-Help @args }
+}
+
 # ------------------------------------------- batch files, find, hostname ----
 
 function Initialize-TurWinView {
+    # Only cmdlets this PowerShell has (a missing one would make Get-Command
+    # of its name find nothing instead of the function).
+    foreach ($name in @($script:TurWraps.Keys)) {
+        $cmdlet = Microsoft.PowerShell.Core\Get-Command -Name $name -Module $script:TurWraps[$name] -CommandType Cmdlet -ErrorAction Ignore
+        if (-not $cmdlet) { $script:TurWraps.Remove($name) }
+    }
     $winshell = $script:Winshell
     if ($winshell) {
         foreach ($tool in 'find', 'hostname') {
@@ -466,18 +636,30 @@ function Initialize-TurWinView {
         }
         # Replaces any earlier PreCommandLookupAction of the session (a
         # prototype limit: a product would chain them).
-        $ExecutionContext.InvokeCommand.PreCommandLookupAction = {
-            param([string]$Name, $Lookup)
-            try {
-                if ($Name -notmatch '[\\/]' -or $Name -notmatch '(?i)\.(bat|cmd)$') { return }
-                $found = Microsoft.PowerShell.Management\Resolve-Path -LiteralPath $Name -ErrorAction Ignore
-                if (-not $found -or $found.Provider.Name -ne 'FileSystem') { return }
-                $file = $found.ProviderPath
-                $Lookup.CommandScriptBlock = { & 'python3' $winshell --run-file $file @args }.GetNewClosure()
-                $Lookup.StopSearch = $true
-            }
-            catch { }
-        }.GetNewClosure()
+        #
+        # The hook is built as text with the path of tur-winshell written
+        # into it, and so is the command it hands back: no closure. Run
+        # 48379107269 showed why: the command was built with an inner
+        # { ... $winshell ... }.GetNewClosure() inside the hook's own
+        # closure. GetNewClosure copies only the variables of the scope it
+        # is called in (the hook's locals: $Name, $Lookup, $found, $file);
+        # $winshell lived in the outer closure's module scope, so the inner
+        # block saw $null and ran `python3 --run-file <file>` (Python's
+        # usage message, exit 0). Text has no scopes to lose.
+        $quoted = $winshell.Replace("'", "''")
+        $hook = @"
+param([string]`$Name, `$Lookup)
+try {
+    if (`$Name -notmatch '[\\/]' -or `$Name -notmatch '(?i)\.(bat|cmd)`$') { return }
+    `$found = Microsoft.PowerShell.Management\Resolve-Path -LiteralPath `$Name -ErrorAction Ignore
+    if (-not `$found -or `$found.Provider.Name -ne 'FileSystem') { return }
+    `$file = `$found.ProviderPath.Replace("'", "''")
+    `$Lookup.CommandScriptBlock = [scriptblock]::Create("& 'python3' '$quoted' --run-file '`$file' @args")
+    `$Lookup.StopSearch = `$true
+}
+catch { }
+"@
+        $ExecutionContext.InvokeCommand.PreCommandLookupAction = [scriptblock]::Create($hook)
     }
     # Each view file on its own: one that fails to load leaves the others.
     $failed = @()

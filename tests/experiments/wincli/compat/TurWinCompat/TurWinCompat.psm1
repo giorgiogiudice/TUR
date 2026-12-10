@@ -427,49 +427,89 @@ function Test-TurLeavesEnvironment($List) {
 # Plain functions over the item cmdlets: a registry path goes to the Windows
 # environment's registry, anything else to the real cmdlet unchanged.
 function Get-ItemProperty {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Get-ItemProperty
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Get-ItemProperty' $args) }
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Get-ItemProperty @args }
     else { Microsoft.PowerShell.Management\Get-ItemProperty @args }
 }
 function Get-ItemPropertyValue {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Get-ItemPropertyValue
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Get-ItemPropertyValue' $args) }
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Get-ItemPropertyValue @args }
     else { Microsoft.PowerShell.Management\Get-ItemPropertyValue @args }
 }
 function Get-Item {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Get-Item
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Get-Item' $args) }
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Get-Item @args }
     else { Microsoft.PowerShell.Management\Get-Item @args }
 }
 function Get-ChildItem {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Get-ChildItem
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Get-ChildItem' $args) }
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Get-ChildItem @args }
     else { Microsoft.PowerShell.Management\Get-ChildItem @args }
 }
 function Test-Path {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Test-Path
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Test-Path' $args) }
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Test-Path @args }
     else { Microsoft.PowerShell.Management\Test-Path @args }
 }
 function New-Item {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\New-Item
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'New-Item' $args) }
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\New-Item @args }
     else { Microsoft.PowerShell.Management\New-Item @args }
 }
 function New-ItemProperty {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\New-ItemProperty
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'New-ItemProperty' $args) }
     Microsoft.PowerShell.Management\New-ItemProperty @args
 }
 function Set-ItemProperty {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Set-ItemProperty
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Set-ItemProperty' $args) }
     if ($MyInvocation.ExpectingInput) { $input | Microsoft.PowerShell.Management\Set-ItemProperty @args }
     else { Microsoft.PowerShell.Management\Set-ItemProperty @args }
 }
 function Remove-ItemProperty {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Remove-ItemProperty
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Remove-ItemProperty' $args) }
     Microsoft.PowerShell.Management\Remove-ItemProperty @args
 }
 function Remove-Item {
+    <#
+    .ForwardHelpTargetName Microsoft.PowerShell.Management\Remove-Item
+    .ForwardHelpCategory Cmdlet
+    #>
     if ($null -ne (Find-TurRegArg $args)) { return (Invoke-TurRegistry 'Remove-Item' $args) }
     $why = Test-TurLeavesEnvironment $args
     if ($why) {

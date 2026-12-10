@@ -16,6 +16,9 @@ WINCLI_WINE and the build directory WINCLI_BUILD (hello.exe).
                and arguments that embed a path.
 3. bridge      a TUR command (a Linux program) used from cmd.exe: in a
                pipe, in for /f, in a batch file, with its exit code.
+3a. module     the PowerShell module: its Windows view loads, a batch file
+               typed in PowerShell runs, Get-Command and Get-Help of the
+               cmdlets it wraps.
 4. binfmt      ./hello.exe, ./hello.bat, ./args.cmd and ./hello.ps1 started
                by name from bash through binfmt_misc and tur-winshell.
 5. wild        PowerShell for Windows under Wine: WMI through COM. Reuses
@@ -34,6 +37,7 @@ import getpass
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -298,6 +302,49 @@ def bridge() -> None:
            f"exit={code} out={out.strip()[-120:]!r} stderr lines={len(err.splitlines())}")
 
 
+def module() -> None:
+    """The PowerShell module's own checks, which cannot run where it is
+    written: that its Windows view loads, that a batch file typed in
+    PowerShell reaches cmd.exe (the closure defect of run 48379107269), and
+    that Get-Command and Get-Help still describe the cmdlets it wraps."""
+    fixture.build(FIX)
+    pwsh = ENV["TUR_PWSH"]
+    module_dir = ENV["TUR_WINCOMPAT"]
+
+    def ps(script: str):
+        line = f"$ProgressPreference = 'SilentlyContinue'; Import-Module '{module_dir}' -DisableNameChecking; {script}"
+        return run([pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line], 120)
+
+    tests = [
+        ("the module loads with its Windows view", "'loaded'",
+         lambda c, o, e: c == 0 and "loaded" in o and "is not active" not in e and "views not loaded" not in e),
+        ("a batch file by path from PowerShell runs in cmd.exe", r".\scripts\hello.bat",
+         lambda c, o, e: "hello from bat" in o and "Unknown option" not in e),
+        ("a batch file by path with arguments", r".\scripts\args.cmd one 'two three'",
+         lambda c, o, e: "first=one" in o),
+        ("Get-Command of a wrapped cmdlet describes the cmdlet", "(Get-Command Get-ChildItem).CommandType",
+         lambda c, o, e: o.strip() == "Cmdlet"),
+        ("Get-Command of a wrapped cmdlet has its parameters",
+         "(Get-Command Get-ChildItem).Parameters.ContainsKey('Recurse')", lambda c, o, e: o.strip() == "True"),
+        ("Get-Command -All still shows the module's function",
+         "@(Get-Command Get-ChildItem -All | ForEach-Object { $_.CommandType }) -join ','",
+         lambda c, o, e: "Function" in o and "Cmdlet" in o),
+        ("Get-Help of a wrapped cmdlet is one topic", "Get-Help Get-ChildItem | Out-String -Width 200",
+         lambda c, o, e: re.search(r"(?m)^NAME", o) and re.search(r"(?m)^SYNTAX", o)),
+        ("help asked of the function itself is forwarded (-?)", "Get-ChildItem -? | Out-String -Width 200",
+         lambda c, o, e: re.search(r"(?m)^SYNTAX", o) and "Recurse" in o),
+        ("the wrapper still gives the Windows view", "(Get-Location).Path",
+         lambda c, o, e: o.strip().lower() == r"c:\turfix"),
+    ]
+    for name, script, check in tests:
+        code, out, err = ps(script)
+        try:
+            ok = bool(check(code, out, err))
+        except (ValueError, TypeError):
+            ok = False
+        record("module", name, ok, f"exit={code} out={out.strip()[-200:]!r} err={err.strip()[-200:]!r}")
+
+
 def binfmt() -> None:
     fixture.build(FIX)
     misc = pathlib.Path("/proc/sys/fs/binfmt_misc")
@@ -434,7 +481,7 @@ def main() -> int:
     steps = harness.warm_prefix(PREFIX, WINE, out_dir / "integration-wine.log")
     record("setup", "the Windows environment started once, output to integration-wine.log", "info",
            json.dumps(steps))
-    for step in (safety, paths, bridge, binfmt, wild):
+    for step in (safety, paths, bridge, module, binfmt, wild):
         try:
             step()
         except Exception as err:  # noqa: BLE001 - one step must not hide the others
