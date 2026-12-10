@@ -2,8 +2,35 @@
 # SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 """The dualrun experiment: a real Windows, installed "natively", started as TUR's guest and back.
 
-    experiment.py --work DIR --iso WINDOWS.iso --out DIR [--scenarios a,b] [--round-trips N]
+    experiment.py --phase NAME --work DIR --iso WINDOWS.iso --out DIR
                   [--budget-minutes M] [--install-minutes M] [--job-started EPOCH --job-minutes M]
+
+One phase per invocation, each its own workflow step with an upload after it (run
+48440550631 lost its runner an hour into one long step and kept nothing). The phases,
+cheapest informative first, riskiest last (PHASES):
+
+  install         the unattended installation (stand-in PC), then TUR's partition
+  native0         the boot partition's manifest; the first native start; baseline facts
+  guest-plain     the disk as TUR's guest, direct mode, NO Hyper-V enlightenments and no
+                  Hyper-V memory device, generic identity, guest TPM; facts; Windows' disk
+                  check; shutdown; detach; the launcher's survey of the volume
+  native1         Windows by itself again
+  final           Windows' disk check, chkdsk, boot records, the boot partition against
+                  native0's manifest, boot drivers against the baseline, TUR's partition
+  guest-hv-basic  a protected session (a layer, thrown away) with HYPERV_SETS[1]
+  guest-hv-full   a protected session with HYPERV_SETS[0] and Hyper-V's memory device
+  controller      AHCI, and Secure Boot enforced, with the set the two before showed to work
+
+What a later phase needs is kept between invocations in WORK/vm/state.json (never under
+OUT: it holds the random Windows password). OUT/results.json and results.md are
+cumulative: loaded, added to, saved. The scenarios that are not phases (roundtrips,
+states, faults, layers, files, integration, seamless, savedstate) can still be run with
+--phase NAME from this command line; the workflow has no step for them and they have
+not been run in the phased form. remoteapp never runs.
+
+While a phase runs, ci/heartbeat.py reports outward every 2 minutes (a GitHub check run)
+and writes OUT/host-monitor.jsonl every 30 s. Exit 0 when the harness ran, whatever it
+found; exit 1 when the harness itself failed (a Python exception in the phase).
 
 Runs on one CI runner, never on a development machine. The Windows is
 Microsoft's evaluation medium (tests/experiments/dualrun/README.md says how
@@ -22,14 +49,17 @@ share one raw disk image:
 
 Both are QEMU/KVM. Nothing here is a bare-metal result.
 
-Every scenario is independent after the installation and records what it
-saw; a failure is a finding, the next scenario still runs. Results go to
+Every phase is independent after the installation and records what it
+saw; a failure is a finding, the next phase still runs. Results go to
 OUT/results.json as they are produced, and OUT/results.md with every save.
 
-Time is bounded at three levels: the installation (--install-minutes), the
+Time is bounded at four levels: the installation (--install-minutes), the
 whole harness (--budget-minutes, also cut to 25 minutes before the job's
-own limit), and every single wait inside a scenario (winvm.DEADLINE: no
-wait for the agent, a script or a shutdown runs past the budget). While it
+own limit; its end is computed once, by the first phase, and kept in the
+state file), each phase (its workflow step's limit, PHASE_MINUTES, less
+PHASE_MARGIN_MINUTES so that the phase ends itself before GitHub stops the
+step), and every single wait inside a phase (winvm.DEADLINE: no wait for
+the agent, a script or a shutdown runs past the phase's end). While it
 waits for the agent, a watchdog (ci/watchdog.py) samples disk, processor and
 screen every minute into the start's timeline.jsonl and stops a start that
 is dead instead of slow. Scenario `remoteapp` (Remote Desktop) is never run:
@@ -57,7 +87,9 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "ci"))
 sys.dont_write_bytecode = True
 
+import cleanup as cleanup_mod  # noqa: E402
 import guestscripts as gs  # noqa: E402
+import heartbeat  # noqa: E402
 import watchdog  # noqa: E402
 import winvm  # noqa: E402
 from dualrunlib import ovmfvars, qemu  # noqa: E402
@@ -80,16 +112,58 @@ PC_DISK_SERIAL, PC_MAC = "PCNVME0001", "52:54:00:aa:00:01"
 GUEST_IDENTITY = {"uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
 GUEST_DISK_SERIAL, GUEST_MAC = "TURGUEST0001", "52:54:00:bb:00:02"
 
+# The machines' sizes, also used by ci/preflight.py (its memory check and its QEMU starts).
+# Run 48440550631 gave the stand-in PC 4 processors and 8 GiB on a host of 4 and 16 and lost
+# its runner; now the host keeps a processor and most of its memory. Windows 11 needs 2 and 4 GiB.
+PC_CPUS, PC_MEMORY_MB = 3, 6144
+GUEST_CPUS, GUEST_MEMORY_MB = 2, 4096
+HOST_RESERVE_MB = 4096          # what the host must keep beside the stand-in PC (preflight's memory check)
+
+# The phased run, in this order. A phase's limit in minutes is its workflow step's timeout-minutes
+# (.github/workflows/exp-dualrun.yml; ci/test_phases.py checks that the two agree). Estimates until
+# a run measures them.
+PHASES = ["install", "native0", "guest-plain", "native1", "final", "guest-hv-basic", "guest-hv-full", "controller"]
+PHASE_MINUTES = {"native0": 12, "guest-plain": 20, "native1": 12, "final": 35, "guest-hv-basic": 15,
+                 "guest-hv-full": 15, "controller": 25}
+INSTALL_EXTRA_MINUTES = 20      # the install step's limit: --install-minutes plus this (sign-in, facts, shutdown, partition)
+INSTALL_NEEDS_MINUTES = 30      # the installation is not started with less of the budget left
+PHASE_MARGIN_MINUTES = 3        # a phase ends itself this long before its step's limit
+# Scenarios of the earlier single-step design: reachable with --phase NAME, not wired into the workflow.
 ESTIMATE_MINUTES = {
     "roundtrips": 45, "states": 25, "faults": 30, "layers": 40, "files": 12, "integration": 14,
-    "seamless": 12, "remoteapp": 16, "controller": 10, "savedstate": 14, "final": 10,
+    "seamless": 12, "remoteapp": 16, "savedstate": 14,
 }
-ORDER = ["roundtrips", "states", "faults", "layers", "files", "integration", "seamless", "remoteapp",
-         "controller", "savedstate", "final"]
-# Never run, whatever --exclude or --scenarios say: no Remote Desktop (the owner's licence decision).
+OPTIONAL_PHASES = ["roundtrips", "states", "faults", "layers", "files", "integration", "seamless", "savedstate"]
+# Never run, whatever is asked: no Remote Desktop (the owner's licence decision).
 ALWAYS_EXCLUDED = {"remoteapp"}
 # The job's own limit must leave this much after the harness stops: cleanup and the evidence's upload.
 JOB_RESERVE_MINUTES = 25
+# What a later phase needs, between invocations. Never under OUT: it holds the Windows password.
+STATE_NAME = "state.json"
+
+
+def load_state(vm: pathlib.Path) -> dict:
+    try:
+        return json.loads((vm / STATE_NAME).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(vm: pathlib.Path, state: dict) -> None:
+    """Replace the state file atomically, readable by this user only."""
+    vm.mkdir(parents=True, exist_ok=True)
+    temporary = vm / (STATE_NAME + ".new")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(state, handle, indent=1, default=str)
+        handle.write("\n")
+    os.replace(temporary, vm / STATE_NAME)
+
+
+def phase_limit_minutes(name: str, install_minutes: float) -> float:
+    if name == "install":
+        return install_minutes + INSTALL_EXTRA_MINUTES
+    return PHASE_MINUTES.get(name) or ESTIMATE_MINUTES.get(name, 30) + 10
 
 
 class BudgetExhausted(Exception):
@@ -183,38 +257,74 @@ class Experiment:
         self.store = self.work / "store"
         self.iso = pathlib.Path(args.iso)
         self.disk = self.vm / "windows.img"
+        self.phase = args.phase
         self.round_trips = args.round_trips
         self.install_minutes = args.install_minutes
-        self.deadline = time.time() + args.budget_minutes * 60
-        if args.job_started and args.job_minutes:
-            # Whatever the steps before took, stop early enough for cleanup and upload to run as ordinary steps.
-            self.deadline = min(self.deadline, args.job_started + (args.job_minutes - JOB_RESERVE_MINUTES) * 60)
-        winvm.DEADLINE = self.deadline
         for directory in (self.vm, self.store, self.out, self.out / "sessions", self.out / "facts"):
             directory.mkdir(parents=True, exist_ok=True)
+        self.state = load_state(self.vm)
+        now = time.time()
+        # The budget's end: computed by the first phase, kept, and only ever shortened by later invocations.
+        budget_end = now + args.budget_minutes * 60
+        if args.job_started and args.job_minutes:
+            # Whatever the steps before took, stop early enough for cleanup and upload to run as ordinary steps.
+            budget_end = min(budget_end, args.job_started + (args.job_minutes - JOB_RESERVE_MINUTES) * 60)
+        if self.state.get("budget_deadline"):
+            budget_end = min(float(self.state["budget_deadline"]), budget_end if args.job_started else float("inf"))
+        self.state["budget_deadline"] = budget_end
+        self.budget_deadline = budget_end
+        self.phase_started = now
+        self.phase_minutes = phase_limit_minutes(self.phase, self.install_minutes)
+        # This phase's own end: before its step's limit, and never past the budget.
+        self.deadline = min(self.budget_deadline, now + (self.phase_minutes - PHASE_MARGIN_MINUTES) * 60)
+        winvm.DEADLINE = self.deadline
         self.firmware = qemu.firmware()
-        self.password = "".join(random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(14)) + "aZ7"
+        self.password = self.state.get("password") or (
+            "".join(random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(14)) + "aZ7")
         self.uid = os.getuid()
-        self.results: dict = {
-            "meta": {"started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                     "dispatched_by": os.environ.get("DISPATCHED_BY", ""),
-                     "commit": os.environ.get("GITHUB_SHA", ""), "run": os.environ.get("GITHUB_RUN_ID", ""),
-                     "firmware": self.firmware,
-                     "budget_minutes": args.budget_minutes, "install_minutes": args.install_minutes,
-                     "budget_ends_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.deadline)),
-                     "watchdog": watchdog.DEFAULTS},
-            "sessions": [], "scenarios": {},
-        }
-        self.tur_partition: dict | None = None
+        self.results: dict = self.load_results()
+        meta = self.results["meta"]
+        meta.update({"budget_minutes": args.budget_minutes, "install_minutes": args.install_minutes,
+                     "budget_ends_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.budget_deadline)),
+                     "watchdog": watchdog.DEFAULTS, "firmware": self.firmware,
+                     "machines": {"pc_cpus": PC_CPUS, "pc_memory_mb": PC_MEMORY_MB, "guest_cpus": GUEST_CPUS,
+                                  "guest_memory_mb": GUEST_MEMORY_MB, "qemu_nice": winvm.QEMU_NICE,
+                                  "qemu_oom_score_adj": winvm.QEMU_OOM_SCORE_ADJ}})
+        self.tur_partition: dict | None = self.state.get("tur_partition")
         self.guest_vars = self.vm / "vars-guest.fd"
         self.pc_vars = self.vm / "vars-pc.fd"
         self.counter = 0
-        self.windows_ok = True
+        self.windows_ok = self.state.get("windows_ok", True)
+        self.hb: heartbeat.Heartbeat | None = None
 
     # -- bookkeeping --------------------------------------------------------
 
+    def load_results(self) -> dict:
+        """The results of the phases before this one (cumulative), or a fresh record."""
+        path = self.out / "results.json"
+        if path.exists():
+            try:
+                value = json.loads(path.read_text())
+                for key, empty in (("meta", {}), ("sessions", []), ("scenarios", {}), ("phases", {})):
+                    value.setdefault(key, empty)
+                return value
+            except (OSError, ValueError) as error:
+                broken = path.with_name(f"results-unreadable-{int(time.time())}.json.txt")
+                shutil.copyfile(path, broken)
+                self.log(f"results.json could not be read ({error}); kept as {broken.name}, starting a new one")
+        return {"meta": {"started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                         "dispatched_by": os.environ.get("DISPATCHED_BY", ""),
+                         "commit": os.environ.get("GITHUB_SHA", ""), "run": os.environ.get("GITHUB_RUN_ID", "")},
+                "sessions": [], "scenarios": {}, "phases": {}}
+
     def log(self, message: str) -> None:
         print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+        if self.__dict__.get("hb") is not None:
+            self.hb.note(doing=message.strip())
+
+    def doing(self, what: str) -> None:
+        """What the heartbeat says this phase is doing (also logged)."""
+        self.log(what)
 
     def save(self) -> None:
         temporary = self.out / "results.json.new"
@@ -225,9 +335,25 @@ class Experiment:
             summary.write(self.out)
         except Exception as error:  # noqa: BLE001
             self.log(f"results.md not written: {type(error).__name__}: {error}")
+        self.save_state()
+
+    def save_state(self) -> None:
+        self.state["windows_ok"] = self.windows_ok
+        if self.tur_partition is not None:
+            self.state["tur_partition"] = self.tur_partition
+        if self.hb is not None and self.hb.check_run_id is not None:
+            self.state["check_run_id"] = self.hb.check_run_id
+        try:
+            save_state(self.vm, self.state)
+        except OSError as error:
+            self.log(f"the state file was not written: {error}")
 
     def minutes_left(self) -> float:
+        """Of this phase (its own end, cut to the budget)."""
         return (self.deadline - time.time()) / 60
+
+    def budget_minutes_left(self) -> float:
+        return (self.budget_deadline - time.time()) / 60
 
     def check_budget(self, tag: str) -> None:
         if self.minutes_left() < 1:
@@ -255,7 +381,7 @@ class Experiment:
 
     def pc_cfg(self) -> dict:
         return {
-            "memory_mb": 8192, "cpus": 4, "code": self.firmware["code"], "vars": str(self.pc_vars),
+            "memory_mb": PC_MEMORY_MB, "cpus": PC_CPUS, "code": self.firmware["code"], "vars": str(self.pc_vars),
             "identity": PC_IDENTITY, "hyperv": [],
             "disk": {"path": str(self.disk), "format": "raw", "controller": "nvme", "serial": PC_DISK_SERIAL},
             "net": {"restrict": True, "mac": PC_MAC},
@@ -268,12 +394,13 @@ class Experiment:
         cfg = self.pc_cfg()
         cfg.update(cfg_extra or {})
         s.machine = Machine(f"pc-{tag}", cfg, self.out / "sessions" / tag, self.vm / "run" / tag, self.vm / "tpm-pc")
-        self.log(f"native start: {tag}")
+        self.doing(f"native start: {tag}")
         s.machine.start()
+        s.info["qemu_priority"] = s.machine.oom
         self._wait_ready(s, timeout, expect_resume)
         return s
 
-    def attach(self, tag: str, *, mode: str = "direct", hidden: str = "auto", guest_mb: int = 6144,
+    def attach(self, tag: str, *, mode: str = "direct", hidden: str = "auto", guest_mb: int = GUEST_MEMORY_MB,
                allow_hibernated: bool = False) -> tuple[Session, int, dict]:
         """Loop device, check-list, view (and layer). Returns the session and the launcher's answer."""
         s = Session("guest", tag)
@@ -305,8 +432,9 @@ class Experiment:
             s.loop = None
 
     def start_guest(self, tag: str, *, mode: str = "direct", identity: str = "generic", tpm: str = "guest",
-                    controller: str = "nvme", hidden: str = "auto", balloon: bool = True, hyperv: bool = True,
-                    memory_mb: int = 6144, cpus: int = 2, net: dict | None = None, timeout: float = 900,
+                    controller: str = "nvme", hidden: str = "auto", balloon: bool = True, hyperv: bool | str = True,
+                    memory_mb: int = GUEST_MEMORY_MB, cpus: int = GUEST_CPUS, net: dict | None = None,
+                    timeout: float = 900,
                     allow_hibernated: bool = False, vars_template: str | None = None,
                     incoming: str | None = None, attached: Session | None = None,
                     usb_disks: list | None = None) -> Session:
@@ -335,11 +463,16 @@ class Experiment:
             if code != 0:
                 shutil.copyfile(self.firmware["vars_blank"], variables)
         carried = identity == "carried"
+        # hyperv: True = the automatic fallback over HYPERV_SETS (the scenarios outside the phased run);
+        # "none"/False, "basic" (HYPERV_SETS[1]) or "full" (HYPERV_SETS[0]) = exactly that set, no fallback.
+        asked = "auto" if hyperv is True else ("none" if hyperv is False else hyperv)
+        flags = {"auto": [], "none": [], "basic": qemu.HYPERV_SETS[1], "full": qemu.HYPERV_SETS[0]}[asked]
         cfg = {
             "memory_mb": memory_mb, "cpus": cpus, "code": self.firmware["code"], "vars": str(variables),
             "identity": PC_IDENTITY if carried else GUEST_IDENTITY,
-            "hyperv_auto": hyperv, "hyperv": [], "no_sleep_states": True,
-            "balloon": balloon and hyperv and bool(self.results["meta"].get("qemu_has", {}).get("hv-balloon")),
+            "hyperv_auto": asked == "auto", "hyperv": flags, "no_sleep_states": True,
+            "balloon": (balloon and asked != "none"
+                        and bool(self.results["meta"].get("qemu_has", {}).get("hv-balloon"))),
             "disk": {"path": getattr(s, "overlay", None) if mode == "protected" else record["device"],
                      "format": "qcow2" if mode == "protected" else "raw", "controller": controller,
                      "serial": PC_DISK_SERIAL if carried else GUEST_DISK_SERIAL},
@@ -349,9 +482,11 @@ class Experiment:
         if incoming:
             cfg["incoming"] = incoming
         tpm_dir = {"guest": self.vm / "tpm-guest", "pc": self.vm / "tpm-pc", "none": None}[tpm]
-        s.info.update(mode=mode, identity=identity, tpm=tpm, controller=controller, memory_mb=memory_mb, cpus=cpus)
+        s.info.update(mode=mode, identity=identity, tpm=tpm, controller=controller, memory_mb=memory_mb, cpus=cpus,
+                      hyperv_asked=asked, balloon_asked=bool(cfg["balloon"]))
         s.machine = Machine(f"guest-{tag}", cfg, self.out / "sessions" / tag, self.vm / "run" / tag, tpm_dir)
-        self.log(f"guest start: {tag} (mode {mode}, identity {identity}, tpm {tpm}, {controller})")
+        self.doing(f"guest start: {tag} (mode {mode}, identity {identity}, tpm {tpm}, {controller}, "
+                   f"enlightenments {asked})")
         # udev may have put the node's owner back after a change event; the helper set it once.
         sh("sudo", "chown", str(self.uid), record["node"], check=False)
         try:
@@ -361,8 +496,9 @@ class Experiment:
             s.info["start_error"] = f"{type(error).__name__}: {error}"[-400:]
             s.machine.kill()
             return s
-        s.info["hyperv"] = s.machine.hyperv_used
+        s.info["hyperv"] = s.machine.hyperv_used             # the set that actually ran
         s.info["balloon_device"] = bool(s.machine.cfg.get("balloon"))
+        s.info["qemu_priority"] = s.machine.oom
         if incoming is None:
             self._wait_ready(s, timeout, False)
         return s
@@ -377,6 +513,7 @@ class Experiment:
         disks = [s.overlay, str(self.disk)] if s.overlay else [str(self.disk)]
         watch = watchdog.Watch(m, disks, self.work)
         verdict = None
+        self.doing(f"{s.tag}: waiting for the agent")
         while time.time() < deadline and m.alive():
             hello = m.agent.wait_hello(min(15, max(1, deadline - time.time())), m.alive)
             if hello:
@@ -390,6 +527,8 @@ class Experiment:
                     pass
             if watch.due():
                 sample = watch.sample()
+                if self.hb is not None:
+                    self.hb.note(screen=sample.get("text") or "")
                 if len(watch.timeline) % 4 == 1:
                     disk = sample.get("disk_bytes")
                     self.log(f"  {s.tag}: {m.seconds():.0f} s, disk {disk / GIB if disk else 0:.1f} GiB, "
@@ -420,6 +559,7 @@ class Experiment:
 
     def facts(self, s: Session, tag: str | None = None) -> dict | None:
         tag = tag or s.tag
+        self.doing(f"{tag}: facts")
         try:
             value = s.machine.agent.json(gs.FACTS, timeout=420)
         except (AgentError, ValueError) as error:
@@ -451,6 +591,7 @@ class Experiment:
         """End the machine; for a direct guest session also remove the view."""
         m = s.machine
         if m is not None and m.alive():
+            self.doing(f"{s.tag}: {how}")
             started = time.time()
             if not s.ready and how != "kill":
                 how, timeout = "powerdown", 90      # no agent to ask: the power button, briefly, then off
@@ -484,6 +625,7 @@ class Experiment:
             self.save()
 
     def detach(self, s: Session, force: bool = True) -> dict:
+        self.doing(f"{s.tag}: detach")
         code, value, err = tool("detach", s.loop, "--state", str(self.store), *(["--force"] if force else []))
         after = value.pop("after", {}) if isinstance(value, dict) else {}
         s.info["detach"] = {"exit": code, "partition_table": value.get("partition_table"),
@@ -538,11 +680,12 @@ class Experiment:
 
     def inspect(self) -> tuple[dict, dict]:
         """The launcher's survey and decision of the disk as it lies (through a loop device)."""
+        self.doing("the launcher's survey of the disk")
         loop = sh("sudo", "losetup", "--find", "--show", "--partscan", "--direct-io=on", str(self.disk)).stdout.strip()
         sh("sudo", "udevadm", "settle", check=False)
         try:
             _, survey, _ = tool("inspect", loop)
-            code, decision, _ = tool("check", loop, "--guest-mb", "6144", "--reserve-mb", "1024")
+            code, decision, _ = tool("check", loop, "--guest-mb", str(GUEST_MEMORY_MB), "--reserve-mb", "1024")
         finally:
             sh("sudo", "losetup", "-d", loop, check=False)
             sh("sudo", "udevadm", "settle", check=False)
@@ -606,10 +749,11 @@ class Experiment:
         s = Session("native", "install")
         s.machine = Machine("pc-install", dict(base, **cfg), self.out / "sessions" / "install",
                             self.vm / "run" / "install", self.vm / "tpm-pc")
-        self.log("installation: start")
+        self.doing("installation: start")
         m = s.machine
         m.start()
         scenario["hyperv"] = m.hyperv_used
+        scenario["qemu_priority"] = m.oom
         self.press_boot_key(m)
         # The longest the unattended Setup may take, and never past the budget (a minute kept for the rest).
         limit = max(60.0, min(self.install_minutes * 60, (self.deadline - time.time()) - 60))
@@ -698,6 +842,7 @@ class Experiment:
 
     def scenario_roundtrips(self, out: dict) -> None:
         out["esp_before"] = self.esp_manifest("before")
+        self.state.setdefault("esp_before", out["esp_before"])
         s = self.start_native("native-0")
         if not s.ready:
             out["error"] = "the first native start after the installation did not reach the agent"
@@ -707,6 +852,7 @@ class Experiment:
         time.sleep(45)
         baseline = self.facts(s)
         out["baseline_boot_drivers"] = (baseline or {}).get("boot_drivers")
+        self.state.setdefault("baseline_boot_drivers", out["baseline_boot_drivers"])
         self.end(s, "shutdown")
         out["pc_firmware_entries"] = self.firmware_entries(self.pc_vars)
         plan = [("generic", "guest"), ("generic", "guest"), ("carried", "guest"), ("carried", "guest"), ("carried", "none")]
@@ -877,7 +1023,8 @@ class Experiment:
             if not self.guest_vars.exists():
                 tool("vars", "--session", str(pathlib.Path(s.record["state"]) / "session.json"),
                      "--out", str(self.guest_vars), root=False)
-            cfg = {"name": "guest-launcher-killed", "memory_mb": 6144, "cpus": 2, "code": self.firmware["code"],
+            cfg = {"name": "guest-launcher-killed", "memory_mb": GUEST_MEMORY_MB, "cpus": GUEST_CPUS,
+                   "code": self.firmware["code"],
                    "vars": str(self.guest_vars), "identity": PC_IDENTITY, "hyperv": qemu.HYPERV_SETS[1],
                    "no_sleep_states": True, "net": {"restrict": True, "mac": PC_MAC},
                    "disk": {"path": s.record["device"], "format": "raw", "controller": "nvme", "serial": PC_DISK_SERIAL},
@@ -1103,7 +1250,7 @@ class Experiment:
         point.mkdir(exist_ok=True)
         text = f"written by TUR at {time.strftime('%H:%M:%S')} while Windows was down"
         try:
-            code, decision, _ = tool("check", loop, "--guest-mb", "6144", "--reserve-mb", "1024")
+            code, decision, _ = tool("check", loop, "--guest-mb", str(GUEST_MEMORY_MB), "--reserve-mb", "1024")
             out["check_before_mount"] = {"exit": code, "notes": decision.get("decision", {}).get("notes")}
             driver = None
             for candidate in ("ntfs3", "ntfs-3g"):
@@ -1200,7 +1347,7 @@ class Experiment:
                     except QmpError as error:
                         memory["balloon_actual_mb"] = f"error: {error}"
                     memory["guest_ballooned"] = m.agent.json("Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory | ConvertTo-Json -Compress", timeout=60)
-                    m.qmp.command("balloon", value=6144 * MIB)
+                    m.qmp.command("balloon", value=GUEST_MEMORY_MB * MIB)
                     time.sleep(30)
                     memory["rss_mb_after_giving_back"] = m.rss_mb()
                     memory["guest_restored"] = m.agent.json("Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory | ConvertTo-Json -Compress", timeout=60)
@@ -1237,16 +1384,20 @@ class Experiment:
         import seamless
         seamless.run_remoteapp(self, out)
 
-    def scenario_controller(self, out: dict) -> None:
-        """Installed on NVMe, started on AHCI; and Secure Boot enforced. Both on a layer that is thrown away."""
+    def scenario_controller(self, out: dict, hyperv: bool | str = True) -> None:
+        """Installed on NVMe, started on AHCI; and Secure Boot enforced. Both on a layer that is thrown away.
+
+        `hyperv`: as start_guest's (the phase passes the set phases guest-hv-* showed to work, or "none")."""
         for tag, kwargs in (("on-ahci", {"controller": "ahci"}),
                             ("secure-boot-enforced", {"vars_template": self.firmware.get("vars_enrolled")})):
             if tag == "secure-boot-enforced" and not self.firmware.get("vars_enrolled"):
                 out[tag] = {"not_run": "no firmware variables with Microsoft's keys on this runner"}
                 continue
-            g = self.start_guest(tag, mode="protected", timeout=420, **kwargs)
+            g = self.start_guest(tag, mode="protected", timeout=420, hyperv=hyperv,
+                                 balloon=hyperv is True, **kwargs)
             result: dict = {"attach": g.info.get("attach"), "start_to_agent_s": g.info.get("start_to_agent_s"),
-                            "no_agent": g.info.get("no_agent"), "firmware_entry": g.info.get("firmware_entry")}
+                            "no_agent": g.info.get("no_agent"), "firmware_entry": g.info.get("firmware_entry"),
+                            "hyperv": g.info.get("hyperv"), "start_error": g.info.get("start_error")}
             if g.machine:
                 if g.ready:
                     value = self.facts(g) or {}
@@ -1358,14 +1509,16 @@ class Experiment:
         else:
             out["no_agent"] = n.info.get("no_agent")
         self.end(n, "shutdown" if n.ready else "kill")
-        before = self.results["scenarios"].get("roundtrips", {}).get("esp_before") or {}
+        # Taken by phase native0 (or scenario roundtrips) before any guest session; kept in the state file.
+        before = self.state.get("esp_before") or {}
         after = self.esp_manifest("after")
         out["boot_partition_files"] = {
             "before": len(before), "after": len(after),
+            "compared": bool(before) or "no manifest from before the guest sessions (native0 did not run or failed)",
             "added": sorted(set(after) - set(before)), "removed": sorted(set(before) - set(after)),
             "changed": sorted(k for k in before if k in after and before[k]["sha256"] != after[k]["sha256"]),
         }
-        baseline = self.results["scenarios"].get("roundtrips", {}).get("baseline_boot_drivers")
+        baseline = self.state.get("baseline_boot_drivers")
         if baseline is not None and out.get("boot_drivers") is not None:
             out["boot_drivers_same_as_before_any_guest_session"] = baseline == out["boot_drivers"]
             out["boot_drivers_added"] = sorted(set(out["boot_drivers"]) - set(baseline))
@@ -1374,101 +1527,275 @@ class Experiment:
         out["tur_partition_unchanged"] = self.tur_unchanged()
         out["disk_allocated_gib"] = round(os.stat(self.disk).st_blocks * 512 / GIB, 1)
 
+    # -- phases -------------------------------------------------------------
+
+    def phase_install(self, out: dict) -> None:
+        # The password is kept before Setup starts: a later phase must be able to sign in.
+        self.state["password"] = self.password
+        self.state["installed"] = False
+        self.save_state()
+        installed = self.install()
+        self.state["installed"] = installed
+        if installed:
+            self.state["installed_windows"] = {k: out.get(k) for k in ("windows", "image_index", "seconds",
+                                                                       "disk_allocated_gib")}
+            self.state["tur_partition"] = self.tur_partition
+
+    def phase_native0(self, out: dict) -> None:
+        """Before any guest session: the boot partition's manifest, the first native start, the baseline."""
+        self.doing("the boot partition's manifest")
+        manifest = self.esp_manifest("before")
+        self.state["esp_before"] = manifest
+        out["esp_before"] = manifest
+        s = self.start_native("native-0")
+        out["start_to_agent_s"] = s.info.get("start_to_agent_s")
+        if not s.ready:
+            out["error"] = "the first native start after the installation did not reach the agent"
+            out["no_agent"] = s.info.get("no_agent")
+            self.end(s, "kill")
+            self.windows_ok = False
+            return
+        time.sleep(45)
+        baseline = self.facts(s)
+        out["baseline_boot_drivers"] = (baseline or {}).get("boot_drivers")
+        self.state["baseline_boot_drivers"] = out["baseline_boot_drivers"]
+        self.end(s, "shutdown")
+        out["end_seconds"] = s.info.get("end_seconds")
+        out["forced_off"] = s.info.get("forced_off")
+        out["pc_firmware_entries"] = self.firmware_entries(self.pc_vars)
+
+    def phase_guest_plain(self, out: dict) -> None:
+        """The central question, plainest form: the same disk as TUR's guest, no enlightenments, no memory device."""
+        g = self.start_guest("guest-plain", hyperv="none", balloon=False)
+        via_layer = False
+        if g.info.get("refused"):
+            # As scenario roundtrips: the check-list refused a volume Windows shut down completely, a finding
+            # about the check-list. Record what it saw and still measure the round trip through a layer that
+            # is committed at the end (the experiment switch exists only for protected mode).
+            out["direct_start_refused"] = g.info.get("attach")
+            out["volume_when_refused"], out["check_when_refused"] = self.inspect()
+            self.results["sessions"].append(g.info)
+            g = self.start_guest("guest-plain-layer", mode="protected", allow_hibernated=True,
+                                 hyperv="none", balloon=False)
+            via_layer = True
+        out["via_layer"] = via_layer
+        if g.info.get("refused") or not g.machine:
+            out["guest"] = {"refused": g.info.get("attach"), "start_error": g.info.get("start_error")}
+            self.results["sessions"].append(g.info)
+            self.state["guest_plain_ready"] = False
+            return
+        if g.ready:
+            time.sleep(30)
+            self.facts(g)
+            self.doing("guest-plain: Windows' own disk check")
+            try:
+                g.info["disk_check"] = g.machine.agent.json(gs.DISK_CHECK, timeout=600)
+            except (AgentError, ValueError) as error:
+                g.info["disk_check"] = {"error": str(error)[:200]}
+        self.end(g, "shutdown")         # a direct session is detached here
+        if via_layer:
+            code, value = self.finish_layer(g, "commit")
+            out["committed_layer"] = {"exit": code, "committed": value.get("committed"),
+                                      "seconds": value.get("commit_seconds"), "bytes": value.get("bytes_in_layer")}
+            self.close_layer_session(g)
+        out["guest"] = {k: g.info.get(k) for k in ("start_to_agent_s", "hyperv_asked", "hyperv", "balloon_device",
+                                                   "end", "end_seconds", "forced_off", "no_agent", "disk_check",
+                                                   "detach", "tur_partition_unchanged", "volume_after",
+                                                   "start_error")}
+        out["volume_after"], out["check_after"] = self.inspect()
+        out["guest_firmware_entries"] = self.firmware_entries(self.guest_vars) if self.guest_vars.exists() else None
+        self.state["guest_plain_ready"] = g.ready
+
+    def phase_native1(self, out: dict) -> None:
+        """Windows by itself again, after the guest session."""
+        n = self.start_native("native-1")
+        if n.ready:
+            time.sleep(20)
+            self.facts(n)
+        self.end(n, "shutdown")
+        out.update({k: n.info.get(k) for k in ("start_to_agent_s", "end_seconds", "forced_off", "no_agent")})
+        out["facts"] = (n.info.get("facts") or {}).get("windows")
+        if not n.ready and not self.state.get("guest_plain_ready"):
+            # As before: Windows reached the agent in neither configuration.
+            self.windows_ok = False
+            out["stopped"] = "Windows reached the agent neither as the guest nor by itself"
+
+    def phase_final(self, out: dict) -> None:
+        self.scenario_final(out)
+
+    def _guest_hv(self, out: dict, which: str) -> None:
+        tag = f"guest-hv-{which}"
+        g = self.start_guest(tag, mode="protected", hyperv=which, balloon=(which == "full"), timeout=600)
+        out.update({k: g.info.get(k) for k in ("attach", "start_error", "hyperv_asked", "hyperv", "balloon_asked",
+                                               "balloon_device", "start_to_agent_s", "no_agent")})
+        if g.machine:
+            if g.ready:
+                time.sleep(20)
+                value = self.facts(g) or {}
+                out["devices_with_problems"] = value.get("devices_with_problems")
+                out["boot_type"] = value.get("boot_type")
+            self.end(g, "shutdown" if g.ready else "kill")
+            out["end_seconds"], out["forced_off"] = g.info.get("end_seconds"), g.info.get("forced_off")
+            self.finish_layer(g, "discard")
+            out["discard"] = (g.info.get("discard") or {}).get("exit")
+            self.close_layer_session(g)
+            out["tur_partition_unchanged"] = g.info.get("tur_partition_unchanged")
+        else:
+            self.results["sessions"].append(g.info)
+        self.state.setdefault("hyperv_works", {})[which] = bool(g.ready and g.info.get("start_error") is None)
+
+    def phase_guest_hv_basic(self, out: dict) -> None:
+        self._guest_hv(out, "basic")
+
+    def phase_guest_hv_full(self, out: dict) -> None:
+        self._guest_hv(out, "full")
+
+    def phase_controller(self, out: dict) -> None:
+        works = self.state.get("hyperv_works", {})
+        choice = "full" if works.get("full") else "basic" if works.get("basic") else "none"
+        out["hyperv_chosen"] = choice
+        out["hyperv_chosen_because"] = {"full": works.get("full"), "basic": works.get("basic")}
+        self.scenario_controller(out, hyperv=choice)
+
     # -- driver -------------------------------------------------------------
 
-    def cleanup(self) -> None:
-        """After a scenario, whatever happened: no QEMU, no view, no loop device, no stale layer."""
-        subprocess.run(["pkill", "-9", "-f", "qemu-system-x86_64"], check=False)
-        subprocess.run(["pkill", "-9", "swtpm"], check=False)
-        time.sleep(1)
-        subprocess.run(["sudo", "umount", str(self.vm / "mnt")], check=False, capture_output=True)
-        subprocess.run(["sudo", "dmsetup", "remove_all", "--force"], check=False, capture_output=True)
-        subprocess.run(["sudo", "losetup", "-D"], check=False, capture_output=True)
+    def cleanup(self) -> dict:
+        """No QEMU, no view, no loop device, no stale layer: only what this experiment made under its work directory."""
+        report = cleanup_mod.clean(self.work)
         for stale in self.store.glob("*/session.json"):
-            subprocess.run(["sudo", "rm", "-f", str(stale), str(stale.parent / "shadow.img")], check=False)
+            sh("sudo", "rm", "-f", str(stale), str(stale.parent / "shadow.img"), check=False)
         for stale in self.store.glob("*/layer.json"):
-            subprocess.run(["sudo", "rm", "-f", str(stale)], check=False)
+            sh("sudo", "rm", "-f", str(stale), check=False)
+        return report
 
-    def run(self, wanted: list[str]) -> None:
-        self.host_facts()
+    def heartbeat_machine(self):
+        return winvm.LIVE[-1] if winvm.LIVE else None
+
+    def skip_reason(self, name: str) -> str | None:
+        if name in ALWAYS_EXCLUDED:
+            return "excluded: no Remote Desktop (the owner's licence decision of 16 November 2026)"
+        if name != "install" and not self.state.get("installed"):
+            return "the installation did not finish (or did not run in this job)"
+        if not self.windows_ok and name != "final":
+            return "Windows no longer starts; see the earlier phases"
+        need = INSTALL_NEEDS_MINUTES if name == "install" else (PHASE_MINUTES.get(name) or ESTIMATE_MINUTES.get(name, 30))
+        if self.budget_minutes_left() < need:
+            return f"time budget: {self.budget_minutes_left():.0f} minutes left, about {need} needed"
+        return None
+
+    def run_phase(self, name: str, env: dict | None = None) -> int:
+        """One phase. Returns 0 when the harness ran (whatever it found), 1 when it failed."""
+        self.hb = heartbeat.Heartbeat(name, self.out, self.work, image=self.disk,
+                                      check_run_id=self.state.get("check_run_id"), env=env,
+                                      secrets=[self.password], machine=self.heartbeat_machine)
+        self.hb.start()
+        crashed = False
+        record: dict = {"started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.phase_started)),
+                        "limit_minutes": self.phase_minutes,
+                        "ends_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.deadline)),
+                        "budget_minutes_left": round(self.budget_minutes_left(), 1)}
+        self.results["phases"][name] = record
         try:
-            installed = self.install()
-        except Exception as error:  # noqa: BLE001
-            installed = False
-            self.results["scenarios"].setdefault("install", {})["error"] = f"{type(error).__name__}: {error}"[:600]
-            self.log(traceback.format_exc())
-        self.cleanup()
-        self.save()
-        for name in ORDER:
-            if name not in wanted:
-                reason = "not selected"
-                if name in self.results["meta"].get("excluded", []):
-                    reason = ("excluded" + (": no Remote Desktop (the owner's licence decision of 16 November 2026)"
-                                            if name == "remoteapp" else ""))
+            # A step stopped by its limit can leave its QEMU running (it has its own session): this
+            # phase's first act is to remove what is left, and to record that something was.
+            self.doing(f"phase {name}: removing what an earlier step left")
+            left = self.cleanup()
+            if left.get("processes") or left.get("views_removed") or left.get("loops_detached"):
+                record["left_by_an_earlier_step"] = left
+            if "qemu" not in self.results["meta"]:
+                self.host_facts()
+            reason = self.skip_reason(name)
+            if reason:
+                record["status"] = "not run"
                 self.results["scenarios"][name] = {"not_run": reason}
-                continue
-            if not installed:
-                self.results["scenarios"][name] = {"not_run": "the installation did not finish"}
-                continue
-            if not self.windows_ok and name != "final":
-                self.results["scenarios"][name] = {"not_run": "Windows no longer starts; see the earlier scenarios"}
-                continue
-            if self.minutes_left() < ESTIMATE_MINUTES[name]:
-                self.results["scenarios"][name] = {"not_run": f"time budget: {self.minutes_left():.0f} minutes left, "
-                                                              f"about {ESTIMATE_MINUTES[name]} needed"}
-                continue
-            out: dict = {}
-            self.results["scenarios"][name] = out
-            started = time.time()
-            self.log(f"=== scenario {name} ({self.minutes_left():.0f} minutes left)")
+                self.log(f"=== phase {name}: NOT RUN: {reason}")
+            else:
+                out: dict = {}
+                self.results["scenarios"][name] = out
+                self.save()
+                self.log(f"=== phase {name} ({self.minutes_left():.0f} minutes for it, "
+                         f"{self.budget_minutes_left():.0f} of the budget)")
+                try:
+                    method = getattr(self, "phase_" + name.replace("-", "_"), None)
+                    if method is not None:
+                        method(out)
+                    else:
+                        getattr(self, f"scenario_{name}")(out)
+                    record["status"] = "ran"
+                except BudgetExhausted as error:
+                    out["stopped"] = f"the time ran out inside this phase: {error}"
+                    record["status"] = "stopped by the time limit"
+                    self.log(f"=== phase {name}: {out['stopped']}")
+                except Exception as error:  # noqa: BLE001
+                    crashed = True
+                    out["harness_error"] = f"{type(error).__name__}: {error}"[:600]
+                    out["harness_trace"] = traceback.format_exc().strip().splitlines()[-6:]
+                    record["status"] = "harness error"
+                    self.log(traceback.format_exc())
+        except Exception as error:  # noqa: BLE001  (in the bookkeeping around the phase)
+            crashed = True
+            record["status"] = "harness error"
+            record["harness_error"] = f"{type(error).__name__}: {error}"[:600]
+            self.log(traceback.format_exc())
+        finally:
             try:
-                getattr(self, f"scenario_{name}")(out)
-            except BudgetExhausted as error:
-                out["stopped"] = f"the time budget ran out inside this scenario: {error}"
-                self.log(f"=== scenario {name}: {out['stopped']}")
+                self.doing(f"phase {name}: cleanup")
+                record["cleanup"] = {k: v for k, v in self.cleanup().items() if v}
             except Exception as error:  # noqa: BLE001
-                out["harness_error"] = f"{type(error).__name__}: {error}"[:600]
-                out["harness_trace"] = traceback.format_exc().strip().splitlines()[-6:]
-                self.log(traceback.format_exc())
-            out["minutes"] = round((time.time() - started) / 60, 1)
-            self.cleanup()
-            self.save()
-        self.results["meta"]["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        self.save()
+                crashed = True
+                record["cleanup_error"] = str(error)[:300]
+            record["minutes"] = round((time.time() - self.phase_started) / 60, 1)
+            record["windows_ok_after"] = self.windows_ok
+            record["heartbeat"] = {"api": self.hb.last_api, "accepted": self.hb.api_accepted,
+                                   "calls": self.hb.api_calls, "errors": self.hb.errors}
+            self.results["meta"]["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            try:
+                self.save()
+            except Exception as error:  # noqa: BLE001
+                crashed = True
+                self.log(f"results not saved: {error}")
+            self.hb.stop(final=f"phase {name}: {record.get('status', 'harness error')}, "
+                               f"{record['minutes']} min, windows_ok {self.windows_ok}")
+            self.save_state()            # the check run's id, if it was created during the phase
+            self.github_outputs(crashed)
+        return 1 if crashed else 0
+
+    def github_outputs(self, crashed: bool) -> None:
+        """Step outputs for the workflow: later phase steps run only when the installation finished."""
+        path = os.environ.get("GITHUB_OUTPUT")
+        if not path:
+            return
+        try:
+            with open(path, "a") as handle:
+                handle.write(f"installed={'yes' if self.state.get('installed') else 'no'}\n")
+                handle.write(f"windows_ok={'yes' if self.windows_ok else 'no'}\n")
+                handle.write(f"harness_failed={'yes' if crashed else 'no'}\n")
+        except OSError as error:
+            self.log(f"step outputs not written: {error}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--phase", required=True, choices=PHASES + OPTIONAL_PHASES + sorted(ALWAYS_EXCLUDED))
     parser.add_argument("--work", required=True)
     parser.add_argument("--iso", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--scenarios", default="")
-    parser.add_argument("--exclude", default="remoteapp",
-                        help="scenarios never run; remoteapp by default (no Remote Desktop: the owner's "
-                             "licence decision of 16 November 2026, report section 2.1)")
-    parser.add_argument("--round-trips", type=int, default=5)
+    parser.add_argument("--round-trips", type=int, default=5, help="scenario roundtrips only (not a phase)")
     parser.add_argument("--budget-minutes", type=float, default=150)
     parser.add_argument("--install-minutes", type=float, default=75,
                         help="the longest the unattended installation may take (also cut to the budget)")
     parser.add_argument("--job-started", type=float, default=0, help="when the CI job started (epoch seconds)")
     parser.add_argument("--job-minutes", type=float, default=0, help="the CI job's own limit in minutes")
-    args = parser.parse_args()
-    wanted = [name.strip() for name in args.scenarios.split(",") if name.strip()] or ORDER
-    # remoteapp whatever --exclude says (an empty --exclude must not bring Remote Desktop back).
-    excluded = {name.strip() for name in args.exclude.split(",") if name.strip()} | ALWAYS_EXCLUDED
-    wanted = [name for name in wanted if name not in excluded]
-    experiment = Experiment(args)
-    experiment.results["meta"]["excluded"] = sorted(excluded)
+    args = parser.parse_args(argv)
+    # The token is for the heartbeat only: out of the environment before QEMU, swtpm or the launcher start.
+    env = dict(os.environ)
+    os.environ.pop("GITHUB_TOKEN", None)
     try:
-        experiment.run(wanted)
-    finally:
-        experiment.cleanup()
-        try:
-            import summary
-            summary.write(experiment.out)
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-    return 0
+        experiment = Experiment(args)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        return 1
+    return experiment.run_phase(args.phase, env)
 
 
 if __name__ == "__main__":

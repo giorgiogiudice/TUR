@@ -27,9 +27,46 @@ def table(header: list[str], rows: list[list]) -> list[str]:
     return lines + [""]
 
 
+def monitor_digest(out: pathlib.Path) -> list[str]:
+    """The host monitor (ci/heartbeat.py) in a few figures: the least memory, the most swap, load and QEMU."""
+    path = out / "host-monitor.jsonl"
+    if not path.exists():
+        return []
+    records = []
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            records.append(json.loads(line))
+        except ValueError:
+            continue
+    if not records:
+        return []
+
+    def extreme(key, pick):
+        values = [r[key] for r in records if isinstance(r.get(key), (int, float))]
+        return pick(values) if values else None
+
+    alarms = [line for r in records for line in (r.get("dmesg_alarm") or [])]
+    lines = ["## The host while the phases ran (host-monitor.jsonl)", ""]
+    lines += table(["Item", "Value"], [
+        ["Samples", f"{len(records)}, {records[0].get('utc')} to {records[-1].get('utc')}"],
+        ["Least memory available (GiB)", extreme("mem_available_gib", min)],
+        ["Most swap used (GiB)", extreme("swap_used_gib", max)],
+        ["Highest 1-minute load", extreme("load1", max)],
+        ["Most memory stall, some/full avg10 (%)", f"{extreme('memory_some10', max)} / {extreme('memory_full10', max)}"],
+        ["Most processor stall, some avg10 (%)", extreme("cpu_some10", max)],
+        ["Most steal time (%)", extreme("host_steal_pct", max)],
+        ["Most QEMU resident memory (MiB)", extreme("qemu_rss_mib", max)],
+        ["Least free on the work disk, on / (GiB)", f"{extreme('free_work_gib', min)}, {extreme('free_root_gib', min)}"],
+        ["Kernel lines that name a cause", alarms[-5:] or "none"],
+        ["Heartbeat to GitHub (last sample)", records[-1].get("api")],
+    ])
+    return lines
+
+
 def write(out: pathlib.Path) -> None:
     results = json.loads((out / "results.json").read_text())
     meta, scenarios, sessions = results["meta"], results["scenarios"], results["sessions"]
+    phases = results.get("phases", {})
     lines = ["# dualrun: results of this run", "",
              "Both configurations are QEMU/KVM virtual machines on a CI runner (nested virtualisation). "
              "\"Native\" means the stand-in PC configuration, not a real computer.", ""]
@@ -44,6 +81,15 @@ def write(out: pathlib.Path) -> None:
         ["Firmware", meta.get("firmware")],
     ])
 
+    if phases:
+        lines += ["## Phases (one workflow step each)", ""]
+        lines += table(["Phase", "Status", "Minutes", "Limit (min)", "Budget left at start (min)",
+                        "Windows starts after", "Left by an earlier step", "Heartbeat"],
+                       [[name, p.get("status"), p.get("minutes"), p.get("limit_minutes"), p.get("budget_minutes_left"),
+                         p.get("windows_ok_after"), bool(p.get("left_by_an_earlier_step")),
+                         (p.get("heartbeat") or {}).get("api")] for name, p in phases.items()])
+    lines += monitor_digest(out)
+
     install = scenarios.get("install", {})
     lines += ["## Installation", ""]
     lines += table(["Item", "Value"], [[k, v] for k, v in install.items() if k not in ("images_on_medium",)])
@@ -55,6 +101,8 @@ def write(out: pathlib.Path) -> None:
         product = facts.get("product") or {}
         rows.append([
             s.get("tag"), s.get("kind"), s.get("mode", ""), s.get("identity", ""), s.get("tpm", ""),
+            (f"{s.get('hyperv_asked')}: {len(s['hyperv'])} flags" if isinstance(s.get("hyperv"), list)
+             else s.get("hyperv_asked", "")),
             s.get("start_to_agent_s"), s.get("end"), s.get("end_seconds"),
             "forced" if s.get("forced_off") else "",
             (s.get("attach") or {}).get("refusals") or "",
@@ -65,7 +113,7 @@ def write(out: pathlib.Path) -> None:
             s.get("tur_partition_unchanged"),
             (s.get("detach") or {}).get("partition_table", {}) and (s["detach"]["partition_table"] or {}).get("guest_changed_its_copy"),
         ])
-    lines += table(["Start", "Kind", "Mode", "Identity", "TPM", "Start to agent (s)", "Ended by", "End (s)", "Forced",
+    lines += table(["Start", "Kind", "Mode", "Identity", "TPM", "Enlightenments (asked: ran)", "Start to agent (s)", "Ended by", "End (s)", "Forced",
                     "Refusals", "Model reported", "UUID reported", "Licence status", "Grace (min)",
                     "Devices present/known", "Devices with problems", "Device-install events",
                     "TUR's partition unchanged", "Partition table written by guest"], rows)

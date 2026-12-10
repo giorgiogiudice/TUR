@@ -41,6 +41,9 @@ if [ "$mode" = heavy ]; then
   # Windows reads model-specific registers KVM does not know; without this
   # some processors make it stop with an error screen.
   echo 1 | sudo tee /sys/module/kvm/parameters/ignore_msrs >/dev/null || true
+  # ...without a kernel line for every one: the host monitor (ci/heartbeat.py) reads the kernel's
+  # messages for out-of-memory kills, hung tasks and lockups, and must not drown in these.
+  echo 0 | sudo tee /sys/module/kvm/parameters/report_ignored_msrs >/dev/null || true
   # Ubuntu confines swtpm with an AppArmor profile that allows only libvirt's and
   # the user's own directories; the TPM state and socket live under the work
   # directory (/mnt) on this disposable runner. Run 43782185137: swtpm never

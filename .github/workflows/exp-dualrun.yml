@@ -18,21 +18,31 @@
 #               govern its use. Installs nothing.
 #   experiment  stage=experiment, terms_read=yes: installs that evaluation
 #               unattended in a virtual machine that stands in for a PC, then
-#               starts the same disk as TUR's guest and back. Bounded three
-#               ways: the installation (install_minutes), the harness
-#               (budget_minutes; the Experiment step stops at budget + 15 and
-#               the job at budget + 30), and every single wait inside it. A
-#               watchdog stops a start that is dead rather than slow. Every
-#               cheap check (KVM, firmware, memory, disk space, the TPM and
-#               QEMU started as the harness starts them, on empty disks) runs
-#               before the 8.2 GB download, and the licence text inside the medium must be the
-#               one the owner accepted (ci/accepted-medium.json).
+#               starts the same disk as TUR's guest and back, in PHASES, each
+#               its own step with its own artifact uploaded right after it
+#               (exp-dualrun-1-install, -2-native0, ...). Run 48440550631 lost
+#               its runner an hour into one long step and kept nothing; an
+#               uploaded artifact survives a lost runner. While a phase runs,
+#               a heartbeat updates the check run "exp-dualrun heartbeat" on
+#               the commit every 2 minutes (it survives a lost runner too) and
+#               a host monitor writes host-monitor.jsonl every 30 s. Bounded
+#               four ways: the installation (install_minutes), the harness
+#               (budget_minutes, across all phases; the job stops at budget +
+#               30), each phase step (its own timeout-minutes) and every single
+#               wait inside a phase. A watchdog stops a start that is dead
+#               rather than slow. Every cheap check (KVM, firmware, memory, disk
+#               space, the TPM and QEMU started as the harness starts them, on
+#               empty disks, the heartbeat) runs before the 8.2 GB download, and
+#               the licence text inside the medium must be the one the owner
+#               accepted (ci/accepted-medium.json).
 #
 # The medium and the installed disk stay on the runner's temporary disk and
 # die with it: never committed, never cached, never an artifact. Artifacts
 # hold what TUR's own scripts wrote (ci/artifact-guard.py removes anything
-# else). The jobs are green when the harness ran: a refusal, a failed start
-# or a negative result is a finding in the results, not a failed job.
+# else, and runs before every upload). The jobs are green when the harness
+# ran: a refusal, a failed start or a negative result is a finding in the
+# results, not a failed job. A phase step that fails is a harness failure;
+# the later phases and every upload still run.
 name: exp-dualrun
 
 on:
@@ -51,20 +61,12 @@ on:
         description: "Microsoft's link to the evaluation ISO (Windows 11 Enterprise, x64, en-US)"
         required: false
         default: "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us"
-      scenarios:
-        description: "experiment only: comma-separated scenarios (empty: all)"
+      phases:
+        description: "experiment only: comma-separated phases, run in this fixed order whatever the order given (empty: all): install,native0,guest-plain,native1,final,guest-hv-basic,guest-hv-full,controller. install is required for any other."
         required: false
         default: ""
-      exclude:
-        description: "experiment only: comma-separated scenarios never run. remoteapp is excluded whatever this says (no Remote Desktop: the owner's licence decision of 16 November 2026)"
-        required: false
-        default: "remoteapp"
-      round_trips:
-        description: "experiment only: native/guest round trips (1 to 5)"
-        required: false
-        default: "5"
       budget_minutes:
-        description: "experiment only: the harness's time budget; the Experiment step is stopped at budget + 15 minutes, the job at budget + 30"
+        description: "experiment only: the harness's time budget across all phases (a phase is not started without its estimate left); the job is stopped at budget + 30. All eight phases: choose 240."
         type: choice
         options: ["60", "90", "120", "150", "180", "240", "315"]
         default: "150"
@@ -165,15 +167,30 @@ jobs:
     name: Windows installed "natively", started as TUR's guest and back
     if: github.event_name == 'workflow_dispatch' && inputs.stage == 'experiment'
     runs-on: ubuntu-24.04
+    # checks: write for the heartbeat's check run only (ci/heartbeat.py); the token is given to the
+    # preflight and phase steps only, and experiment.py takes it out of its environment before
+    # QEMU, swtpm or the launcher start.
+    permissions:
+      contents: read
+      checks: write
     # budget + 30. Expressions have no arithmetic, so the sum is looked up for each allowed
-    # budget. The same table, minus 15, is the Experiment step's limit below, and JOB_MINUTES
-    # repeats this one: change the three tables and the budget_minutes options together.
+    # budget. JOB_MINUTES below repeats this table: change both and the budget_minutes options
+    # together. The phases' own limits are fixed numbers (experiment.PHASE_MINUTES; the
+    # install step's is install_minutes + 20, looked up the same way); ci/test_phases.py
+    # checks that the workflow and experiment.py agree.
     timeout-minutes: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 180 }}
+    env:
+      DR_CI: tests/experiments/dualrun/ci
+      BUDGET_MINUTES: ${{ inputs.budget_minutes }}
+      INSTALL_MINUTES: ${{ inputs.install_minutes }}
+      JOB_MINUTES: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 180 }}
+      DISPATCHED_BY: ${{ github.actor }}
     steps:
       - name: The terms were read first; the inputs
+        id: inputs
         env:
           TERMS_READ: ${{ inputs.terms_read }}
-          ROUND_TRIPS: ${{ inputs.round_trips }}
+          PHASES: ${{ inputs.phases }}
         run: |
           echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
           if [ "$TERMS_READ" != "yes" ]; then
@@ -181,10 +198,31 @@ jobs:
                  "then dispatch with terms_read=yes." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          case "${ROUND_TRIPS:-5}" in
-            [1-5]) ;;
-            *) echo "Not started: round_trips must be 1 to 5, not '$ROUND_TRIPS'." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1 ;;
-          esac
+          all="install native0 guest-plain native1 final guest-hv-basic guest-hv-full controller"
+          read -ra asked <<< "$(printf '%s' "$PHASES" | tr ',' ' ')"
+          for phase in "${asked[@]}"; do
+            case " $all " in
+              *" $phase "*) ;;
+              *) echo "Not started: unknown phase '$phase' (the phases: $all)." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+            esac
+          done
+          if [ "${#asked[@]}" -eq 0 ]; then read -ra asked <<< "$all"; fi
+          selected=""
+          for phase in $all; do
+            key="${phase//-/_}"
+            if [[ " ${asked[*]} " == *" $phase "* ]]; then
+              echo "$key=yes" >> "$GITHUB_OUTPUT"; selected="${selected:+$selected,}$phase"
+            else
+              echo "$key=no" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          if [[ ",$selected," != *",install,"* ]]; then
+            echo "Not started: phase install is required (the installed disk exists only on this runner)." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "PHASES_SELECTED=$selected" >> "$GITHUB_ENV"
+          echo "Phases, in this order: $selected" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -192,13 +230,14 @@ jobs:
         timeout-minutes: 15
         run: tests/experiments/dualrun/ci/host-setup.sh heavy
 
-      - name: Checks before the download (KVM, firmware, memory, disk space, the TPM and QEMU as the harness starts them)
+      - name: Checks before the download (KVM, firmware, memory, disk space, the TPM and QEMU as the harness starts them, the heartbeat)
+        id: preflight
         timeout-minutes: 6
         env:
-          SCENARIOS: ${{ inputs.scenarios }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python3 -u tests/experiments/dualrun/ci/preflight.py --work "$WORK" --out "$WORK/out" \
-            --scenarios "$SCENARIOS" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -u "$DR_CI/preflight.py" --work "$WORK" --out "$WORK/out" \
+            --phases "$PHASES_SELECTED" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Download from Microsoft (kept on the runner only)
         timeout-minutes: 20
@@ -207,39 +246,266 @@ jobs:
         run: tests/experiments/dualrun/ci/fetch-windows.sh "$MEDIA_URL" "$WORK/media/windows.iso" "$WORK/out/media.json"
 
       - name: The licence text inside this medium is the one the owner accepted
+        id: medium
         timeout-minutes: 10
         run: |
-          python3 tests/experiments/dualrun/ci/terms.py "$WORK/media/windows.iso" "$WORK/out" > /dev/null
-          python3 tests/experiments/dualrun/ci/medium.py licence "$WORK/out/terms.json" \
+          python3 "$DR_CI/terms.py" "$WORK/media/windows.iso" "$WORK/out" > /dev/null
+          python3 "$DR_CI/medium.py" licence "$WORK/out/terms.json" \
             tests/experiments/dualrun/ci/accepted-medium.json "$WORK/out/medium-check.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Experiment
-        # budget + 15 (see the job's timeout-minutes).
-        timeout-minutes: ${{ fromJSON('{"60":75,"90":105,"120":135,"150":165,"180":195,"240":255,"315":330}')[inputs.budget_minutes] || 165 }}
+      # Evidence 0: the checks, the medium's record and the host monitor's first sample.
+      - name: "Evidence 0: the artifact guard"
+        id: guard0
+        if: ${{ always() && steps.preflight.outcome != 'skipped' }}
+        run: python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-0-checks"
+        if: ${{ always() && steps.guard0.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-0-checks
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      # The phases. Each is one invocation of experiment.py (WORK/vm/state.json carries what the next
+      # needs), then the guard, then its own artifact: an uploaded artifact survives a lost runner.
+      # A phase runs when the medium was accepted, it was selected and (after install) Windows was
+      # installed; `!cancelled()`, not `success()`, so that a phase whose step failed (a harness error
+      # or its time limit) does not stop the phases after it. A negative finding exits 0.
+
+      - name: "Phase 1, install: the unattended installation, then TUR's partition"
+        id: install
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.install == 'yes' }}
+        # install_minutes + 20 (experiment.INSTALL_EXTRA_MINUTES), looked up: no arithmetic in expressions.
+        timeout-minutes: ${{ fromJSON('{"45":65,"60":80,"75":95,"90":110,"120":140}')[inputs.install_minutes] || 95 }}
         env:
-          SCENARIOS: ${{ inputs.scenarios }}
-          EXCLUDE: ${{ inputs.exclude }}
-          ROUND_TRIPS: ${{ inputs.round_trips }}
-          BUDGET_MINUTES: ${{ inputs.budget_minutes }}
-          INSTALL_MINUTES: ${{ inputs.install_minutes }}
-          JOB_MINUTES: ${{ fromJSON('{"60":90,"90":120,"120":150,"150":180,"180":210,"240":270,"315":345}')[inputs.budget_minutes] || 180 }}
-          DISPATCHED_BY: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # remoteapp is excluded whatever the input says, also when it is cleared (report section 2.1).
-          exclude="remoteapp${EXCLUDE:+,$EXCLUDE}"
-          python3 -u tests/experiments/dualrun/ci/experiment.py \
+          python3 -u "$DR_CI/experiment.py" --phase install \
             --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
-            --scenarios "$SCENARIOS" --exclude "$exclude" --round-trips "${ROUND_TRIPS:-5}" \
-            --budget-minutes "${BUDGET_MINUTES:-150}" --install-minutes "${INSTALL_MINUTES:-75}" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
             --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 1: results.md again, then the artifact guard"
+        id: guard1
+        if: ${{ always() && steps.install.outcome != 'skipped' }}
+        run: |
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-1-install"
+        if: ${{ always() && steps.guard1.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-1-install
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 2, native0: the boot partition's manifest, the first native start, the baseline"
+        id: native0
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.native0 == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 12
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase native0 \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 2: results.md again, then the artifact guard"
+        id: guard2
+        if: ${{ always() && steps.native0.outcome != 'skipped' }}
+        run: |
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-2-native0"
+        if: ${{ always() && steps.guard2.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-2-native0
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 3, guest-plain: the disk as TUR's guest, direct, no Hyper-V enlightenments, no memory device"
+        id: guest_plain
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.guest_plain == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 20
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase guest-plain \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 3: results.md again, then the artifact guard"
+        id: guard3
+        if: ${{ always() && steps.guest_plain.outcome != 'skipped' }}
+        run: |
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-3-guest-plain"
+        if: ${{ always() && steps.guard3.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-3-guest-plain
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 4, native1: Windows by itself again"
+        id: native1
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.native1 == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 12
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase native1 \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 4: results.md again, then the artifact guard"
+        id: guard4
+        if: ${{ always() && steps.native1.outcome != 'skipped' }}
+        run: |
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-4-native1"
+        if: ${{ always() && steps.guard4.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-4-native1
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 5, final: Windows' disk check, chkdsk, the boot partition and boot drivers against before"
+        id: final
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.final == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 35
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase final \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 5: results.md again, then the artifact guard"
+        id: guard5
+        if: ${{ always() && steps.final.outcome != 'skipped' }}
+        run: |
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-5-final"
+        if: ${{ always() && steps.guard5.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-5-final
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 6, guest-hv-basic: a protected guest session with the basic enlightenment set"
+        id: guest_hv_basic
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.guest_hv_basic == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase guest-hv-basic \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 6: results.md again, then the artifact guard"
+        id: guard6
+        if: ${{ always() && steps.guest_hv_basic.outcome != 'skipped' }}
+        run: |
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-6-guest-hv-basic"
+        if: ${{ always() && steps.guard6.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-6-guest-hv-basic
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 7, guest-hv-full: a protected guest session with the full set and Hyper-V's memory device"
+        id: guest_hv_full
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.guest_hv_full == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase guest-hv-full \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 7: results.md again, then the artifact guard"
+        id: guard7
+        if: ${{ always() && steps.guest_hv_full.outcome != 'skipped' }}
+        run: |
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-7-guest-hv-full"
+        if: ${{ always() && steps.guard7.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-7-guest-hv-full
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 8, controller: AHCI, and Secure Boot enforced, on layers"
+        id: controller
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.controller == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 25
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase controller \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 8: results.md again, then the artifact guard"
+        id: guard8
+        if: ${{ always() && steps.controller.outcome != 'skipped' }}
+        run: |
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-8-controller"
+        if: ${{ always() && steps.guard8.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-8-controller
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
 
       - name: Results
         if: always()
         run: |
           if [ -z "${WORK:-}" ]; then echo "No work directory was made." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
-          # results.md again from results.json (saved after every scenario), in case the Experiment step was stopped.
+          # results.md again from results.json (saved after every phase), in case a phase step was stopped.
           if [ -f "$WORK/out/results.json" ]; then
-            python3 tests/experiments/dualrun/ci/summary.py "$WORK/out" || echo "results.md could not be regenerated"
+            python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           fi
           if [ -f "$WORK/out/results.md" ]; then
             head -c 900000 "$WORK/out/results.md" >> "$GITHUB_STEP_SUMMARY"
@@ -250,26 +516,31 @@ jobs:
       - name: Remove the medium and the disks; keep only TUR's own output
         if: always()
         run: |
-          # A stopped Experiment step can leave QEMU and swtpm running (QEMU has its own session).
-          pkill -9 -f '[q]emu-system-x86_64' || true
-          pkill -9 -x swtpm || true
-          sleep 2
-          sudo dmsetup remove_all --force 2>/dev/null || true
-          sudo losetup -D 2>/dev/null || true
           if [ -z "${WORK:-}" ]; then echo "no work directory was made"; exit 0; fi
+          # Only what the experiment made under $WORK (ci/cleanup.py): the QEMU and swtpm it started
+          # (a phase step stopped by its limit can leave QEMU running: it has its own session), its
+          # tur-dualrun-* device-mapper views and the loop devices backed by files under $WORK.
+          python3 "$DR_CI/cleanup.py" --work "$WORK" || true
           sudo rm -rf "$WORK/media" "$WORK/vm" "$WORK/store" || true
           for gone in media vm store; do
             if [ -e "$WORK/$gone" ]; then echo "::error::$WORK/$gone is still there"; fi
           done
           sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
-          python3 tests/experiments/dualrun/ci/artifact-guard.py "$WORK/out" || true
           du -sh "$WORK/out" || true
 
-      # Only $WORK/out: TUR's JSON, logs, timelines and screenshots. The medium ($WORK/media) and the
-      # disk image ($WORK/vm) are never under it, and the step above has deleted both.
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - name: The artifact guard, before the final upload
+        id: guardfinal
         if: always()
+        run: |
+          if [ -z "${WORK:-}" ] || [ ! -d "$WORK/out" ]; then echo "nothing to upload"; exit 1; fi
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      # Only $WORK/out: TUR's JSON, logs, timelines and screenshots. The medium ($WORK/media) and the
+      # disk image and state file ($WORK/vm) are never under it, and the step above has deleted both.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ always() && steps.guardfinal.outcome == 'success' }}
         with:
           name: exp-dualrun-experiment
           path: ${{ env.WORK }}/out/
           if-no-files-found: warn
+          overwrite: true

@@ -26,8 +26,11 @@ while IFS= read -r f; do
 done < <(find "$here" -type f ! -name '*.pyc' ! -path '*/__pycache__/*')
 [ "$missing" = 0 ]
 
-echo "== unit tests (the watchdog's decision, the medium comparison)"
-python3 -B "$here/ci/test_watchdog.py"
+echo "== unit tests (the watchdog's decision, the medium comparison, the heartbeat, the targeted cleanup,"
+echo "   the phased run end to end with stand-ins for QEMU, the launcher and GitHub)"
+for t in test_watchdog test_heartbeat test_cleanup test_phases; do
+  python3 -B "$here/ci/$t.py"
+done
 
 echo "== synthetic tests"
 if [ -f "$here/ci/synthetic.py" ]; then

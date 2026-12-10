@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import queue
+import shutil
 import signal
 import socket
 import subprocess
@@ -34,6 +35,44 @@ PREFIX = "@@DR@@"
 # The experiment's time budget (time.time() value), set by ci/experiment.py. Every wait in
 # this module is cut to it, so no single wait runs past the budget.
 DEADLINE: float | None = None
+
+# QEMU runs below the runner's own processes in two ways (run 48440550631 lost its runner;
+# starvation is one candidate): a lower scheduling priority, and a raised out-of-memory
+# score, so that the kernel's out-of-memory killer takes QEMU and not the runner's agent.
+# Raising one's own score needs no privilege; whether it took is read back and recorded.
+QEMU_NICE = 10
+QEMU_OOM_SCORE_ADJ = 500
+
+# The machines started and not yet ended, newest last (ci/heartbeat.py reports the newest).
+LIVE: list = []
+
+
+def raise_oom_score(pid: int, value: int = QEMU_OOM_SCORE_ADJ) -> dict:
+    """Write /proc/<pid>/oom_score_adj (sudo -n as the fallback); returns what it reads back."""
+    path = pathlib.Path(f"/proc/{pid}/oom_score_adj")
+    record: dict = {"asked": value}
+    try:
+        path.write_text(str(value))
+        record["how"] = "direct"
+    except OSError as error:
+        record["direct_error"] = str(error)[:120]
+        try:
+            done = subprocess.run(["sudo", "-n", "tee", str(path)], input=str(value), capture_output=True,
+                                  text=True, timeout=10)
+            record["how"] = "sudo" if done.returncode == 0 else f"sudo failed: {done.stderr.strip()[:120]}"
+        except (OSError, subprocess.TimeoutExpired) as error2:
+            record["how"] = f"sudo failed: {error2}"[:160]
+    try:
+        record["read_back"] = int(path.read_text().strip())
+    except (OSError, ValueError):
+        record["read_back"] = None
+    record["ok"] = record["read_back"] == value
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+        record["nice"] = int(stat[stat.rindex(")") + 2:].split()[16])     # field 19
+    except (OSError, ValueError, IndexError):
+        record["nice"] = None
+    return record
 
 
 def bounded(timeout: float) -> float:
@@ -175,6 +214,7 @@ class Machine:
         self.started = 0.0
         self.shots = 0
         self.hyperv_used: list[str] | None = None
+        self.oom: dict | None = None             # QEMU's out-of-memory score and priority, as read back
 
     # -- life cycle -------------------------------------------------------
 
@@ -190,6 +230,7 @@ class Machine:
                 ["swtpm", "socket", "--tpm2", "--tpmstate", f"dir={self.tpm_dir}", "--ctrl", f"type=unixio,path={sock}",
                  "--terminate", "--log", f"file={self.out / 'swtpm.log'},level=1"],
                 stdout=handle, stderr=handle)
+        (self.run / "swtpm.pid").write_text(f"{self.swtpm.pid}\n")     # ci/cleanup.py finds it by this
         deadline = time.time() + 10
         while not sock.exists() and time.time() < deadline and self.swtpm.poll() is None:
             time.sleep(0.1)
@@ -212,14 +253,19 @@ class Machine:
             if not flags:
                 cfg["balloon"] = False          # Hyper-V's memory device needs its bus, which needs these
             arguments = qemu.build(cfg)
-            (self.out / "qemu-command.txt").write_text(" ".join(arguments) + "\n")
+            # `nice` execs QEMU: the PID stays QEMU's own.
+            command = (["nice", "-n", str(QEMU_NICE)] if shutil.which("nice") else []) + arguments
+            (self.out / "qemu-command.txt").write_text(" ".join(command) + "\n")
             log = open(self.out / "qemu.log", "ab")
-            self.process = subprocess.Popen(arguments, stdout=log, stderr=log, start_new_session=True)
+            self.process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
             self.started = time.time()
+            (self.run / "qemu.pid").write_text(f"{self.process.pid}\n")    # ci/cleanup.py finds it by this
+            self.oom = raise_oom_score(self.process.pid)
             time.sleep(3)
             if self.process.poll() is None:
                 self.hyperv_used = flags
                 self.cfg = cfg
+                LIVE.append(self)
                 break
             last_error = (self.out / "qemu.log").read_text(errors="replace")[-600:]
             self._stop_tpm()
@@ -257,6 +303,10 @@ class Machine:
             self.swtpm = None
 
     def _after_exit(self) -> None:
+        if self in LIVE:
+            LIVE.remove(self)
+        for name in ("qemu.pid", "swtpm.pid"):
+            (self.run / name).unlink(missing_ok=True)
         if self.qmp is not None:
             self.qmp.close()
             self.qmp = None

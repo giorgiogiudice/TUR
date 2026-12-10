@@ -2,23 +2,30 @@
 # SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 """Cheap checks before Microsoft's medium is downloaded (8.2 GB): fail in seconds, not after an hour.
 
-    preflight.py --work DIR --out DIR [--scenarios a,b]
+    preflight.py --work DIR --out DIR [--phases a,b]
 
   kvm        /dev/kvm opens read-write and creates a virtual machine (two ioctls)
   firmware   OVMF with Secure Boot support, as dualrunlib.qemu.firmware() picks it
-  memory     the stand-in PC's 8 GiB and 2 GiB for the host
+  memory     the stand-in PC's memory (experiment.PC_MEMORY_MB) and what the host keeps
+             beside it (experiment.HOST_RESERVE_MB)
   tools      the programs the harness calls
-  disk       free space in the work directory against what the selected scenarios need
+  disk       free space in the work directory against what the selected phases need
   tpm        swtpm started exactly as ci/winvm.py starts it (winvm.Machine._start_tpm: the
              same flags, the TPM state and socket in the same places under the work
              directory), its socket checked and its control channel asked for its
              capabilities, then stopped. Run 43782185137 failed here, 13 s into the
              installation, after the download.
-  qemu       QEMU started as the harness starts it (winvm.Machine.start with the options of
-             the installation, of a guest session and of the controller scenario), on empty
-             disks: this runner's QEMU accepts every option, the control and serial sockets
-             answer, the screen can be pictured and read. No Windows is involved. Until the
-             first run that gets this far, no QEMU has been started with these options.
+  qemu       QEMU started as the harness starts it (winvm.Machine.start, with the sizes in
+             experiment.py and the options of the installation, of phase guest-plain (no
+             enlightenments), of guest-hv-full (the full set, Hyper-V's memory device, a
+             layer) and of controller (AHCI, a layer, the basic set)), on empty disks: this
+             runner's QEMU accepts every option, the control and serial sockets answer, the
+             screen can be pictured and read, QEMU's priority and out-of-memory score took.
+             No Windows is involved, so a host that fails only once Windows uses the
+             enlightenments is NOT caught here.
+  heartbeat  (never fails the job) one heartbeat line, written to the GitHub check run
+             "exp-dualrun heartbeat" (created here; its id is kept in WORK/vm/state.json for
+             the phases), and the host monitor's first sample in OUT/host-monitor.jsonl.
 
 Every check runs; the result goes to OUT/preflight.json and, as Markdown, to standard
 output. Exit 1 if any check failed. On a TPM failure the record holds swtpm's own
@@ -45,6 +52,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "ci"))
 sys.dont_write_bytecode = True
 
+import experiment as ex  # noqa: E402  (the machines' sizes, identities and the state file)
+import heartbeat  # noqa: E402
 from dualrunlib import qemu  # noqa: E402
 from winvm import Machine  # noqa: E402
 
@@ -57,22 +66,20 @@ ISO_GIB = 7.7            # 8,225,329,152 bytes (26300.9457 evaluation; report se
 INSTALLED_GIB = 30       # Windows 11 after Setup, allocated in the sparse 100 GiB image (estimate: 20-30)
 LAYERS_GIB = 4           # layers of protected sessions (at most one at a time) and one commit's undo record
 MARGIN_GIB = 3           # logs, screenshots, answer medium, firmware variables, TPM state, ESP copies
-EXTRA_GIB = {            # scenarios that write more
-    "states": 4,         # a full hibernation file (Windows' default: 40% of the PC's 8 GiB)
+EXTRA_GIB = {            # scenarios that write more (none of the phases does beyond LAYERS_GIB)
+    "states": 3,         # a full hibernation file (Windows' default: 40% of the PC's memory)
     "savedstate": 5,     # the guest's memory saved to a file (up to 6 GiB, zero pages compressed)
     "layers": 3,         # 640 MiB of kept files, committed, undone, and their layers
     "faults": 1,
 }
-ALL = ["roundtrips", "states", "faults", "layers", "files", "integration", "seamless",
-       "controller", "savedstate", "final"]
-PC_MEMORY_GIB, HOST_GIB = 8, 2
+ALL = ex.PHASES
 
 KVM_GET_API_VERSION, KVM_CREATE_VM = 0xAE00, 0xAE01
 CMD_GET_CAPABILITY = 1          # swtpm's control channel (tpm_ioctl.h): 4-byte command, 8-byte answer
 
 
-def need_gib(scenarios: list[str]) -> float:
-    return ISO_GIB + INSTALLED_GIB + LAYERS_GIB + MARGIN_GIB + sum(EXTRA_GIB.get(name, 0) for name in scenarios)
+def need_gib(phases: list[str]) -> float:
+    return ISO_GIB + INSTALLED_GIB + LAYERS_GIB + MARGIN_GIB + sum(EXTRA_GIB.get(name, 0) for name in phases)
 
 
 def check_kvm() -> dict:
@@ -105,8 +112,13 @@ def check_memory() -> dict:
     total_kb = int(next(line.split()[1] for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
                         if line.startswith("MemTotal")))
     total = total_kb / 1024 / 1024
-    return {"ok": total >= PC_MEMORY_GIB + HOST_GIB - 0.5, "total_gib": round(total, 1),
-            "needed_gib": PC_MEMORY_GIB + HOST_GIB, "processors": os.cpu_count()}
+    needed = (ex.PC_MEMORY_MB + ex.HOST_RESERVE_MB) / 1024
+    return {"ok": total >= needed - 0.5, "total_gib": round(total, 1), "needed_gib": round(needed, 1),
+            "pc": {"cpus": ex.PC_CPUS, "memory_mb": ex.PC_MEMORY_MB},
+            "guest": {"cpus": ex.GUEST_CPUS, "memory_mb": ex.GUEST_MEMORY_MB},
+            "processors": os.cpu_count(),
+            "note": None if (os.cpu_count() or 0) > ex.PC_CPUS else
+            f"the stand-in PC's {ex.PC_CPUS} processors leave none to the host on this runner"}
 
 
 def check_tools() -> dict:
@@ -116,12 +128,12 @@ def check_tools() -> dict:
     return {"ok": not missing, "missing": missing}
 
 
-def check_disk(work: pathlib.Path, scenarios: list[str]) -> dict:
+def check_disk(work: pathlib.Path, phases: list[str]) -> dict:
     free = shutil.disk_usage(work).free / GIB
-    need = need_gib(scenarios)
+    need = need_gib(phases)
     return {"ok": free >= need, "free_gib": round(free, 1), "needed_gib": round(need, 1),
             "made_of": {"medium": ISO_GIB, "installed_windows_estimate": INSTALLED_GIB, "layers": LAYERS_GIB,
-                        "margin": MARGIN_GIB, "scenario_extras": {n: EXTRA_GIB[n] for n in scenarios if n in EXTRA_GIB}}}
+                        "margin": MARGIN_GIB, "extras": {n: EXTRA_GIB[n] for n in phases if n in EXTRA_GIB}}}
 
 
 def ask_capabilities(path: pathlib.Path) -> dict:
@@ -186,8 +198,7 @@ def check_tpm(work: pathlib.Path, out: pathlib.Path) -> dict:
 
 
 def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
-    """Start QEMU three times on empty disks, each as ci/experiment.py configures it, for a few seconds."""
-    import experiment as ex     # the identities and addresses the real machines get
+    """Start QEMU four times on empty disks, each as ci/experiment.py configures it, for a few seconds."""
     import watchdog
     try:
         found = qemu.firmware()
@@ -211,24 +222,29 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
         return str(path)
 
     # As Experiment.install() builds the stand-in PC: NVMe disk, two CD drives, no enlightenments.
-    install = {"memory_mb": 8192, "cpus": 4, "code": found["code"], "vars": variables("install"),
+    install = {"memory_mb": ex.PC_MEMORY_MB, "cpus": ex.PC_CPUS, "code": found["code"], "vars": variables("install"),
                "identity": ex.PC_IDENTITY, "hyperv": [],
                "disk": {"path": str(disk), "format": "raw", "controller": "nvme", "serial": ex.PC_DISK_SERIAL,
                         "bootindex": 1},
                "net": {"restrict": True, "mac": ex.PC_MAC},
                "cdroms": [{"path": str(cds[0]), "bootindex": 0}, {"path": str(cds[1])}]}
-    # As Experiment.start_guest() builds TUR's guest: enlightenments (the fallback over the sets),
-    # Hyper-V's memory device where this QEMU has it, no sleep states.
-    guest = {"memory_mb": 6144, "cpus": 2, "code": found["code"], "identity": ex.GUEST_IDENTITY,
-             "hyperv_auto": True, "hyperv": [], "no_sleep_states": True,
-             "balloon": '"hv-balloon"' in run_text("qemu-system-x86_64", "-device", "help"),
-             "net": {"restrict": True, "mac": ex.GUEST_MAC}, "usb_disks": []}
+    # As Experiment.start_guest() builds TUR's guest in the phases: each with exactly one enlightenment
+    # set (no fallback), no sleep states.
+    has_balloon = '"hv-balloon"' in run_text("qemu-system-x86_64", "-device", "help")
+    guest = {"memory_mb": ex.GUEST_MEMORY_MB, "cpus": ex.GUEST_CPUS, "code": found["code"],
+             "identity": ex.GUEST_IDENTITY, "hyperv_auto": False, "hyperv": [], "no_sleep_states": True,
+             "balloon": False, "net": {"restrict": True, "mac": ex.GUEST_MAC}, "usb_disks": []}
     machines = [
         ("install", install, "tpm-pc"),
-        ("guest", dict(guest, vars=variables("guest"), disk={
+        # Phase guest-plain: direct, no enlightenments, no memory device.
+        ("guest-plain", dict(guest, vars=variables("guest"), disk={
             "path": str(disk), "format": "raw", "controller": "nvme", "serial": ex.GUEST_DISK_SERIAL}), "tpm-guest"),
-        # Scenario controller: a protected session (a qcow2 layer) on the AHCI controller.
-        ("guest-ahci-layer", dict(guest, vars=variables("ahci"), disk={
+        # Phase guest-hv-full: a protected session (a qcow2 layer), the full set, the memory device.
+        ("guest-hv-full-layer", dict(guest, vars=variables("full"), hyperv=qemu.HYPERV_SETS[0], balloon=has_balloon,
+                                     disk={"path": str(layer), "format": "qcow2", "controller": "nvme",
+                                           "serial": ex.GUEST_DISK_SERIAL}), "tpm-guest"),
+        # Phase controller: a protected session on the AHCI controller (here with the basic set).
+        ("guest-ahci-layer", dict(guest, vars=variables("ahci"), hyperv=qemu.HYPERV_SETS[1], disk={
             "path": str(layer), "format": "qcow2", "controller": "ahci", "serial": ex.GUEST_DISK_SERIAL}), "tpm-guest"),
     ]
     record: dict = {"machines": {}}
@@ -243,6 +259,7 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
             entry["started_after_s"] = round(time.time() - started, 1)
             entry["hyperv"] = machine.hyperv_used
             entry["balloon_device"] = bool(machine.cfg.get("balloon"))
+            entry["qemu_priority"] = machine.oom
             entry["status"] = machine.qmp.command("query-status").get("status")
             time.sleep(8)                               # the firmware's first screen
             picture, text = machine.screenshot("preflight", keep=True)
@@ -272,23 +289,48 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
     return record
 
 
+def check_heartbeat(work: pathlib.Path, out: pathlib.Path, env: dict) -> dict:
+    """One heartbeat line now (creates the check run) and the host monitor's first sample. Never fails the job."""
+    state = ex.load_state(work / "vm")
+    try:
+        beat = heartbeat.Heartbeat("preflight", out, work, check_run_id=state.get("check_run_id"), env=env,
+                                   echo=False)     # the line is in this check's record (printed below)
+        beat.note(doing="checks before the download")
+        record = beat.self_test()
+        if beat.check_run_id is not None:
+            state["check_run_id"] = beat.check_run_id
+            ex.save_state(work / "vm", state)
+    except Exception as error:  # noqa: BLE001
+        record = {"error": f"{type(error).__name__}: {error}"[:300]}
+    monitor = out / "host-monitor.jsonl"
+    record["monitor_file"] = monitor.exists() and monitor.stat().st_size > 0
+    # Reported, never a failure: the heartbeat is best effort by design.
+    record["ok"] = True
+    return record
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--scenarios", default="")
+    parser.add_argument("--phases", default="")
     args = parser.parse_args()
     work, out = pathlib.Path(args.work), pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    scenarios = [n.strip() for n in args.scenarios.split(",") if n.strip()] or ALL
+    # The token is for the heartbeat only: out of the environment before swtpm and QEMU start.
+    env = dict(os.environ)
+    os.environ.pop("GITHUB_TOKEN", None)
+    phases = [n.strip() for n in args.phases.split(",") if n.strip()] or ALL
     checks = {"kvm": check_kvm(), "firmware": check_firmware(), "memory": check_memory(), "tools": check_tools(),
-              "disk": check_disk(work, scenarios), "tpm": check_tpm(work, out), "qemu": check_qemu(work, out)}
+              "disk": check_disk(work, phases), "tpm": check_tpm(work, out), "qemu": check_qemu(work, out),
+              "heartbeat": check_heartbeat(work, out, env)}
     failed = [name for name, value in checks.items() if not value.get("ok")]
     (out / "preflight.json").write_text(json.dumps({"failed": failed, "checks": checks}, indent=1) + "\n")
     print("## Checks before the download\n")
     print("| Check | Result | Details |\n|---|---|---|")
     for name, value in checks.items():
-        details = {k: v for k, v in value.items() if k not in ("ok", "aa_status", "kernel_apparmor", "swtpm.log")}
+        details = {k: v for k, v in value.items()
+                   if k not in ("ok", "aa_status", "kernel_apparmor", "swtpm.log", "monitor_sample")}
         text = json.dumps(details, default=str).replace("|", "\\|")[:400]
         print(f"| {name} | {'ok' if value.get('ok') else '**FAILED**'} | {text} |")
     print()

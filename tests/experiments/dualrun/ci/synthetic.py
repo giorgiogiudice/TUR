@@ -703,9 +703,10 @@ def main() -> int:
             return "TUR's partition unchanged; no view left"
 
     finally:
-        subprocess.run(["dmsetup", "remove_all"], check=False, capture_output=True)
-        subprocess.run(["umount", str(work / "mnt")], check=False, capture_output=True)
-        subprocess.run(["losetup", "-D"], check=False, capture_output=True)
+        # Only what this run made (ci/cleanup.py): its mount, the tur-dualrun-* views, the loop
+        # devices backed by files under its temporary directory. Runs as root here: no sudo.
+        import cleanup
+        cleanup.clean(work, sudo=(), kill=False)
 
     failed = [r for r in RESULTS if r["result"] != "pass"]
     (out / "synthetic.json").write_text(json.dumps({"facts": FACTS, "results": RESULTS}, indent=2, default=str) + "\n")
