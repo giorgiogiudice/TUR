@@ -51,6 +51,32 @@ class SequenceOrder(unittest.TestCase):
         self.assertEqual(diff.classify(ref, target)["fuzz.seq-2.listing-at-end"], "different")
 
 
+class Predictions(unittest.TestCase):
+    RULES = [
+        {"pattern": "a.x.fixed", "patch": "0004", "expect": "same", "note": ""},
+        {"pattern": "a.x.stays", "patch": "0004", "expect": "different", "note": ""},
+        {"pattern": "a.x.missed", "patch": "0005", "expect": "same", "note": ""},
+        {"pattern": "a.x.gone", "patch": "0006", "expect": "same", "note": ""},
+    ]
+    REF = ["a.x.fixed", "a.x.stays", "a.x.missed", "a.x.surprise", "a.x.same"]
+    BEFORE = {"a.x.fixed": "different", "a.x.stays": "different", "a.x.missed": "different",
+              "a.x.surprise": "different", "a.x.same": "same"}
+    AFTER = {"a.x.fixed": "same", "a.x.stays": "different", "a.x.missed": "different",
+             "a.x.surprise": "same", "a.x.same": "same"}
+
+    def test_verdicts_and_unpredicted(self):
+        rows, unpredicted = diff.judge_predictions(self.RULES, self.REF, self.BEFORE, self.AFTER,
+                                                   ["a.x.fixed", "a.x.surprise"])
+        verdicts = {r["check"]: r["verdict"] for r in rows}
+        self.assertEqual(verdicts, {"a.x.fixed": "as predicted", "a.x.stays": "as predicted",
+                                    "a.x.missed": "NOT as predicted", "a.x.gone": "not judged"})
+        self.assertEqual(unpredicted, ["a.x.surprise"])
+
+    def test_patch_left_out_is_not_judged(self):
+        rows, _ = diff.judge_predictions(self.RULES, self.REF, self.BEFORE, self.AFTER, [], kept={"0004", "0006"})
+        self.assertEqual({r["check"]: r["verdict"] for r in rows}["a.x.missed"], "patch left out")
+
+
 class ObjdumpImports(unittest.TestCase):
     # The line formats of binutils' pe_print_idata (bfd/peXXigen.c): the
     # current one, with an ordinal column and a hexadecimal hint, and the

@@ -5,7 +5,7 @@ observed under each Wine.
 
     diff.py --ref windows=windows.json --target fedora=a.json --target master=b.json
             [--target patched=c.json] [--base master --fixed patched]
-            [--triage triage.tsv] --out DIR
+            [--triage triage.tsv] [--predict predictions.tsv [--kept patches-kept.txt]] --out DIR
 
 Every check of the reference is put in one class per target:
 
@@ -34,6 +34,15 @@ those checks report once they run. Status is one of
   artifact    produced by the test set-up, not by Wine
 Patterns are shell-style and the first match wins; a difference no pattern
 matches is untriaged.
+
+The predictions file (tab-separated: id pattern, patch, expected class on
+the --fixed target, note) holds what was predicted before a run for the
+patch set, so that the comparison is judged mechanically: "same" means the
+check differs on --base and matches Windows on --fixed, "different" that it
+still differs there. Every check that turned to same without a "same"
+prediction is listed as unpredicted. --kept names the file in which
+ci/wine-master.sh lists the patches it applied and built (one file name a
+line); a prediction for a patch that is not in it is "patch left out".
 
 Writes DIR/diff.json, DIR/summary.md and DIR/differences.md.
 """
@@ -126,6 +135,52 @@ def triage_of(check_id, rules, cls=None):
     return {"pattern": "", "cause": "untriaged: " + ".".join(check_id.split(".")[:2]), "status": "untriaged", "note": ""}
 
 
+def load_predictions(path):
+    rules = []
+    if not path or not pathlib.Path(path).exists():
+        return rules
+    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = [f.strip() for f in line.split("\t")]
+        if len(fields) < 3 or fields[2] not in ("same", "different"):
+            continue
+        rules.append({"pattern": fields[0], "patch": fields[1], "expect": fields[2],
+                      "note": fields[3] if len(fields) > 3 else ""})
+    return rules
+
+
+def judge_predictions(rules, ref_ids, before, after, fixed, kept=None):
+    """One row per predicted check: its class on the base and on the fixed
+    target, and whether that is what was predicted. Also the checks that
+    turned to same without a prediction. kept: the patch numbers (the first
+    four characters of the file names) that were applied, or None."""
+    rows = []
+    for rule in rules:
+        left_out = kept is not None and rule["patch"] not in kept
+        ids = sorted(c for c in ref_ids if fnmatch.fnmatchcase(c, rule["pattern"]))
+        if not ids:
+            rows.append({"check": rule["pattern"], "patch": rule["patch"], "expect": rule["expect"],
+                         "before": "no-reference", "after": "no-reference", "verdict": "not judged"})
+        for check_id in ids:
+            b, a = before[check_id], after[check_id]
+            if left_out:
+                verdict = "patch left out"
+            elif b not in FOUND:
+                verdict = "not judged"
+            elif rule["expect"] == "same":
+                verdict = "as predicted" if a == "same" else "NOT as predicted"
+            elif a in FOUND:
+                verdict = "as predicted"
+            else:
+                verdict = "NOT as predicted" if a == "same" else "not judged"
+            rows.append({"check": check_id, "patch": rule["patch"], "expect": rule["expect"],
+                         "before": b, "after": a, "verdict": verdict})
+    predicted_same = [r["pattern"] for r in rules if r["expect"] == "same"]
+    unpredicted = [c for c in fixed if not any(fnmatch.fnmatchcase(c, p) for p in predicted_same)]
+    return rows, unpredicted
+
+
 def cell(text: str, limit: int = 110) -> str:
     text = text.replace("|", "\\|").replace("\n", " ").replace("`", "'")
     return text if len(text) <= limit else text[:limit] + "…"
@@ -138,6 +193,8 @@ def main() -> int:
     ap.add_argument("--base")
     ap.add_argument("--fixed")
     ap.add_argument("--triage")
+    ap.add_argument("--predict")
+    ap.add_argument("--kept")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -204,6 +261,7 @@ def main() -> int:
 
     # what the patch set changed
     fixed, regressed = [], []
+    prediction_rows, unpredicted = [], []
     if args.base and args.fixed and args.base in classes and args.fixed in classes:
         for check_id in sorted(ref["checks"]):
             before, after = classes[args.base][check_id], classes[args.fixed][check_id]
@@ -227,6 +285,28 @@ def main() -> int:
             lines.append(f"- regression: `{check_id}`")
         if regressed:
             lines.append("")
+        predictions = load_predictions(args.predict)
+        if predictions:
+            kept = None
+            if args.kept and pathlib.Path(args.kept).exists():
+                kept = {line.strip()[:4] for line in pathlib.Path(args.kept).read_text().splitlines() if line.strip()}
+            prediction_rows, unpredicted = judge_predictions(predictions, ref["checks"], classes[args.base],
+                                                             classes[args.fixed], fixed, kept)
+            verdicts = collections.Counter(r["verdict"] for r in prediction_rows)
+            lines += ["### Predictions written before the run", "",
+                      f"- {len(prediction_rows)} predicted checks: " +
+                      ", ".join(f"{n} {v}" for v, n in sorted(verdicts.items())),
+                      f"- turned to same without a prediction: **{len(unpredicted)}**", "",
+                      f"| Check | Patch | Predicted on {args.fixed} | {args.base} | {args.fixed} | Verdict |",
+                      "|---|---|---|---|---|---|"]
+            for r in prediction_rows:
+                lines.append(f"| `{r['check']}` | {r['patch']} | {r['expect']} | {r['before']} | {r['after']} | "
+                             f"{r['verdict']} |")
+            lines.append("")
+            for check_id in unpredicted:
+                lines.append(f"- unpredicted: `{check_id}`")
+            if unpredicted:
+                lines.append("")
 
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -283,7 +363,8 @@ def main() -> int:
                       "groups": ref["groups"]},
         "targets": {label: {"platform": data.get("platform"), "groups": data["groups"], **totals[label],
                             "triage": triage_table[label]} for label, data in targets},
-        "fixed": fixed, "regressed": regressed, "differences": records,
+        "fixed": fixed, "regressed": regressed, "predictions": prediction_rows, "unpredicted": unpredicted,
+        "differences": records,
     }, indent=1, ensure_ascii=False), encoding="utf-8")
     print("\n".join(lines))
     return 0

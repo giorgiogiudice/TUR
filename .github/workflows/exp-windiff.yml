@@ -286,9 +286,10 @@ jobs:
     needs: wine-master
     if: inputs.scope == 'full'
     runs-on: windows-latest
-    # A few minutes: two of Wine's test programs (kernel32's file and
-    # process tests, whole) and the checkout.
-    timeout-minutes: 20
+    # A few minutes: four of Wine's test programs (kernel32's file, process
+    # and environ tests and ntdll's file test, whole; at most 180 s each)
+    # and the checkout.
+    timeout-minutes: 25
     steps:
       # Only this experiment's directory, and by hand: the repository holds
       # a file name Windows cannot create (a device-manager fixture with ':'
@@ -312,6 +313,7 @@ jobs:
 
       # By name: the artifact's files land directly in path (tests.txt at
       # its top).
+      # With queue=none there is no such artifact: the next step says so.
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         continue-on-error: true
         with:
@@ -319,13 +321,20 @@ jobs:
           path: ${{ runner.temp }}/winetests
 
       - name: Run Wine's test programs (built from the patched tree) on Windows
-        timeout-minutes: 15
+        timeout-minutes: 18
         run: |
           dir="$(cygpath -u "$RUNNER_TEMP")/winetests"
           if [ ! -s "$dir/tests.txt" ]; then
-            echo "No conformance tests in the queue: nothing to run." | tee -a "$GITHUB_STEP_SUMMARY"
-            mkdir -p "$dir"; echo "no tests" > "$dir/none.txt"
-            exit 0
+            mkdir -p "$dir"
+            if [ "${WINDIFF_QUEUE:-all}" = none ]; then
+              echo "queue=none: no conformance tests to run." | tee -a "$GITHUB_STEP_SUMMARY" "$dir/none.txt"
+              exit 0
+            fi
+            # queue=all and no test programs: the queue's tests did not build or
+            # wine-master failed before them (its wine-master.md says which).
+            echo "::error::No test programs from wine-master (artifact windiff-winetests missing or without tests.txt) although queue=all" |
+              tee -a "$GITHUB_STEP_SUMMARY" "$dir/none.txt"
+            exit 1
           fi
           # Git's coreutils timeout, never Windows' timeout.exe of the same name.
           tmo=()
@@ -431,6 +440,9 @@ jobs:
           [ -s "$art/windiff-wine-master/results-master.json" ] && args+=(--target "master=$art/windiff-wine-master/results-master.json")
           [ -s "$art/windiff-wine-master/results-patched.json" ] &&
             args+=(--target "master+queue=$art/windiff-wine-master/results-patched.json" --base master --fixed "master+queue")
+          # The predictions written before the run, judged against the patches
+          # wine-master.sh kept (a patch it left out is not judged).
+          args+=(--predict tests/experiments/windiff/predictions.tsv --kept "$art/windiff-wine-master/patches-kept.txt")
           python3 -I tests/experiments/windiff/diff.py "${args[@]}" --triage tests/experiments/windiff/triage.tsv --out "$out" > /dev/null
           # The step runs with -e -o pipefail: a job the scope skipped has no
           # files, and a failing cat would fail the step after the report was
