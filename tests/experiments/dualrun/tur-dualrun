@@ -43,7 +43,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 
-from dualrunlib import checklist, fat, gpt, ovmfvars, qemu, session  # noqa: E402
+from dualrunlib import bcd, checklist, fat, gpt, ovmfvars, qemu, session  # noqa: E402
 from dualrunlib.blockio import Dev  # noqa: E402
 from dualrunlib.qmp import Qmp, QmpError  # noqa: E402
 
@@ -131,17 +131,24 @@ def cmd_esp_backup(args) -> int:
     dest.mkdir(parents=True, exist_ok=True)
     os.chmod(dest, 0o700)
     manifest = {}
+    store: dict = {"absent": True}
     with Dev(args.disk) as disk:
         volume = fat.Fat(disk.sub(esp["first_lba"] * facts["disk"]["sector"], esp["sectors"] * facts["disk"]["sector"]))
         for path, size in volume.walk("EFI"):
             data = volume.read(path)
             manifest[path] = {"bytes": size, "sha256": hashlib.sha256(data).hexdigest()}
+            if path.lower() == "efi/microsoft/boot/bcd":
+                # The boot configuration's objects and display orders, by TUR's own reader (dualrunlib/bcd.py).
+                try:
+                    store = bcd.listing(bcd.read_store(data))
+                except Exception as error:  # noqa: BLE001  (an unreadable store is recorded, never fatal)
+                    store = {"error": f"{type(error).__name__}: {error}"[:200]}
             if not args.manifest_only:
                 target = dest / "files" / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
     session.write_json(dest / "manifest.json", {"partition": esp["index"], "part_guid": esp["part_guid"],
-                                                "taken": time.time(), "files": manifest})
+                                                "taken": time.time(), "files": manifest, "bcd": store})
     print(json.dumps({"files": len(manifest), "dest": str(dest)}, indent=2))
     return 0
 

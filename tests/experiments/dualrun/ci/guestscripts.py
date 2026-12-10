@@ -22,6 +22,10 @@ $spp = @(Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Mi
 $bt = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Boot'; Id=27; StartTime=$boot} -MaxEvents 1
 $bad = @(Get-PnpDevice -PresentOnly | Where-Object { $_.Status -ne 'OK' } | ForEach-Object { @{ class="$($_.Class)"; name="$($_.FriendlyName)"; id="$($_.InstanceId)"; problem="$($_.Problem)" } })
 $tpm = Get-Tpm
+# Every device Windows knows, by instance identifier, with whether it is present now (compared start by
+# start by ci/experiment.py: which devices a start added or lost, not only how many).
+$present = @{}; Get-PnpDevice -PresentOnly | ForEach-Object { $present["$($_.InstanceId)"] = $true }
+$devices = @(Get-PnpDevice | Sort-Object InstanceId | ForEach-Object { $n = "$($_.FriendlyName)"; if ($n.Length -gt 60) { $n = $n.Substring(0, 60) }; @{ id="$($_.InstanceId)"; class="$($_.Class)"; name=$n; present=[bool]$present["$($_.InstanceId)"] } })
 $r = [ordered]@{
   caption = $os.Caption; version = $os.Version; build = $os.BuildNumber
   boot = $boot.ToUniversalTime().ToString('o'); now = (Get-Date).ToUniversalTime().ToString('o')
@@ -38,6 +42,7 @@ $r = [ordered]@{
   boot_drivers = @(Get-CimInstance Win32_SystemDriver -Filter "StartMode='Boot'" | ForEach-Object { $_.Name } | Sort-Object)
   devices_present = @(Get-PnpDevice -PresentOnly).Count
   devices_known = @(Get-PnpDevice).Count
+  devices = $devices
   devices_with_problems = $bad
   system_events = $ev
   licensing_events = $spp
@@ -96,8 +101,34 @@ $events = @($rows | Sort-Object TimeCreated | Select-Object -Last 80 | ForEach-O
   $m = ("$($_.Message)" -replace '\s+', ' ').Trim(); if ($m.Length -gt 280) { $m = $m.Substring(0, 280) }
   @{ t=$_.TimeCreated.ToUniversalTime().ToString('o'); p=($_.ProviderName -replace '^Microsoft-Windows-', ''); id=$_.Id; m=$m } })
 $crash = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
-@{ boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o'); events=$events; restarts_after_stop_error=$crash.AutoReboot; minidumps=@(Get-ChildItem C:\Windows\Minidump -File).Count; memory_dump=(Test-Path C:\Windows\MEMORY.DMP) } | ConvertTo-Json -Depth 4 -Compress
+@{ boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o'); now=(Get-Date).ToUniversalTime().ToString('o'); events=$events; restarts_after_stop_error=$crash.AutoReboot; minidumps=@(Get-ChildItem C:\Windows\Minidump -File).Count; memory_dump=(Test-Path C:\Windows\MEMORY.DMP) } | ConvertTo-Json -Depth 4 -Compress
 '''
+
+def end_request(command: str) -> str:
+    """A request to end the start (`shutdown /s /t 0` and the like), keeping what the command printed and
+    its exit code: the first line of the answer is `exit=N`, the rest is the command's own output. Run
+    48619184277 sent `shutdown /s /t 0` after a resume from hibernation, Windows never went down, and
+    what the command printed was thrown away (report 5.16.1, anomaly 1)."""
+    return f'{command} 2>&1 | Out-String -OutVariable said | Out-Null; "exit=$LASTEXITCODE"; "$said".Trim()'
+
+
+def shutdown_records(since_utc: str) -> str:
+    """Windows' own record of a shutdown since `since_utc` (ISO, UTC): asked when an end request has shown
+    no sign of taking effect, while the agent still answers. User32 1074 (who asked), Kernel-Power 109 (the
+    shutdown transition began), 42 (entering sleep), EventLog 6006 and Kernel-General 13 (going down)."""
+    return rf'''
+$ErrorActionPreference = 'SilentlyContinue'
+$since = [DateTime]::Parse('{since_utc}').ToUniversalTime().AddSeconds(-5).ToLocalTime()
+$wanted = @{{ 'User32'=@(1074); 'EventLog'=@(6006); 'Microsoft-Windows-Kernel-General'=@(13); 'Microsoft-Windows-Kernel-Power'=@(42,109) }}
+$rows = @()
+foreach ($p in $wanted.Keys) {{ $rows += @(Get-WinEvent -FilterHashtable @{{LogName='System'; ProviderName=$p; Id=$wanted[$p]; StartTime=$since}} -MaxEvents 10) }}
+$events = @($rows | Sort-Object TimeCreated | ForEach-Object {{
+  $m = ("$($_.Message)" -replace '\s+', ' ').Trim(); if ($m.Length -gt 240) {{ $m = $m.Substring(0, 240) }}
+  @{{ t=$_.TimeCreated.ToUniversalTime().ToString('o'); p=($_.ProviderName -replace '^Microsoft-Windows-', ''); id=$_.Id; m=$m }} }})
+$shutdown = @(Get-Process shutdown, LogonUI -ErrorAction SilentlyContinue | ForEach-Object {{ $_.ProcessName }})
+@{{ now=(Get-Date).ToUniversalTime().ToString('o'); events=$events; processes=$shutdown }} | ConvertTo-Json -Depth 4 -Compress
+'''
+
 
 # What could make Windows restart when asked to shut down: work Windows itself has left pending for
 # the next start (servicing, Windows Update, files to replace at start, Setup's own state), commands

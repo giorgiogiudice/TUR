@@ -46,6 +46,11 @@ QEMU_OOM_SCORE_ADJ = 500
 # The machines started and not yet ended, newest last (ci/heartbeat.py reports the newest).
 LIVE: list = []
 
+# Text recognition of a screen picture runs at the lowest priority and on one thread (tesseract's OpenMP
+# would otherwise take several of the host's four processors while the guest starts): the early screen
+# samples read the screen every 5 s for the first 90 s of every start, and must not slow the guest.
+OCR_PREFIX = ["nice", "-n", "19"] if shutil.which("nice") else []
+
 
 def raise_oom_score(pid: int, value: int = QEMU_OOM_SCORE_ADJ) -> dict:
     """Write /proc/<pid>/oom_score_adj (sudo -n as the fallback); returns what it reads back."""
@@ -149,7 +154,12 @@ class Agent:
                     self.log.flush()
                     continue
                 try:
-                    self.messages.put(json.loads(text[at + len(PREFIX):]))
+                    message = json.loads(text[at + len(PREFIX):])
+                    if isinstance(message, dict) and message.get("ev") == "hello":
+                        # When the line arrived, so that a start's time to the agent does not depend on how
+                        # long the harness's loop took to look (screen samples run in that loop).
+                        message["received_epoch"] = round(time.time(), 3)
+                    self.messages.put(message)
                 except ValueError:
                     self.log.write(b"[unparsed] " + line[:300] + b"\n")
             if len(buffer) > 16 * 1024 * 1024:
@@ -240,6 +250,7 @@ class Machine:
         self.hyperv_used: list[str] | None = None
         self.oom: dict | None = None             # QEMU's out-of-memory score and priority, as read back
         self.exited_at: float | None = None      # when QEMU was first seen to have exited (time.time())
+        self.last_shot: dict = {}                # what the last screenshot cost: grab_s, ocr_s
 
     # -- life cycle -------------------------------------------------------
 
@@ -359,10 +370,12 @@ class Machine:
 
     def screenshot(self, tag: str, keep: bool = True) -> tuple[pathlib.Path | None, str]:
         """A picture of the screen and the text read from it."""
+        self.last_shot = {}
         if self.qmp is None:
             return None, ""
         self.shots += 1
         path = self.out / f"screen-{self.shots:03d}-{tag}.png"
+        started = time.time()
         try:
             self.qmp.command("screendump", filename=str(path), format="png")
         except QmpError:
@@ -374,13 +387,16 @@ class Machine:
                 raw.unlink()
             except Exception:  # noqa: BLE001
                 return None, ""
+        read_at = time.time()
         text = ""
         try:
-            done = subprocess.run(["tesseract", str(path), "stdout", "--psm", "6"], capture_output=True,
-                                  text=True, timeout=30)
+            done = subprocess.run(OCR_PREFIX + ["tesseract", str(path), "stdout", "--psm", "6"], capture_output=True,
+                                  text=True, timeout=30, env=dict(os.environ, OMP_THREAD_LIMIT="1"))
             text = " ".join(done.stdout.split())[:700]
         except (OSError, subprocess.TimeoutExpired):
             pass
+        # What one look cost (ci/watchdog.EarlyScreens records it with every early sample).
+        self.last_shot = {"grab_s": round(read_at - started, 3), "ocr_s": round(time.time() - read_at, 3)}
         if not keep:
             path.unlink(missing_ok=True)
             return None, text

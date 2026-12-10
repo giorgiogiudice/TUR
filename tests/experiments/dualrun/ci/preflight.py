@@ -24,6 +24,12 @@
              screen can be pictured and read, QEMU's priority and out-of-memory score took.
              No Windows is involved, so a host that fails only once Windows uses the
              enlightenments is NOT caught here.
+             TUR's firmware entry (phase native0b): written by experiment.write_tur_entry
+             into a blank copy of this runner's firmware variable template and read back
+             (the check fails if it is not there, first, with nothing else changed), then
+             the stand-in PC is started once with that store (its firmware must run with
+             it; the entry points at a partition the empty disk does not have, so what the
+             firmware does with it afterwards is recorded, not judged).
   heartbeat  (never fails the job) one heartbeat line, written to the GitHub check run
              "exp-dualrun heartbeat" (created here; its id is kept in WORK/vm/state.json for
              the phases, with this line as the first of the trail they carry on), and the host
@@ -254,7 +260,15 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
         ("guest-ahci-layer", dict(guest, vars=variables("ahci"), hyperv=qemu.HYPERV_SETS[1], disk={
             "path": str(layer), "format": "qcow2", "controller": "ahci", "serial": ex.GUEST_DISK_SERIAL}), "tpm-guest"),
     ]
-    record: dict = {"machines": {}}
+    # Phase native0b's mechanism before the download: TUR's entry in a blank copy of the same template, read
+    # back, and the stand-in PC (as a native start: no CD drives) started once with it.
+    tur_vars = pathlib.Path(variables("tur-entry"))
+    esp = {"index": 1, "part_guid": "00000000-0000-4000-8000-0000000000e5", "first_lba": 2048, "sectors": 204800}
+    tur = ex.write_tur_entry(tur_vars, esp)
+    native = {k: v for k, v in install.items() if k != "cdroms"}
+    native.update(vars=str(tur_vars), disk={k: v for k, v in install["disk"].items() if k != "bootindex"})
+    machines.append(("pc-tur-entry", native, "tpm-pc"))
+    record: dict = {"machines": {}, "tur_entry": tur}
     for tag, cfg, tpm in machines:
         name = f"preflight-qemu-{tag}"
         logs, run = out / "sessions" / name, work / "vm" / "run" / name
@@ -291,7 +305,13 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
             entry["qemu.log"] = log.read_text(errors="replace")[-1500:]
         record["machines"][tag] = entry
         shutil.rmtree(run, ignore_errors=True)
-    record["ok"] = all(entry["ok"] for entry in record["machines"].values())
+    if tur.get("written"):
+        # What this firmware did with the store (recorded only: the entry's partition does not exist here).
+        tur["after_the_firmware_ran"] = ex.tur_entry_status(ex.Experiment.vars_digest(tur_vars),
+                                                            dict(tur, stage="preflight"))
+    record["ok"] = all(entry["ok"] for entry in record["machines"].values()) and bool(tur.get("written"))
+    if not tur.get("written"):
+        record["error"] = f"TUR's firmware entry: {tur.get('error')}"
     shutil.rmtree(vm, ignore_errors=True)
     return record
 

@@ -97,6 +97,39 @@ DEAD_ENDS = [
 ]
 _COMPILED = [(name, re.compile(pattern), need, meaning) for name, pattern, need, meaning in DEAD_ENDS]
 
+# What counts as a repair or recovery screen in the early screen samples of every start (every
+# EARLY_EVERY_S seconds for the first EARLY_FOR_S seconds; ci/experiment.py). Matched on the lower-cased
+# text tesseract reads; one sample is enough (it is recorded, never a reason to stop). The first three
+# names and their texts are the dead ends above, widened by the texts of Windows' boot manager error and
+# recovery screens; H1's kill counts those three (KILL_SCREENS). The last two are repairs that are not a
+# recovery environment and are recorded only: Windows' disk check at start (autochk) and an update
+# being undone.
+REPAIR_SCREENS = [
+    ("recovery",
+     r"automatic repair|preparing automatic repair|choose an option|startup repair|diagnosing your pc"
+     r"|windows didn.?t load correctly|(pc|device) needs to be repaired|windows failed to start"
+     r"|recovery environment|advanced startup|troubleshoot|attempting repairs|repairing your pc"),
+    ("stop-error", r"your (device|pc) ran into a problem|stop code|inaccessible.boot.device"),
+    ("resume-failed",
+     r"windows resume loader|delete restoration data|attempt to resume again|resume the system from its previous location"),
+    ("disk-repair",
+     r"scanning and repairing drive|repairing disk errors|checking file system|to skip disk checking|chkdsk is verifying"),
+    ("undoing-changes", r"undoing changes|couldn.?t complete the (updates|features)"),
+]
+_REPAIR = [(name, re.compile(pattern)) for name, pattern in REPAIR_SCREENS]
+KILL_SCREENS = {"recovery", "stop-error", "resume-failed"}
+EARLY_EVERY_S = 5
+EARLY_FOR_S = 90
+
+
+def repair_match(text: str | None) -> str | None:
+    """The name of the repair or recovery screen this text shows (REPAIR_SCREENS), or None."""
+    lowered = (text or "").lower()
+    for name, pattern in _REPAIR:
+        if pattern.search(lowered):
+            return name
+    return None
+
 
 def classify(text: str | None) -> str | None:
     """The name of the dead end this screen text shows, or None."""
@@ -187,6 +220,69 @@ def allocated(paths: list) -> int | None:
         except (OSError, TypeError):
             return None
     return total
+
+
+class EarlyScreens:
+    """The first EARLY_FOR_S seconds of a start, seen every EARLY_EVERY_S seconds: the screen's hash, the
+    text read from it and whether that text is a repair or recovery screen (REPAIR_SCREENS), appended to
+    OUT/early-screens.jsonl. No picture is kept: each is deleted once hashed and read. The harness calls
+    sample() from the loops it already runs (the wait for the agent, the pauses after it); nothing here
+    runs in the background, because the control socket takes one command at a time."""
+
+    def __init__(self, machine, every: float = EARLY_EVERY_S, until: float = EARLY_FOR_S):
+        self.machine = machine
+        self.every = every
+        self.until = until
+        self.samples: list[dict] = []
+        self.next_at = 0.0
+        self.path = machine.out / "early-screens.jsonl"
+
+    def active(self) -> bool:
+        return self.machine.seconds() < self.until
+
+    def due(self) -> bool:
+        return self.active() and time.time() >= self.next_at
+
+    def seconds_to_next(self, default: float) -> float:
+        """How long the caller may wait before the next sample is due (`default` once this window is over)."""
+        if not self.active():
+            return default
+        return max(0.5, min(default, self.next_at - time.time()))
+
+    def sample(self) -> dict:
+        self.next_at = time.time() + self.every
+        m = self.machine
+        t = m.seconds()
+        picture, text = m.screenshot("early", keep=True)
+        timing = dict(getattr(m, "last_shot", None) or {})
+        digest = screen_hash(picture)
+        if picture is not None:
+            picture.unlink(missing_ok=True)
+        record = {"t": t, "screen": digest[:16] if digest else None, "text": " ".join(text.split())[:160],
+                  "repair": repair_match(text), "grab_s": timing.get("grab_s"), "ocr_s": timing.get("ocr_s")}
+        self.samples.append(record)
+        try:
+            with open(self.path, "a") as handle:
+                handle.write(json.dumps(record) + "\n")
+        except OSError:
+            pass
+        return record
+
+    def summary(self) -> dict:
+        """What results.json keeps: counts, the matches and what the samples cost."""
+        ocr = [s["ocr_s"] for s in self.samples if isinstance(s.get("ocr_s"), (int, float))]
+        grab = [s["grab_s"] for s in self.samples if isinstance(s.get("grab_s"), (int, float))]
+        return {"samples": len(self.samples),
+                "from_s": self.samples[0]["t"] if self.samples else None,
+                "to_s": self.samples[-1]["t"] if self.samples else None,
+                "distinct_screens": len({s["screen"] for s in self.samples if s.get("screen")}),
+                "unreadable": sum(1 for s in self.samples if not s.get("screen")),
+                "repair_screens": [{"t": s["t"], "name": s["repair"], "text": s["text"][:120]}
+                                   for s in self.samples if s.get("repair")],
+                "ocr_s_max": max(ocr) if ocr else None,
+                "ocr_s_mean": round(sum(ocr) / len(ocr), 2) if ocr else None,
+                "grab_s_max": max(grab) if grab else None,
+                "file": self.path.name}
 
 
 class Watch:

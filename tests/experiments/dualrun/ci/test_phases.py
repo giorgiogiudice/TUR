@@ -43,6 +43,29 @@ sys.dont_write_bytecode = True
 
 TOKEN = "ghs_FAKEtoken0123456789"
 FACTS_DRIVERS = ["stornvme", "storahci", "volmgr", "disk", "ntfs"]
+ESP = {"index": 1, "role": "esp", "part_guid": "51234fca-8b4b-4ef7-a7ae-ea2e8c892c2f", "first_lba": 2048, "sectors": 204800}
+DEVICES = [{"id": f"PCI\\VEN_1B36&DEV_00{n:02d}\\3&1", "class": "System", "name": f"device {n}", "present": n % 7 != 0}
+           for n in range(1, 31)]
+FIXTURES = CI / "fixtures" / "run-48619184277-end-records.json"
+
+
+def make_store(size: int = 64 * 1024) -> bytes:
+    """An empty edk2 variable store (authenticated format) as dualrunlib/ovmfvars.py reads it, with the
+    stand-in PC's entries as run 48619184277 found them after the installation: 0000 UiApp, 0002 the disk,
+    0003 Windows Boot Manager, in that BootOrder (0003, 0002, 0000)."""
+    from dualrunlib import ovmfvars
+    data = bytearray(b"\xff" * size)
+    data[0:16] = ovmfvars.AUTH_STORE.bytes_le
+    data[16:20] = size.to_bytes(4, "little")
+    data[20], data[21] = 0x5A, 0xFE
+    data[22:28] = b"\0" * 6
+    option = ovmfvars.load_option
+    ovmfvars.set_variable(data, "Boot0000", option("UiApp", 1, ESP["part_guid"], 1, 1, "\\ui"))
+    ovmfvars.set_variable(data, "Boot0002", option("UEFI QEMU NVMe Ctrl PCNVME0001 1", 1, ESP["part_guid"], 1, 1, "\\x"))
+    ovmfvars.set_variable(data, "Boot0003", option("Windows Boot Manager", ESP["index"], ESP["part_guid"],
+                                                   ESP["first_lba"], ESP["sectors"]))
+    ovmfvars.set_variable(data, "BootOrder", bytes([3, 0, 2, 0, 0, 0]))
+    return bytes(data)
 BASE_EPOCH = 1796860800          # 2026-12-10T00:00:00Z: the stand-in machines' Windows start 600 s apart
 
 
@@ -150,14 +173,18 @@ def drive(case_path: str, phase: str) -> int:
             return 0, {"after": {"partitions": [volume]}, "dropped_writes": dropped,
                        "partition_table": {"guest_changed_its_copy": False}}, ""
         if verb == "inspect":
-            return 0, {"partitions": [volume]}, ""
+            return 0, {"partitions": [dict(ESP), volume]}, ""
         if verb == "check":
             if windows_state() == "hibernated":
                 return 3, {"decision": {"refusals": [{"code": "TUR-DUALRUN-010"}], "notes": []}}, ""
             return 0, {"decision": {"refusals": [], "notes": ["clean"]}}, ""
         if verb == "vars":
-            pathlib.Path(argv[argv.index("--out") + 1]).write_bytes(b"\0" * 4096)
-            return 0, {"entry": "Boot0001 TUR"}, ""
+            # As the launcher's `vars`: the template with the guest's entry first.
+            data = bytearray(blank.read_bytes())
+            number = experiment.ovmfvars.add_windows_entry(data, ESP["index"], ESP["part_guid"], ESP["first_lba"],
+                                                           ESP["sectors"])
+            pathlib.Path(argv[argv.index("--out") + 1]).write_bytes(data)
+            return 0, {"entry": number}, ""
         if verb == "esp-backup":
             dest = pathlib.Path(argv[argv.index("--dest") + 1])
             dest.mkdir(parents=True, exist_ok=True)
@@ -167,7 +194,19 @@ def drive(case_path: str, phase: str) -> int:
             if knobs.get("esp_change_after") in [m["name"] for m in lines("machines")]:
                 files["EFI/Microsoft/Boot/BCD"] = {"sha256": "cc", "bytes": 1}
             record("esp_reads", {"phase": phase, "live": len(experiment.winvm.LIVE)})
-            (dest / "manifest.json").write_text(json.dumps({"files": files}))
+            # The boot configuration as the launcher lists it (dualrunlib/bcd.listing); one object more once
+            # the knob's machine has run (Windows' copy of a firmware entry).
+            fw = "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}"
+            objects = {fw: {"type": "10100001", "type_name": "firmware boot manager", "description": "Firmware Boot Manager"},
+                       "{9dea862c-5cdd-4e70-acc1-f32b344d4795}": {"type": "10100002", "type_name": "Windows boot manager",
+                                                                  "description": "Windows Boot Manager"}}
+            order = ["{9dea862c-5cdd-4e70-acc1-f32b344d4795}"]
+            if knobs.get("bcd_object_after") in [m["name"] for m in lines("machines")]:
+                objects["{11111111-0000-0000-0000-000000000001}"] = {"type": "101fffff", "type_name": None,
+                                                                      "description": "Windows Boot Manager"}
+                order.insert(0, "{11111111-0000-0000-0000-000000000001}")
+            bcd = {"objects": objects, "firmware_display_order": order, "bootmgr_display_order": [], "hive_sequence": [2, 2]}
+            (dest / "manifest.json").write_text(json.dumps({"files": files, "bcd": bcd}))
             return 0, {}, ""
         if verb in ("discard", "commit"):
             return 0, {"committed": verb == "commit", "after": {}}, ""
@@ -190,6 +229,7 @@ def drive(case_path: str, phase: str) -> int:
                 record("ends", {"machine": self.machine.name, "how": "power button"})
                 if self.machine.name in knobs.get("power_button_ignored", []):
                     self.machine.stay = True
+                    self.machine.alive_ = True
                 else:
                     self.machine.stay = False
                     # The stand-in PC offers S4: its power button is a Fast Startup shutdown.
@@ -217,8 +257,14 @@ def drive(case_path: str, phase: str) -> int:
 
         def ps(self, script, timeout=180, alive=None):
             m = self.machine
+            if script.strip() == "'alive'":
+                return "alive\n" if m.stay and m.alive_ else ""
             if script.startswith("shutdown"):
+                script = script.split(" 2>&1")[0]          # guestscripts.end_request around the command
                 record("ends", {"machine": m.name, "how": script})
+                if m.name in knobs.get("shutdown_ignored", []):
+                    m.stay = True                           # the command runs and Windows stays up (5.16.1)
+                    return "exit=0\n"
                 if m.name in knobs.get("exit_before_answer", []):
                     m.alive_ = False                    # QEMU is gone before the agent could answer
                     m.exited_at = time.time()
@@ -232,6 +278,7 @@ def drive(case_path: str, phase: str) -> int:
                     return "ok\n"
                 m.stay = False
                 left("hibernated" if ("/hybrid" in script or "/h" in script.split()) else "none")
+                return "exit=0\n"
             return "ok\n"
 
         def json(self, script, timeout=180):
@@ -241,10 +288,18 @@ def drive(case_path: str, phase: str) -> int:
                 if knobs.get("driver_added") and m.name == "pc-native-final":
                     drivers.append("viostor")
                 carried = m.cfg.get("identity", {}).get("uuid")
+                devices = [dict(d) for d in DEVICES]
+                for name, added in (knobs.get("device_added") or {}).items():
+                    if name in [x["name"] for x in lines("machines")]:     # known from that start on
+                        devices.append({"id": added, "class": "System", "name": "new", "present": m.name == name})
+                m.facts_read = getattr(m, "facts_read", 0) + 1
+                if m.facts_read > 1 and knobs.get("late_device"):              # a device that appears later
+                    devices.append({"id": knobs["late_device"], "class": "System", "name": "late", "present": True})
                 return {"caption": "Windows 11 Enterprise Evaluation", "version": "10.0.26300", "boot": iso(m.boot),
                         "boot_drivers": drivers, "licence": {"status": "evaluation"}, "system_events": [],
                         "product": {"uuid": carried}, "power": {"sleep_states": "S0"}, "partitions": [],
-                        "volumes": [], "disks": [], "devices_present": 50, "devices_known": 60}
+                        "volumes": [], "disks": [], "devices_present": sum(d["present"] for d in devices),
+                        "devices_known": len(devices), "devices": devices}
             if script == gs.END_REASONS:
                 return {"boot": iso(m.boot), "events": [
                     {"t": iso(m.boot - 650), "p": "Kernel-General", "id": 12, "m": "The operating system started"},
@@ -263,6 +318,8 @@ def drive(case_path: str, phase: str) -> int:
                 return {"dirty": False, "scan": "no errors"}
             if script == gs.DOC_HASHES:
                 return {"count": 3}
+            if "Get-Process shutdown, LogonUI" in script:              # guestscripts.shutdown_records
+                return {"events": [], "processes": [], "now": iso(time.time())}
             return {"ok": True}
 
         def close(self):
@@ -299,13 +356,26 @@ def drive(case_path: str, phase: str) -> int:
             self.oom = {"asked": 500, "read_back": 500, "ok": True, "nice": 10, "process_name": "qemu-system-x86",
                         "nice_at_popen": {"nice": 0, "process_name": "nice"}, "nice_ok": True}
             self.boot = BASE_EPOCH + 600 * len(lines("machines"))
-            # Windows writes into the firmware variables it starts with (OVMF's counter, at least).
+            if self.name in knobs.get("die_on_start", []):
+                os._exit(1)                                 # the step is stopped from outside: no cleanup at all
+            # Windows writes into the firmware variables it starts with (OVMF's counter, at least), with the
+            # real writer on the real format (make_store).
+            ov = experiment.ovmfvars
             store = pathlib.Path(self.cfg["vars"])
-            try:
-                count = json.loads(store.read_bytes()).get("MTC", 0)
-            except (OSError, ValueError):
-                count = 0
-            store.write_text(json.dumps({"MTC": count + 1}))
+            data = bytearray(store.read_bytes())
+            count = ov.current(data).get("MTC", b"\0")[0]
+            ov.set_variable(data, "MTC", bytes([count + 1]))
+            if self.name in knobs.get("windows_entry_first", []):
+                # As native-2 of run 48619184277: a further "Windows Boot Manager", first in BootOrder.
+                ov.add_windows_entry(data, ESP["index"], ESP["part_guid"], ESP["first_lba"], ESP["sectors"],
+                                     description="Windows Boot Manager")
+            if self.name in knobs.get("fill_store", []):
+                try:
+                    for n in range(10000):
+                        ov.set_variable(data, f"FILL{n}", b"\0" * 256)
+                except ov.VarsError:
+                    pass
+            store.write_bytes(data)
             experiment.winvm.LIVE.append(self)
             record("machines", {"phase": phase, "name": self.name, "cpus": self.cfg.get("cpus"),
                                 "memory_mb": self.cfg.get("memory_mb"), "hyperv": flags,
@@ -340,7 +410,8 @@ def drive(case_path: str, phase: str) -> int:
             self.qmp = None
 
         def screenshot(self, tag, keep=True):
-            return None, "stand-in screen text"
+            record("screens", {"machine": self.name, "tag": tag})
+            return None, (knobs.get("screen_text") or {}).get(self.name, "stand-in screen text")
 
         def key(self, name):
             pass
@@ -382,7 +453,7 @@ def drive(case_path: str, phase: str) -> int:
     enrolled = tmp / "firmware-vars-ms.fd"
     for path in (blank, enrolled):
         if not path.exists():
-            path.write_bytes(b"\0" * 4096)
+            path.write_bytes(make_store())
     experiment.qemu.firmware = lambda: {"code": str(tmp / "code.fd"), "vars_blank": str(blank),
                                         "vars_enrolled": str(enrolled) if knobs.get("enrolled", True) else None}
     experiment.sh = fake_sh
@@ -390,15 +461,11 @@ def drive(case_path: str, phase: str) -> int:
     experiment.Machine = FakeMachine
     experiment.POWER_BUTTON_WAIT_S = 0.5           # the stand-in's ignored power button: half a second, not two minutes
 
-    # The firmware variable stores are the stand-in's JSON (see FakeMachine.start).
-    def fake_current(data: bytes) -> dict:
-        try:
-            return {k: str(v).encode() for k, v in json.loads(data).items()}
-        except ValueError:
-            return {}
-
-    experiment.ovmfvars.current = fake_current
-    experiment.ovmfvars.boot_entries = lambda data: {"boot_order": ["0001"], "entries": {}}
+    # The firmware variable stores are real edk2 stores (make_store), changed by the launcher's own writer.
+    experiment.END_SIGN_AFTER_S = 0.5              # an end request without effect: half a second, not two minutes
+    experiment.POWER_BUTTON_AFTER_REQUEST_S = 0.5
+    if knobs.get("end_timeout"):                   # end()'s own limit for a request through the agent (420 s)
+        experiment.Experiment.end.__defaults__ = ("shutdown", knobs["end_timeout"])
     time.sleep = lambda seconds: None
     # It presses a key for 60 s of wall-clock time; with no sleep between presses that is a busy minute.
     experiment.Experiment.press_boot_key = lambda self, machine, seconds=60: record("keys", machine.name)
@@ -486,7 +553,7 @@ class Phased(unittest.TestCase):
         tags = [s["tag"] for s in results["sessions"]]
         trips = ["guest-1", "native-1", "guest-2", "native-2", "guest-3", "native-3", "guest-4", "native-4",
                  "guest-5", "native-5"]
-        self.assertEqual(tags[:2 + len(trips)], ["install", "native-0"] + trips)
+        self.assertEqual(tags[:3 + len(trips)], ["install", "native-0", "native-0b"] + trips)
         for tag in ("state-prepare", "state-fast", "state-fast-anyway", "state-after-fast", "state-resume",
                     "native-final", "guest-hv-basic", "guest-hv-full", "on-ahci", "secure-boot-enforced"):
             self.assertIn(tag, tags)
@@ -569,32 +636,82 @@ class Phased(unittest.TestCase):
         self.assertTrue(states["hibernation_refused"])
         self.assertEqual(states["started_anyway_in_a_protected_session"]["discard"]["exit"], 0)
         self.assertTrue(states["ends_clean"])
+        self.assertTrue(states["windows_shut_down_itself"])
+        self.assertTrue(states["checklist_accepts_at_end"])
         self.assertNotIn("cleaning_start", states)
+        self.assertEqual(final["follows"]["start"], "state-resume")
+        self.assertFalse(final["follows_a_power_cut"])
+        # Every start: the end request and its answer kept; the early screen samples; devices compared.
+        for s in results["sessions"]:
+            if s.get("end") == "shutdown" and s.get("kind") == "native":
+                self.assertEqual(s["end_requests"][0], {"how": "shutdown", "at_s": 0.0, "exit": 0, "printed": ""}, s["tag"])
+            if s.get("hello"):
+                self.assertGreaterEqual(s["early_screens"]["samples"], 1, s["tag"])
+                self.assertEqual(s["early_screens"]["repair_screens"], [], s["tag"])
+                self.assertTrue((run.out / "sessions" / s["tag"] / "early-screens.jsonl").exists(), s["tag"])
+        sessions = {s["tag"]: s for s in results["sessions"]}
+        self.assertEqual(sessions["native-1"]["facts"]["devices_changes"]["present_since"], "native-0b")
+        self.assertEqual(sessions["native-1"]["facts"]["devices_changes"]["known_since"], "guest-1")
+        self.assertNotIn("pnp_events", sessions["native-1"]["facts"])
+        for tag in ("native-0", "native-final"):
+            self.assertEqual(sessions[tag]["facts_late"]["devices_changes"]["present_added"], [], tag)
+            self.assertTrue((run.out / "facts" / f"{tag}-late.json").exists())
         self.assertEqual([e["how"] for e in run.lines("ends") if e["machine"] in ("pc-state-fast", "pc-state-after-fast")],
                          ["shutdown /s /hybrid /t 0", "shutdown /h"])
 
         # Boot state after every start, attributed to that start; the manifests in their own files only.
         snapshots = results["boot_state"]
+        written = "TUR wrote the guest's variables (before guest-1)"
         self.assertEqual([e["after"] for e in snapshots],
-                         ["installation", "native-0"] + trips + ["state-prepare", "state-fast", "state-fast-anyway",
-                                                                 "state-after-fast", "state-resume", "native-final",
-                                                                 "guest-hv-basic", "guest-hv-full", "on-ahci",
-                                                                 "secure-boot-enforced"])
+                         ["installation", "native-0", "tur-entry-written", "native-0b", written] + trips
+                         + ["state-prepare", "state-fast", "state-fast-anyway", "state-after-fast", "state-resume",
+                            "native-final", "guest-hv-basic", "guest-hv-full", "on-ahci", "secure-boot-enforced"])
         by = {e["after"]: e for e in snapshots}
         self.assertEqual(by["native-0"]["since"], "installation")
+        # The guest's variables as TUR wrote them are the reference for guest-1 (run 48619184277 had none).
+        self.assertTrue(by[written]["guest_vars_only"])
+        self.assertEqual(by[written]["guest_vars_boot"]["boot_order"][0], "00D0")
+        self.assertEqual((by["guest-1"]["guest_vars_since"], by["guest-1"]["guest_vars_changed"]), (written, ["MTC"]))
+        # TUR's entry: written first by native0b, in place after every start that followed.
+        self.assertEqual(by["tur-entry-written"]["pc_vars_changed"], ["Boot00D0", "BootOrder"])
+        for after in ["tur-entry-written", "native-0b"] + trips + ["native-final"]:
+            self.assertEqual({k: by[after]["tur_entry"][k] for k in ("number", "exists", "same_value", "position")},
+                             {"number": "00D0", "exists": True, "same_value": True, "position": 0}, after)
+        self.assertNotIn("tur_entry", by["native-0"])
+        self.assertEqual(state["tur_entry"]["stage"], "in place for the trips")
+        native0b = results["scenarios"]["native0b"]
+        self.assertTrue(native0b["write"]["written"])
+        self.assertEqual(native0b["write"]["boot_order_after"], ["00D0", "0003", "0002", "0000"])
+        self.assertEqual(native0b["tur_entry_after"]["position"], 0)
+        self.assertTrue(native0b["result"].startswith("written, Windows started by itself with it"))
+        backup = pathlib.Path(state["tur_entry"]["backup"])
+        self.assertEqual(backup.parent, run.work / "vm")      # on the runner only, never under OUT
+        self.assertNotIn(b"Boot00D0".decode().encode("utf-16-le"), backup.read_bytes())
+        self.assertEqual([p for p in run.out.rglob("*") if p.suffix in (".fd", ".img")], [])
+        # The boot configuration's objects are compared too (the stand-in's list does not change here).
+        self.assertTrue(all(e.get("bcd_objects") == 2 for e in snapshots if e.get("since") and "esp_files" in e))
         self.assertEqual(by["guest-3"]["since"], "native-2")
         self.assertEqual((by["native-2"]["pc_vars_changed"], by["native-2"]["guest_vars_changed"]), (["MTC"], []))
         self.assertEqual((by["guest-2"]["pc_vars_changed"], by["guest-2"]["guest_vars_changed"]), ([], ["MTC"]))
         self.assertEqual((by["guest-hv-full"]["guest_vars_changed"], by["guest-hv-full"]["session_vars_changed"]),
                          ([], ["MTC"]))                     # a protected session writes only its own copy
-        self.assertTrue(all(e.get("esp_changed") == [] for e in snapshots[1:]))
+        self.assertTrue(all(e.get("esp_changed") == [] for e in snapshots[1:] if not e.get("guest_vars_only")))
         self.assertTrue(all(read["live"] == 0 for read in run.lines("esp_reads")))   # never with a machine running
         files = sorted((run.out / "boot-state").glob("*.json"))
         self.assertEqual(len(files), len(snapshots))
         self.assertTrue(all("bootmgfw.efi" in f.read_text() for f in files))
         for name in ("results.json", "results.md"):
-            self.assertNotIn("bootmgfw.efi", (run.out / name).read_text(), name)
+            # The manifests (forward slashes, as the launcher lists files) are never in the results.
+            self.assertNotIn("EFI/Microsoft/Boot/bootmgfw.efi", (run.out / name).read_text(), name)
         markdown = (run.out / "results.md").read_text()
+        # Every table row has as many cells as its header (the start table gained and lost columns).
+        for block in markdown.split("\n\n"):
+            rows = [line for line in block.splitlines() if line.startswith("| ")]
+            if len(rows) > 1:
+                self.assertEqual({len(re.split(r"(?<!\\)\|", r)) for r in rows}, {len(re.split(r"(?<!\\)\|", rows[0]))},
+                                 rows[0][:80])
+        self.assertNotIn("Device-install events", markdown)
+        self.assertIn("Boot00D0 1 of 4", markdown)
         for heading in ("## Phases (one workflow step each)", "## The host while the phases ran",
                         "## Round trips (H1)", "## Boot state after each start", "## Windows' own boot records (H10)"):
             self.assertIn(heading, markdown)
@@ -602,7 +719,7 @@ class Phased(unittest.TestCase):
 
         # Windows' boot records: kept running where H10 compares them; the others say why they have none.
         records = {r["start"]: r for r in final["boot_records_by_start"]}
-        for tag in ("native-0", "native-5", "native-final"):
+        for tag in ("native-0", "guest-2", "native-2", "native-5", "native-final"):     # guest-2, native-2: H10
             self.assertEqual(records[tag].get("boot_ms"), "50000", tag)
         self.assertTrue(records["native-1"]["none"].startswith("none: the start was ended"))
         self.assertTrue(records["state-fast-anyway"]["none"].startswith("a protected session"))
@@ -745,7 +862,7 @@ class Phased(unittest.TestCase):
         for name in ("install", "native0", "trip-1", "trip-2", "trip-3", "final"):
             self.assertEqual(run.phase(name), 0)
         results = run.results()
-        changed = {e["after"]: e.get("esp_changed") for e in results["boot_state"]}
+        changed = {e["after"]: e.get("esp_changed") for e in results["boot_state"] if not e.get("guest_vars_only")}
         self.assertEqual(changed, {"installation": None, "native-0": [], "guest-1": [], "native-1": [], "guest-2": [],
                                    "native-2": ["EFI/Microsoft/Boot/BCD"], "guest-3": [], "native-3": [],
                                    "native-final": []})
@@ -838,6 +955,203 @@ class Phased(unittest.TestCase):
         self.assertEqual([(p["pid"], p["what"], p["found_by"]) for p in left["processes"]], [(pid, "qemu", "pid file")])
         self.assertEqual(run.lines("killed"), [pid])
 
+    # -- phase native0b: TUR's firmware entry and its safety net --------------------------------
+
+    def test_windows_puts_its_entry_ahead_of_turs(self):
+        # The stand-in Windows of native-1 does what native-2 of run 48619184277 did: a further "Windows Boot
+        # Manager", first. Every snapshot after says where TUR's entry stands.
+        run = self.make({"windows_entry_first": ["pc-native-1"]})
+        for name in ("install", "native0", "native0b", "trip-1", "trip-2"):
+            self.assertEqual(run.phase(name), 0)
+        by = {e["after"]: e for e in run.results()["boot_state"]}
+        self.assertEqual(by["native-0b"]["tur_entry"]["position"], 0)
+        self.assertEqual(by["guest-1"]["tur_entry"]["position"], 0)
+        moved = by["native-1"]["tur_entry"]
+        self.assertEqual((moved["exists"], moved["same_value"], moved["position"], moved["of"]), (True, True, 1, 5))
+        self.assertEqual(moved["first"], "00D1 Windows Boot Manager")
+        self.assertEqual(by["native-1"]["pc_vars_boot_after"]["boot_order"][:2], ["00D1", "00D0"])
+        self.assertEqual(by["native-2"]["tur_entry"]["position"], 1)
+        self.assertIn("Boot00D0 2 of 5; first: 00D1 Windows Boot Manager", (run.out / "results.md").read_text())
+
+    def test_native0b_that_fails_puts_the_store_back(self):
+        run = self.make({"never_ready": ["pc-native-0b"]})
+        for name in ("install", "native0", "native0b", "trip-1"):
+            self.assertEqual(run.phase(name), 0)
+        results, state = run.results(), run.state()
+        native0b = results["scenarios"]["native0b"]
+        self.assertTrue(native0b["write"]["written"])
+        self.assertEqual(native0b["restore"]["why"], "native-0b did not reach the agent")
+        self.assertTrue(native0b["restore"]["restored"])
+        self.assertTrue(native0b["result"].endswith("the trips run without the entry"))
+        self.assertIsNotNone(native0b["verify_start"]["start_to_agent_s"])
+        self.assertEqual(state["tur_entry"]["stage"], "restored")
+        self.assertTrue(state["windows_ok"])
+        self.assertIsNotNone(native0b["no_agent"])
+        from dualrunlib import ovmfvars
+        current = ovmfvars.current((run.work / "vm" / "vars-pc.fd").read_bytes())
+        self.assertNotIn("Boot00D0", current)
+        self.assertEqual(current["BootOrder"], bytes([3, 0, 2, 0, 0, 0]))
+        self.assertEqual(results["phases"]["trip-1"]["status"], "ran")
+        by = {e["after"]: e for e in results["boot_state"]}
+        self.assertEqual(by["native-1"]["tur_entry"]["note"], "the harness removed it")
+        tags = [s["tag"] for s in results["sessions"]]
+        self.assertEqual(tags[:5], ["install", "native-0", "native-0b", "native-0b-restored", "guest-1"])
+
+    def test_native0b_and_its_verification_both_fail(self):
+        run = self.make({"never_ready": ["pc-native-0b", "pc-native-0b-restored"]})
+        for name in ("install", "native0", "native0b", "trip-1", "states", "final"):
+            self.assertEqual(run.phase(name), 0)
+        results = run.results()
+        self.assertFalse(run.state()["windows_ok"])
+        self.assertIn("Windows does not start by itself", results["scenarios"]["native0b"]["result"])
+        for name in ("trip-1", "states"):
+            self.assertEqual(results["scenarios"][name], {"not_run": "Windows no longer starts; see the earlier phases"})
+        self.assertEqual(results["phases"]["final"]["status"], "ran")
+
+    def test_native0b_entry_that_cannot_be_written(self):
+        # The stand-in PC's store is full after native-0: the writer refuses, nothing is started, the store is as
+        # before, and the trips run without the entry.
+        run = self.make({"fill_store": ["pc-native-0"]})
+        for name in ("install", "native0", "native0b"):
+            self.assertEqual(run.phase(name), 0)
+        self.assertEqual((run.work / "vm" / "vars-pc.fd").read_bytes(),
+                         pathlib.Path(run.state()["tur_entry"]["backup"]).read_bytes())
+        self.assertEqual(run.phase("trip-1"), 0)
+        results = run.results()
+        native0b = results["scenarios"]["native0b"]
+        self.assertFalse(native0b["write"]["written"])
+        self.assertIn("full", native0b["write"]["error"])
+        self.assertNotIn("pc-native-0b", [m["name"] for m in run.lines("machines")])
+        self.assertEqual(run.state()["tur_entry"]["stage"], "not written")
+        self.assertEqual(results["phases"]["trip-1"]["status"], "ran")
+
+    def test_native0b_stopped_from_outside_is_put_back_by_the_next_phase(self):
+        run = self.make({"die_on_start": ["pc-native-0b"]})
+        for name in ("install", "native0"):
+            self.assertEqual(run.phase(name), 0)
+        self.assertEqual(run.phase("native0b"), 1)                 # the process is gone, no cleanup ran
+        self.assertEqual(run.state()["tur_entry"]["stage"], "starting")
+        self.assertEqual(run.phase("trip-1"), 0)
+        results = run.results()
+        restored = results["phases"]["trip-1"]["tur_entry_restored"]
+        self.assertTrue(restored["restored"])
+        self.assertIn("phase native0b did not finish (stage starting)", restored["why"])
+        self.assertEqual(results["scenarios"]["native0b"]["restored_by_a_later_phase"], restored)
+        from dualrunlib import ovmfvars
+        self.assertNotIn("Boot00D0", ovmfvars.current((run.work / "vm" / "vars-pc.fd").read_bytes()))
+
+    # -- ends: every answer kept; the power button before the power cut ---------------------
+
+    def test_shutdown_without_effect_then_the_power_button(self):
+        # As state-resume of run 48619184277: `shutdown` answers, Windows stays up. Now: the probe sees no sign,
+        # Windows' own record is read, the power button follows, and Windows obeys it.
+        run = self.make({"shutdown_ignored": ["pc-native-0"]})
+        for name in ("install", "native0"):
+            self.assertEqual(run.phase(name), 0)
+        native = {s["tag"]: s for s in run.results()["sessions"]}["native-0"]
+        self.assertEqual([r["how"] for r in native["end_requests"]], ["shutdown", "powerdown"])
+        self.assertEqual(native["end_requests"][0]["exit"], 0)
+        self.assertEqual(native["end_requests"][1]["step"], "the power button after the request")
+        probe = native["end_probe"]
+        self.assertEqual((probe["agent_answers"], probe["screen_says_going_down"], probe["going_down"]),
+                         (True, False, False))
+        self.assertIn("events", probe["windows_recorded_since_request"])
+        self.assertTrue(native["power_button_after_request"]["obeyed"])
+        self.assertNotIn("forced_off", native)
+        self.assertEqual(run.state()["last_end"]["forced_off"], False)
+
+    def test_a_sign_of_going_down_is_given_its_time_first(self):
+        # The screen says Windows is going down: the wait goes on to the request's own limit (here 1.5 s for
+        # 420 s), and only then the power button.
+        run = self.make({"shutdown_ignored": ["pc-native-0"], "screen_text": {"pc-native-0": "Shutting down"},
+                         "end_timeout": 1.5})
+        for name in ("install", "native0"):
+            self.assertEqual(run.phase(name), 0)
+        native = {s["tag"]: s for s in run.results()["sessions"]}["native-0"]
+        self.assertEqual((native["end_probe"]["screen_says_going_down"], native["end_probe"]["going_down"]), (True, True))
+        self.assertTrue(native["end_probe"]["agent_answers"])        # the stand-in's agent still answers
+        self.assertGreaterEqual(native["power_button_after_request"]["pressed_after_s"], 1.4)
+        self.assertTrue(native["power_button_after_request"]["obeyed"])
+
+    def test_power_cut_is_last_and_final_says_it_follows_one(self):
+        run = self.make({"shutdown_ignored": ["pc-native-0"], "power_button_ignored": ["pc-native-0"]})
+        for name in ("install", "native0", "final"):
+            self.assertEqual(run.phase(name), 0)
+        results = run.results()
+        native = {s["tag"]: s for s in results["sessions"]}["native-0"]
+        self.assertEqual([r["how"] for r in native["end_requests"]], ["shutdown", "powerdown", "power cut"])
+        self.assertFalse(native["power_button_after_request"]["obeyed"])
+        self.assertIn("forced_off", native)
+        self.assertTrue(any(s["tag"] == "did-not-stop" for s in run.lines("screens")))
+        final = results["scenarios"]["final"]
+        self.assertTrue(final["follows_a_power_cut"])
+        self.assertEqual(final["follows"]["start"], "native-0")
+
+    def test_states_forced_off_runs_the_cleaning_start(self):
+        run = self.make({"shutdown_ignored": ["pc-state-resume"], "power_button_ignored": ["pc-state-resume"]})
+        for name in ("install", "native0", "states", "final"):
+            self.assertEqual(run.phase(name), 0)
+        results = run.results()
+        states = results["scenarios"]["states"]
+        # Windows did not shut down by itself (and the stand-in's disk still holds its hibernation, so the
+        # check-list refuses too): not clean, so the cleaning start runs, recorded as such.
+        self.assertEqual((states["windows_shut_down_itself"], states["checklist_accepts_at_end"]), (False, False))
+        self.assertEqual(states["forced_off"], ["state-resume"])
+        self.assertEqual(states["ends"][-1]["start"], "state-resume")
+        self.assertTrue(states["ends"][-1]["forced_off"])
+        self.assertTrue(states["ends"][-1]["no_sign_of_going_down"])
+        self.assertIn("forced off: state-resume", states["cleaning_start"]["why"])
+        self.assertEqual(states["after_cleaning"], {"windows_shut_down_itself": True, "checklist_accepts_at_end": True})
+        self.assertTrue(states["ends_clean"])
+        clean = {s["tag"]: s for s in results["sessions"]}["state-clean"]
+        self.assertTrue(clean["purpose"].startswith("cleaning start before final"))
+        final = results["scenarios"]["final"]
+        self.assertEqual(final["follows"]["start"], "state-clean")
+        self.assertFalse(final["follows_a_power_cut"])
+
+    # -- early screens, devices, the boot configuration --------------------------------------
+
+    def test_a_repair_screen_in_the_first_seconds_meets_the_kill(self):
+        run = self.make({"screen_text": {"pc-native-1": "Preparing Automatic Repair",
+                                         "guest-guest-1": "Scanning and repairing drive (C:): 12% complete"}})
+        for name in ("install", "native0", "native0b", "trip-1"):
+            self.assertEqual(run.phase(name), 0)
+        trip = run.results()["scenarios"]["trip-1"]
+        self.assertEqual(trip["h1"]["repair_or_recovery_screens_seen"], ["disk-repair", "recovery"])
+        self.assertTrue(trip["h1"]["kill_criterion_met"])
+        self.assertEqual(trip["native"]["early_screens"]["repair_screens"][0]["name"], "recovery")
+        self.assertEqual(trip["guest"]["repair_screens_seen"], ["disk-repair"])
+        lines = (run.out / "sessions" / "native-1" / "early-screens.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(lines[0])["repair"], "recovery")
+        self.assertEqual(list(run.out.rglob("*.png")), [])             # no picture kept by the early samples
+        # A disk repair alone is recorded, not a kill.
+        run2 = self.make({"screen_text": {"guest-guest-1": "Scanning and repairing drive (C:)"}})
+        for name in ("install", "native0", "trip-1"):
+            self.assertEqual(run2.phase(name), 0)
+        self.assertFalse(run2.results()["scenarios"]["trip-1"]["h1"]["kill_criterion_met"])
+
+    def test_devices_and_boot_configuration_compared_start_by_start(self):
+        added = "VMBUS\\{F8615163-DF3E-46C5-913F-F2D2F965ED0E}\\1"
+        run = self.make({"device_added": {"guest-guest-1": added}, "bcd_object_after": "guest-guest-1",
+                         "late_device": "ACPI\\LATE0001\\0"})
+        for name in ("install", "native0", "trip-1"):
+            self.assertEqual(run.phase(name), 0)
+        results = run.results()
+        sessions = {s["tag"]: s for s in results["sessions"]}
+        guest = sessions["guest-1"]["facts"]["devices_changes"]
+        self.assertEqual(guest["known_since"], "native-0")
+        self.assertEqual(guest["known_added"], [f"{added} (System: new)"])
+        self.assertEqual(guest["known_gone"], [])
+        self.assertNotIn("present_since", guest)               # the first guest start: no guest before it
+        native = sessions["native-1"]["facts"]["devices_changes"]
+        self.assertEqual((native["known_added"], native["present_since"]), ([], "native-0"))
+        self.assertIn("ACPI\\LATE0001\\0 (System: late)", sessions["native-0"]["facts_late"]["devices_changes"]["present_added"])
+        self.assertIn("+1 / -0", (run.out / "results.md").read_text())
+        by = {e["after"]: e for e in results["boot_state"]}
+        self.assertEqual(by["guest-1"]["bcd_added"], ["{11111111-0000-0000-0000-000000000001} 101fffff Windows Boot Manager"])
+        self.assertEqual(by["guest-1"]["bcd_firmware_display_order_after"][0], "{11111111-0000-0000-0000-000000000001}")
+        self.assertNotIn("bcd_added", by["native-1"])
+
     def test_remoteapp_is_never_run(self):
         run = self.make()
         self.assertEqual(run.phase("install"), 0)
@@ -877,6 +1191,165 @@ class PreviousEnd(unittest.TestCase):
         self.assertEqual(experiment.previous_end({"boot": boot, "events": older + [restart, clean] + early_now})["verdict"],
                          "clean, asked: restart")
         self.assertTrue(experiment.previous_end({"events": []})["verdict"].startswith("not known"))
+
+
+class PreviousEndRealRecords(unittest.TestCase):
+    """previous_end against Windows' own end records of run 48619184277 (ci/fixtures)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import experiment
+        cls.ex = experiment
+        cls.records = json.loads(FIXTURES.read_text())["records"]
+
+    def read(self, tag):
+        record = self.records[tag]
+        return self.ex.previous_end(record, now=self.ex.parse_utc(record["now"]))
+
+    def test_after_a_full_shutdown_by_shutdown_exe(self):
+        reading = self.read("native-1")
+        self.assertEqual(reading["verdict"], "clean, asked: shut down")       # was "clean, asked: other"
+        self.assertEqual(reading["this_start"], "start")
+        self.assertIn("shutdown.exe", reading["requested"][0])
+
+    def test_after_the_fast_startup_shutdown(self):
+        reading = self.read("state-after-fast")
+        self.assertEqual(reading["this_start"], "resume from Fast Startup (boot type 0x1)")
+        self.assertEqual(reading["verdict"], "Fast Startup shutdown, asked: power off")
+        self.assertEqual(reading["boot_type"], "The boot type was 0x1.")
+        self.assertTrue(reading["sleep_recorded"])
+        self.assertFalse(reading["clean_stop_recorded"])
+
+    def test_after_hibernation(self):
+        reading = self.read("state-resume")
+        self.assertEqual(reading["this_start"], "resume from hibernation (boot type 0x2)")
+        self.assertEqual(reading["verdict"], "hibernation")
+        self.assertEqual(reading["requested"], [])
+        self.assertEqual(reading["boot_type"], "The boot type was 0x2.")
+
+    def test_after_the_power_cut(self):
+        reading = self.read("native-final")
+        self.assertEqual(reading["verdict"], "unexpected: EventLog/6008, Kernel-Power/41")
+        self.assertEqual(reading["requested"], [])     # run 48619184277 quoted the Fast Startup request here
+        self.assertEqual(reading["this_start"], "start")
+
+    def test_events_after_the_reading_are_dropped(self):
+        for tag in self.records:
+            reading = self.read(tag)
+            self.assertTrue(any("2026-12-11T02:53:14" in e for e in reading["dropped_as_after_reading"]), tag)
+        # Without the moment of reading, the Setup-era start dated after the run is the newest start: the
+        # resume is then read wrongly, which is why the moment is read with the record (END_REASONS' `now`).
+        record = self.records["state-resume"]
+        blind = self.ex.previous_end({"boot": record["boot"], "events": record["events"]})
+        self.assertNotEqual(blind["verdict"], "hibernation")
+        self.assertTrue(blind["this_start"].startswith("start (its own record not found"))
+
+    def test_request_kinds(self):
+        kind = self.ex.request_kind
+        self.assertEqual(kind("The process C:\\WINDOWS\\system32\\shutdown.exe (PC) has initiated the shutdown of "
+                              "computer PC on behalf of user PC\\tester ... Shutdown Type: shutdown Comment:"), "shut down")
+        self.assertEqual(kind("... winlogon.exe ... has initiated the power off of computer ... Shutdown Type: power off"),
+                         "power off")
+        self.assertEqual(kind("... TrustedInstaller.exe has initiated the restart of computer ... Shutdown Type: restart"),
+                         "restart")
+        self.assertEqual(kind("something else"), "other")
+
+
+class TurEntry(unittest.TestCase):
+    """write_tur_entry and tur_entry_status on a real-format store (make_store)."""
+
+    def setUp(self):
+        import experiment
+        self.ex = experiment
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="tur-entry-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.store = self.tmp / "vars.fd"
+        self.store.write_bytes(make_store())
+
+    def test_written_first_and_read_back(self):
+        from dualrunlib import ovmfvars
+        before = self.store.read_bytes()
+        record = self.ex.write_tur_entry(self.store, ESP)
+        self.assertTrue(record["written"], record)
+        self.assertEqual((record["number"], record["boot_order_before"], record["boot_order_after"]),
+                         ("00D0", ["0003", "0002", "0000"], ["00D0", "0003", "0002", "0000"]))
+        entries = ovmfvars.boot_entries(self.store.read_bytes())["entries"]
+        self.assertEqual(entries["00D0"], {"description": "Fedora", "path": f"HD(1,GPT,{ESP['part_guid']})/"
+                                                                          "\\EFI\\Microsoft\\Boot\\bootmgfw.efi"})
+        old, new = ovmfvars.current(before), ovmfvars.current(self.store.read_bytes())
+        self.assertEqual({k for k in new if new[k] != old.get(k)}, {"Boot00D0", "BootOrder"})
+        status = self.ex.tur_entry_status(self.ex.Experiment.vars_digest(self.store), dict(record, stage="written"))
+        self.assertEqual({k: status[k] for k in ("exists", "same_value", "position", "of", "first")},
+                         {"exists": True, "same_value": True, "position": 0, "of": 4, "first": "00D0 Fedora"})
+        self.assertFalse((self.tmp / "vars.fd.new").exists())
+
+    def test_a_full_store_is_left_as_it_was(self):
+        from dualrunlib import ovmfvars
+        data = bytearray(self.store.read_bytes())
+        try:
+            for n in range(10000):
+                ovmfvars.set_variable(data, f"FILL{n}", b"\0" * 256)
+        except ovmfvars.VarsError:
+            pass
+        self.store.write_bytes(data)
+        record = self.ex.write_tur_entry(self.store, ESP)
+        self.assertFalse(record["written"])
+        self.assertIn("full", record["error"])
+        self.assertEqual(self.store.read_bytes(), bytes(data))
+        other = self.tmp / "not-a-store.fd"
+        other.write_bytes(b"\0" * 512)
+        self.assertIn("no variable store", self.ex.write_tur_entry(other, ESP)["error"])
+        self.assertEqual(other.read_bytes(), b"\0" * 512)
+
+    def test_a_bad_read_back_is_put_back(self):
+        original = self.store.read_bytes()
+        with mock.patch.object(self.ex, "verify_tur_entry", side_effect=[[], ["Boot00D0 is not first in BootOrder"]]):
+            record = self.ex.write_tur_entry(self.store, ESP)
+        self.assertFalse(record["written"])
+        self.assertTrue(record["put_back"])
+        self.assertIn("not as intended when read back", record["error"])
+        self.assertEqual(self.store.read_bytes(), original)
+
+    def test_status_when_windows_renumbers_or_drops_it(self):
+        digest = {"boot": {"boot_order": ["0001", "0003"], "entries": {
+            "0001": {"description": "Windows Boot Manager"}, "0003": {"description": "Windows Boot Manager"},
+            "0004": {"description": "Fedora"}}}, "variables": {"Boot0001": "a", "Boot0003": "b", "Boot0004": "c"}}
+        status = self.ex.tur_entry_status(digest, {"number": "00D0", "value_sha256": "c", "description": "Fedora"})
+        self.assertEqual((status["exists"], status["position"], status["same_description_also_in"]),
+                         (False, None, ["0004"]))
+        self.assertIsNone(self.ex.tur_entry_status(digest, None))
+        self.assertIsNone(self.ex.tur_entry_status({"error": "x"}, {"number": "00D0"}))
+
+
+class BootConfiguration(unittest.TestCase):
+    """dualrunlib/bcd: element values as text, and the listing the boot-state snapshot keeps."""
+
+    def test_elements_and_listing(self):
+        from dualrunlib import bcd
+        utf16 = lambda text: text.encode("utf-16-le").hex()
+        self.assertEqual(bcd.element_text("12000004", utf16("Windows Boot Manager\0")), "Windows Boot Manager")
+        order = utf16("{9DEA862C-5CDD-4E70-ACC1-F32B344D4795}\0{11111111-0000-0000-0000-000000000001}\0\0")
+        self.assertEqual(bcd.element_text("24000001", order),
+                         ["{9dea862c-5cdd-4e70-acc1-f32b344d4795}", "{11111111-0000-0000-0000-000000000001}"])
+        self.assertIsNone(bcd.element_text("25000004", "1e00000000000000"))      # an integer: not text
+        self.assertIsNone(bcd.element_text("zz", "00"))
+        store = {"objects": {
+            bcd.FWBOOTMGR: {"_type": "10100001", "24000001": order},
+            bcd.BOOTMGR: {"_type": "10100002", "12000004": utf16("Windows Boot Manager\0")},
+            "{11111111-0000-0000-0000-000000000001}": {"_type": "101fffff", "12000004": utf16("Fedora\0")}},
+            "resume_pending": False, "hive_sequence": [5, 5]}
+        listing = bcd.listing(store)
+        self.assertEqual(listing["firmware_display_order"][1], "{11111111-0000-0000-0000-000000000001}")
+        self.assertIsNone(listing["bootmgr_display_order"])
+        self.assertEqual(listing["objects"]["{11111111-0000-0000-0000-000000000001}"],
+                         {"type": "101fffff", "type_name": None, "description": "Fedora"})
+        self.assertEqual(listing["objects"][bcd.BOOTMGR]["type_name"], "Windows boot manager")
+        import experiment
+        diff = experiment.Experiment.bcd_diff(listing, dict(listing, firmware_display_order=list(reversed(
+            listing["firmware_display_order"]))))
+        self.assertEqual((diff["bcd_objects"], "bcd_added" in diff), (3, False))
+        self.assertEqual(diff["bcd_firmware_display_order_after"][0], "{11111111-0000-0000-0000-000000000001}")
+        self.assertEqual(experiment.Experiment.bcd_diff(None, listing), {"bcd_compared": False})
 
 
 class Priority(unittest.TestCase):
@@ -956,7 +1429,7 @@ class Preflight(unittest.TestCase):
         import heartbeat
         import preflight
         blank = self.tmp / "blank.fd"
-        blank.write_bytes(b"\0" * 4096)
+        blank.write_bytes(make_store())
         started = []
 
         class FakeMachine:
@@ -1006,6 +1479,30 @@ class Preflight(unittest.TestCase):
             record = preflight.check_qemu(work, out)
         self.assertTrue(record["ok"], record)
         by = {m.name.replace("preflight-qemu-", ""): m.cfg for m in started}
+        # TUR's entry (phase native0b) in a blank copy of the template, read back, and the stand-in PC started
+        # once with that store, as a native start (no CD drives, its own TPM).
+        tur = record["tur_entry"]
+        self.assertTrue(tur["written"], tur)
+        self.assertEqual((tur["number"], tur["boot_order_after"][0]), ("00D0", "00D0"))
+        self.assertEqual((tur["after_the_firmware_ran"]["exists"], tur["after_the_firmware_ran"]["position"]), (True, 0))
+        native = by["pc-tur-entry"]
+        self.assertNotIn("cdroms", native)
+        self.assertNotIn("bootindex", native["disk"])
+        self.assertEqual((native["cpus"], native["memory_mb"], native["identity"]),
+                         (experiment.PC_CPUS, experiment.PC_MEMORY_MB, experiment.PC_IDENTITY))
+        self.assertTrue(next(m for m in started if m.name.endswith("pc-tur-entry")).tpm.name == "tpm-pc")
+        # A template the writer cannot change fails the check (before the download, not after the installation).
+        blank.write_bytes(b"\0" * 4096)
+        with mock.patch.object(preflight.qemu, "firmware",
+                               lambda: {"code": "/x/code.fd", "vars_blank": str(blank), "vars_enrolled": None}), \
+             mock.patch.object(preflight, "Machine", FakeMachine), \
+             mock.patch.object(preflight, "run_text", lambda *a: 'name "hv-balloon"\n'), \
+             mock.patch.object(preflight.subprocess, "run", fake_run), \
+             mock.patch.object(preflight.time, "sleep", lambda s: None):
+            failed = preflight.check_qemu(work, out)
+        self.assertFalse(failed["ok"])
+        self.assertIn("TUR's firmware entry: not written", failed["error"])
+        blank.write_bytes(make_store())
         self.assertEqual((by["install"]["cpus"], by["install"]["memory_mb"]), (experiment.PC_CPUS, experiment.PC_MEMORY_MB))
         for name in ("guest-plain", "guest-hv-full-layer", "guest-ahci-layer"):
             self.assertEqual((by[name]["cpus"], by[name]["memory_mb"]),
@@ -1094,7 +1591,7 @@ class Workflow(unittest.TestCase):
         all_sum = install + sum(experiment.PHASE_MINUTES.values())
         self.assertEqual(default, "240")
         self.assertLessEqual(default_sum, int(default))
-        self.assertEqual(default_sum, 190)
+        self.assertEqual(default_sum, 208)
         self.assertLessEqual(all_sum, int(default))
         self.assertLessEqual(all_sum, max(int(b) for b in budgets))
         self.assertIn(str(all_sum if str(all_sum) in budgets else min(int(b) for b in budgets if int(b) >= all_sum)),

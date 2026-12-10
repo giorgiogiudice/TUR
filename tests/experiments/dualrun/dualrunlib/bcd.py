@@ -151,6 +151,49 @@ def read_store(data: bytes) -> dict:
     return {"objects": objects, "resume_pending": resume, "hive_sequence": list(hive.sequence)}
 
 
+FWBOOTMGR = "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}"
+DISPLAY_ORDER = "24000001"
+DESCRIPTION = "12000004"
+# Object types, from Microsoft's public description of the BCD WMI provider's BcdObject class. Other
+# types are reported by their number only.
+OBJECT_TYPES = {
+    "10100001": "firmware boot manager", "10100002": "Windows boot manager", "10200003": "Windows boot loader",
+    "10200004": "Windows resume application", "10200005": "Windows memory tester",
+}
+
+
+def element_text(element: str, value_hex: str):
+    """A string element (class 2) or an object element (class 3) as text, an object list (class 4) as a
+    list of identifiers; None for any other class. The class is the element identifier's bits 24-27."""
+    try:
+        kind = (int(element, 16) >> 24) & 0xF
+        raw = bytes.fromhex(value_hex)
+    except ValueError:
+        return None
+    text = raw.decode("utf-16-le", "replace")
+    if kind in (2, 3):
+        return text.split("\0", 1)[0]
+    if kind == 4:
+        return [part.lower() for part in text.split("\0") if part]
+    return None
+
+
+def listing(store: dict) -> dict:
+    """Every object of the store by identifier, with its type and description, and the display orders of
+    the firmware boot manager and of Windows' boot manager: what the boot-state snapshot keeps (small)."""
+    objects = {}
+    for guid, elements in sorted(store["objects"].items()):
+        description = element_text(DESCRIPTION, elements[DESCRIPTION]) if DESCRIPTION in elements else None
+        kind = elements.get("_type")
+        objects[guid] = {"type": kind, "type_name": OBJECT_TYPES.get(kind or ""),
+                         "description": (description or "")[:80] or None}
+    orders = {}
+    for name, guid in (("firmware_display_order", FWBOOTMGR), ("bootmgr_display_order", BOOTMGR)):
+        value = store["objects"].get(guid, {}).get(DISPLAY_ORDER)
+        orders[name] = element_text(DISPLAY_ORDER, value) if value is not None else None
+    return {"objects": objects, **orders, "hive_sequence": store["hive_sequence"]}
+
+
 def summary(store: dict) -> dict:
     """What is worth logging: no device blobs, only small elements of the boot manager."""
     manager = store["objects"].get(BOOTMGR, {})

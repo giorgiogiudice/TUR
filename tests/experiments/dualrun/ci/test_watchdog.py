@@ -168,6 +168,69 @@ class Decide(unittest.TestCase):
             self.assertIsNone(watchdog.classify(text), text)
 
 
+class EarlyScreens(unittest.TestCase):
+    """The early screen samples: what counts as a repair or recovery screen, and what is kept."""
+
+    def test_repair_screens(self):
+        cases = {
+            "Preparing Automatic Repair": "recovery",
+            "Automatic Repair Your PC did not start correctly Advanced options": "recovery",
+            "Recovery Your PC/Device needs to be repaired Error code: 0xc000000f": "recovery",
+            "Windows Boot Manager Windows failed to start. A recent hardware or software change": "recovery",
+            "Choose an option Continue Troubleshoot Turn off your PC": "recovery",
+            "Your PC ran into a problem and needs to restart. Stop code: INACCESSIBLE BOOT DEVICE": "stop-error",
+            "Windows Resume Loader Continue with system restart Delete restoration data": "resume-failed",
+            "Scanning and repairing drive (C:): 34% complete": "disk-repair",
+            "Undoing changes made to your computer": "undoing-changes",
+        }
+        for text, name in cases.items():
+            self.assertEqual(watchdog.repair_match(text), name, text)
+        for text in ("", None, "Recycle Bin", "Welcome", "Getting devices ready", "Shutting down", "UEFI QEMU NVMe",
+                     "Hi tester 7:42 Monday, December 10"):
+            self.assertIsNone(watchdog.repair_match(text), text)
+        self.assertEqual(watchdog.KILL_SCREENS, {"recovery", "stop-error", "resume-failed"})
+
+    def test_samples_keep_no_picture(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp)
+
+            class Machine:
+                started, clock, shots = 0.0, 0.0, 0
+                last_shot = {"grab_s": 0.05, "ocr_s": 0.8}
+
+                def __init__(self):
+                    self.out = out
+
+                def seconds(self):
+                    return self.clock
+
+                def screenshot(self, tag, keep=True):
+                    self.shots += 1
+                    path = out / f"screen-{self.shots:03d}-{tag}.png"
+                    path.write_bytes(b"picture %d" % (self.shots % 2))
+                    return path, "Preparing Automatic Repair" if self.shots == 3 else "Windows logo"
+
+            m = Machine()
+            early = watchdog.EarlyScreens(m)
+            taken = 0
+            for second in range(0, 120, 5):
+                m.clock = float(second)
+                early.next_at = 0.0                    # due by the clock of this test
+                if early.due():
+                    early.sample()
+                    taken += 1
+            self.assertEqual(taken, 18)                # 0 to 85 s, every 5 s; none at 90 s or after
+            self.assertEqual(list(out.glob("*.png")), [])
+            summary = early.summary()
+            self.assertEqual((summary["samples"], summary["from_s"], summary["to_s"], summary["distinct_screens"]),
+                             (18, 0.0, 85.0, 2))
+            self.assertEqual(summary["repair_screens"], [{"t": 10.0, "name": "recovery", "text": "Preparing Automatic Repair"}])
+            self.assertEqual((summary["ocr_s_max"], summary["ocr_s_mean"], summary["grab_s_max"]), (0.8, 0.8, 0.05))
+            self.assertEqual(len((out / "early-screens.jsonl").read_text().splitlines()), 18)
+            self.assertEqual(early.seconds_to_next(15), 15)          # the window is over: back to the usual wait
+
+
 class Medium(unittest.TestCase):
     FULL = "6b5d4b32" + "0" * 48 + "ede21c8e"
 

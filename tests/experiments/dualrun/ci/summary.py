@@ -60,13 +60,65 @@ def changes(entry: dict | None) -> str:
     for key, label in (("esp_added", "added"), ("esp_removed", "removed"), ("esp_changed", "changed")):
         if entry.get(key):
             parts.append(f"{label}: {', '.join(name.rsplit('/', 1)[-1] for name in entry[key])}")
+    for key, label in (("bcd_added", "BCD objects added"), ("bcd_removed", "BCD objects removed"),
+                       ("bcd_changed", "BCD objects changed")):
+        if entry.get(key):
+            parts.append(f"{label}: {len(entry[key])}")
+    if "bcd_firmware_display_order_after" in entry:
+        parts.append("BCD firmware display order changed")
     for store, label in (("pc_vars", "PC variables"), ("guest_vars", "guest variables"), ("session_vars", "session's own variables")):
         names = entry.get(f"{store}_changed")
         if names:
             parts.append(f"{label}: {', '.join(names[:8])}{' …' if len(names) > 8 else ''}")
         if f"{store}_boot_after" in entry:
             parts.append(f"{label}: boot entries changed")
+    if entry.get("guest_vars_only"):
+        return "reference for the guest's variables (" + (" ".join(
+            (entry.get("guest_vars_boot") or {}).get("boot_order") or []) or "no BootOrder") + ")"
     return "; ".join(parts) or "nothing"
+
+
+def tur_entry(entry: dict | None) -> str:
+    """Where TUR's entry stands in the PC's BootOrder after a start (phase native0b on)."""
+    status = (entry or {}).get("tur_entry")
+    if not status:
+        return ""
+    if not status.get("exists"):
+        return f"Boot{status.get('number')} GONE" + (f" ({status['note']})" if status.get("note") else "")
+    position = status.get("position")
+    where = "not in BootOrder" if position is None else f"{position + 1} of {status.get('of')}"
+    return (f"Boot{status.get('number')} {where}" + ("" if status.get("same_value") else ", value CHANGED")
+            + ("" if position == 0 else f"; first: {status.get('first')}"))
+
+
+def device_change(facts: dict) -> str | None:
+    """Known devices added and gone since the start before (the lists are in results.json)."""
+    changes = (facts or {}).get("devices_changes") or {}
+    if "known_added" not in changes:
+        return None
+    return f"+{len([d for d in changes['known_added'] if not d.startswith('...')])} / -{len([d for d in changes['known_gone'] if not d.startswith('...')])}"
+
+
+def early(s: dict) -> str | None:
+    screens = s.get("early_screens") or {}
+    if not screens:
+        return None
+    found = screens.get("repair_screens") or []
+    return f"{screens.get('samples')} to {screens.get('to_s')} s" + (
+        f"; REPAIR: {', '.join(sorted({r['name'] for r in found}))}" if found else "; none")
+
+
+def end_steps(s: dict) -> str:
+    """Every end request in order, with its time and answer."""
+    steps = []
+    for r in s.get("end_requests") or []:
+        answer = (f" exit {r['exit']}" if "exit" in r else "") + (f" ({r['answer']})" if r.get("answer") not in (None, "sent") else "") \
+            + (f" error: {r['error'][:60]}" if r.get("error") else "")
+        steps.append(f"{r.get('how')} at {r.get('at_s')} s{answer}")
+    probe = s.get("end_probe")
+    if probe:
+        steps.append(f"probe at {probe.get('at_s')} s: {'going down' if probe.get('going_down') else 'no sign'}")
+    return "; ".join(steps)
 
 
 def monitor_digest(out: pathlib.Path) -> list[str]:
@@ -151,22 +203,27 @@ def write(out: pathlib.Path) -> None:
             product.get("name"), product.get("uuid"), facts.get("licence_status"), facts.get("grace_minutes"),
             f"{facts.get('devices_present')}/{facts.get('devices_known')}" if facts else None,
             len(facts.get("devices_with_problems") or []) if facts else None,
-            sum((facts.get("pnp_events") or {}).values()) if facts else None,
+            device_change(facts),
+            early(s),
             s.get("tur_partition_unchanged"),
             (s.get("detach") or {}).get("partition_table", {}) and (s["detach"]["partition_table"] or {}).get("guest_changed_its_copy"),
             outside_writes(s),
             (s.get("previous_end") or {}).get("verdict") or (s.get("previous_end") or {}).get("error"),
             ("restarted, asked again" if s.get("restarted_instead") else "")
-            + ("; power button not obeyed" if s.get("power_button_not_obeyed_after_s") else ""),
+            + ("; power button not obeyed" if s.get("power_button_not_obeyed_after_s") else "")
+            + ("; power button after the request" if s.get("power_button_after_request") else ""),
+            end_steps(s),
             changes(s.get("boot_state_after")),
             priority(s),
         ])
     lines += table(["Start", "Kind", "Mode", "Identity", "TPM", "Enlightenments (asked: ran)", "Start to agent (s)", "Ended by", "End (s)", "Forced",
                     "Refusals", "Model reported", "UUID reported", "Licence status", "Grace (min)",
-                    "Devices present/known", "Devices with problems", "Device-install events",
+                    "Devices present/known", "Devices with problems", "Known devices +added/-gone",
+                    "Early screens (samples, repair)",
                     "TUR's partition unchanged", "Partition table written by guest",
                     "Writes outside Windows' partitions", "How the start before ended (Windows' record)",
-                    "End anomalies", "Boot state changed by this start", "QEMU nice (process), oom score"], rows)
+                    "End anomalies", "End requests (time, answer)", "Boot state changed by this start",
+                    "QEMU nice (process), oom score"], rows)
 
     trips = [(name, scenarios[name]) for name in scenarios if name.startswith("trip-")]
     if trips:
@@ -195,8 +252,10 @@ def write(out: pathlib.Path) -> None:
         lines += ["## Boot state after each start (EFI system partition, both firmware variable stores)", "",
                   "Each row is compared with the row before it, so every change belongs to exactly one start. "
                   "The manifests are in boot-state/ (one small file each), not here.", ""]
-        lines += table(["After", "Compared with", "Files on the partition", "What changed"],
-                       [[e.get("after"), e.get("since"), e.get("esp_files"), changes(e)] for e in boot_state])
+        lines += table(["After", "Compared with", "Files on the partition", "BCD objects", "What changed",
+                        "TUR's entry in the PC's BootOrder"],
+                       [[e.get("after"), e.get("since"), e.get("esp_files"), e.get("bcd_objects"), changes(e),
+                         tur_entry(e)] for e in boot_state])
 
     records = (scenarios.get("final") or {}).get("boot_records_by_start")
     if records:
