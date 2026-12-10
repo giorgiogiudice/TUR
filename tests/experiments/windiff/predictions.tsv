@@ -14,6 +14,12 @@
 # was corrected after that run (report section 21); its prediction stays
 # as it was, and the two file.set rows below were added with the
 # correction, before any run of it.
+# Run 48585448430 (10 December 2026, commit 0c37075, the corrected 0004
+# and 0005) judged every row below: 19 of 19 as predicted, none turned to
+# same without a prediction (windiff-report/summary.md; report section
+# 22.2). CopyFile-copies-attributes is now same (a=0x23); the two file.set
+# rows went from a=0x21 to a=0x27 and still differ. No row was changed
+# after that run; these comment lines are the only addition.
 fsbasic.rename.MoveFile-null-target	0001	same	N1
 fsbasic.rename.MoveFileEx-null-target-no-flags	0001	same	N1 (master's e=2: the file was already deleted)
 fsbasic.rename.listing-after-null-target	0001	same	N1

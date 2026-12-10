@@ -17,7 +17,8 @@ Before filing:
   terms named in `triage.tsv`. A duplicate may exist.
 - Run the minimal test yourself on the Windows and Wine versions you name.
   The values below are what the windiff check programs printed in run
-  48367695435 (9 December 2026) and again in run 48452232023 (10 December):
+  48367695435 (9 December 2026) and again in runs 48452232023 and
+  48585448430 (10 December):
   Windows Server 2025 Datacenter 24H2, build 26100.33828 (GitHub's
   `windows-latest`, NTFS); Wine 11.23 as Fedora 45 ships it (with Staging's
   patches) and Wine master `9f8c4ae4` (`wine-11.22`), 64-bit, prefix on
@@ -28,6 +29,11 @@ Before filing:
   in the run named. That test is part of a patch a language model wrote; do
   not attach it. The minimal test in the draft says the same thing in a
   few lines.
+- Status after run 48585448430 (report section 22): of the eight drafts,
+  six are confirmed by a conformance test (1, 2, 3, 6, 7, 8); draft 4 for
+  READONLY only, its HIDDEN half not yet seen; draft 5 not seen on its
+  own. After run 48452232023 it was five (1, 2, 3, 6, 7) and draft 4 for
+  READONLY.
 - Say how the difference was found. Suggested wording, to keep in every
   report: *"Found by an automated differential test that runs the same
   small program on Windows and on Wine (the TUR project's windiff
@@ -82,7 +88,8 @@ int main(void)
 
 Windows prints `= 0, error 3, file kept`; Wine prints `= 1, ..., file gone`.
 
-Confirmed by a conformance test in runs 48367695435 and 48452232023.
+Confirmed by a conformance test in runs 48367695435, 48452232023 and
+48585448430.
 
 ---
 
@@ -141,7 +148,8 @@ int main(void)
 
 Windows prints `SetEndOfFile = 0, error 5, size 10` three times.
 
-Confirmed by a conformance test in runs 48367695435 and 48452232023.
+Confirmed by a conformance test in runs 48367695435, 48452232023 and
+48585448430.
 
 ---
 
@@ -184,7 +192,8 @@ int main(void)
 
 Windows prints `= 1`; Wine prints `= 0, error 2`.
 
-Confirmed by a conformance test in runs 48367695435 and 48452232023.
+Confirmed by a conformance test in runs 48367695435, 48452232023 and
+48585448430.
 
 ---
 
@@ -206,12 +215,15 @@ info->FileAttributes`; in wine-9.0 it is not (two tags compared, not
 bisected). `SetFileAttributesW` adds `FILE_ATTRIBUTE_NORMAL` "to make sure
 it's not zero", which suggests the guard was meant to stay.
 
-Confirmed for READONLY by a conformance test in run 48452232023: after
-`SetFileTime` the source had 0x20 on unpatched Wine master (READONLY gone),
-and the test passed on Windows. HIDDEN and SYSTEM being cleared the same
-way follows from the code, **not yet seen**: in that test the file was
-read-only, and Wine had never stored HIDDEN on it (draft 8). The test
-below uses a separate hidden file, which is not read-only, for that half.
+Confirmed for READONLY by a conformance test in runs 48452232023 and
+48585448430: after `SetFileTime` the source had 0x20 on unpatched Wine
+master (READONLY gone), and the test passed on Windows. HIDDEN and SYSTEM
+being cleared the same way follows from the code, **not yet seen**: in
+that test the file was read-only, and unpatched Wine had never stored
+HIDDEN on it (draft 8); with TUR's patch, which fixes drafts 4, 5 and 8
+together, the source kept both bits, which does not separate this half.
+The test below uses a separate hidden file, which is not read-only, for
+that half.
 
 windiff check: `fsbasic.rename.CopyFile-copies-attributes` (Windows
 `a=0x23`, Wine `a=0x20`; this and draft 8 together).
@@ -270,7 +282,10 @@ was no HIDDEN to copy. The test below therefore copies a hidden file that
 is **not** read-only. What Windows prints for it was not measured (the
 windiff check copied a read-only hidden file); by the documentation it
 keeps HIDDEN. Run it on both before filing; file it if Wine prints 0x20
-for the copy and Windows 0x22.
+for the copy and Windows 0x22. Run 48585448430 did not settle it either:
+with TUR's patch, which changes this line and fixes drafts 4 and 8 at the
+same time, the copy of a read-only hidden source was 0x23 as on Windows,
+but no build had the other two fixes without this one.
 
 ```c
 #include <windows.h>
@@ -321,10 +336,16 @@ marks it `todo_wine` (`dlls/ntdll/tests/file.c`,
 `test_GetFinalPathNameByHandleW` in `dlls/kernel32/tests/file.c` (wine-11.23
 L5806-5807: the final path of a handle after `MoveFileW` renamed its file,
 both `todo_wine`). So this is known to Wine's developers by two tests; a
-bug for it may or may not exist. Confirmed by a conformance test in run
-48452232023 (it failed on unpatched Wine master and passed on Windows; the
-two `todo_wine` checks of `test_GetFinalPathNameByHandleW` passed once the
-fault was fixed). Applications that
+bug for it may or may not exist. Confirmed by a conformance test in runs
+48452232023 and 48585448430 (it failed on unpatched Wine master and passed
+on Windows; the two `todo_wine` checks of `test_GetFinalPathNameByHandleW`
+passed once the fault was fixed). Do not cite those two checks as Windows
+evidence: on GitHub's Windows runner they fail in every run, with or
+without the `todo_wine`, because they compare with `GetTempPathW`, which
+there returns the user folder in its 8.3 short form (`RUNNER~1`), while
+`GetFinalPathNameByHandleW` returns the long form (report section 22.4);
+the conformance test compares only the last path component, and the
+minimal test below is read by its last component too. Applications that
 follow a file across renames (editors, sync clients) get a stale path.
 
 windiff check: `fsbasic.rename.name-of-open-handle-after-rename` (Windows
@@ -384,8 +405,8 @@ literal `%` reach this function from `REG_EXPAND_SZ` registry values,
 shortcuts and installers.
 
 windiff checks: `proc.env.expand.double-percent-around`,
-`proc.env.expand.nested`. Confirmed by a conformance test in run
-48452232023 (the first two rows of the table: failed on unpatched Wine
+`proc.env.expand.nested`. Confirmed by a conformance test in runs
+48452232023 and 48585448430 (the first two rows of the table: failed on unpatched Wine
 master, passed on Windows; the other five rows passed on both).
 
 ```c
@@ -437,7 +458,16 @@ windiff checks: `fsbasic.attrs.file.set-0x7` (Windows `a=0x7`, Wine
 `a=0x21`), `fsbasic.attrs.file.set-0x7fffffff` (`a=0x1a3127` / `a=0x21`);
 together with draft 4 it makes `fsbasic.rename.CopyFile-copies-attributes`
 (`a=0x23` / `a=0x20`). Found in run 48452232023, when a fix for drafts 4
-and 5 alone did not make that check match.
+and 5 alone did not make that check match. Confirmed by a conformance test
+in run 48585448430: right after `SetFileAttributesA(READONLY | HIDDEN)` the
+file had 0x21 on unpatched Wine master and both bits on Windows (and on
+Wine with TUR's patch). The same run also shows the reverse case on
+unpatched Wine, in a generated sequence of file operations: a hidden file
+was given `SetFileAttributesW(name, FILE_ATTRIBUTE_READONLY)`, the call
+succeeded, and the file was still hidden afterwards (0x3 without ARCHIVE;
+sequence 12, set at step 286, read back at step 325 with only failed
+operations and a hard link to it in between, after that sequence had already diverged
+from Windows, so Windows' file there was another one; it printed 0x1).
 
 ```c
 #include <windows.h>
