@@ -4,7 +4,7 @@
 # The build half of the driver-synthesis test bench, in a Fedora 45
 # container (workflow exp-drvsynth, job "capture"):
 #
-#   docker run -v CHECKOUT:/src:ro -v WORK:/work -v CACHE:/cache fedora:45@sha256:... \
+#   docker run -e WINDOWS_BUILD -v CHECKOUT:/src:ro -v WORK:/work -v CACHE:/cache fedora:45@sha256:... \
 #       bash /src/tests/experiments/drvsynth/bench/ci-build.sh
 #
 # 1. The KMDF runtime of the windows-drivers experiment, reused unchanged:
@@ -13,11 +13,14 @@
 #    Microsoft's MIT-licensed source (build-wdf.sh). About 25 minutes, so
 #    what the next steps need is kept in /cache (the workflow caches it,
 #    keyed on those inputs) and rebuilt only when it is missing.
-# 2. The invented device's Windows driver and program
-#    (sealed/windows/build.sh), and the windows-drivers experiment's
-#    installer program twdinst.exe (tests/windows-drivers/build.sh).
+# 2. The device's Windows driver and program (WINDOWS_BUILD, from its
+#    manifest, relative to the device's sealed directory, which the
+#    workflow has put at tests/experiments/drvsynth/sealed/), and the
+#    windows-drivers experiment's installer program twdinst.exe
+#    (tests/windows-drivers/build.sh).
 #
-# Output: /work/artifact (everything the run needs), /work/build-evidence.
+# Output: /work/artifact (everything the run needs: the runtime, twdinst.exe
+# and every .sys, .inf and .exe the device's build wrote), /work/build-evidence.
 set -uo pipefail
 
 src=/src
@@ -67,21 +70,25 @@ else
     log "- KMDF runtime: built ($(stat -c %s "${runtime}/Wdf01000.sys") bytes) and cached"
 fi
 
-if bash "${src}/tests/experiments/drvsynth/sealed/windows/build.sh" /work/windows "${runtime}" \
+if bash "${src}/tests/experiments/drvsynth/sealed/${WINDOWS_BUILD:?}" /work/windows "${runtime}" \
     >"${ev}/build-windows.out" 2>&1; then
-    log "- qfdesk.sys and gadget.exe: built"
+    log "- the device's Windows driver and program: built"
 else
-    log "- qfdesk.sys / gadget.exe: **FAILED**"
+    log "- the device's Windows driver and program: **FAILED**"
 fi
 cat /work/windows/summary.txt >>"${summary}" 2>/dev/null
 bash "${src}/tests/windows-drivers/build.sh" /work/twd >"${ev}/build-twd.out" 2>&1 ||
     log "- tests/windows-drivers/build.sh reported a failure (only twdinst.exe is needed)"
 
-cp "${runtime}/Wdf01000.sys" "${runtime}"/wine-overlay/* /work/windows/qfdesk.sys /work/windows/qfdesk.inf \
-    /work/windows/gadget.exe /work/twd/twdinst.exe "${art}/" 2>/dev/null
+cp "${runtime}/Wdf01000.sys" "${runtime}"/wine-overlay/* /work/twd/twdinst.exe "${art}/" 2>/dev/null
+device_files=(/work/windows/*.sys /work/windows/*.inf /work/windows/*.exe)
+cp "${device_files[@]}" "${art}/" 2>/dev/null
 ls -l "${art}" | tee -a "${summary}"
 chmod -R a+rX "${art}" "${ev}" /cache 2>/dev/null
-for f in Wdf01000.sys ntoskrnl.exe wdfldr.sys wineusb.sys wineusb.so qfdesk.sys qfdesk.inf gadget.exe twdinst.exe; do
+for f in Wdf01000.sys ntoskrnl.exe wdfldr.sys wineusb.sys wineusb.so twdinst.exe; do
     [ -f "${art}/${f}" ] || { log "missing: ${f}"; exit 1; }
+done
+for kind in sys inf exe; do
+    compgen -G "/work/windows/*.${kind}" >/dev/null || { log "missing: the device's .${kind}"; exit 1; }
 done
 exit 0

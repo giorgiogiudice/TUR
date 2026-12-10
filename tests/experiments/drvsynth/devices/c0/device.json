@@ -1,0 +1,20 @@
+{
+  "$comment": "SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0. The bench's manifest of device c0, the stage B desk gadget (docs/reports/exp-drvsynth-1.md); its sealed material is already public, so it stays in plain text. Fields: bench/manifest.py.",
+  "id": "c0",
+  "vid_pid": "1209:000c",
+  "sealed": false,
+  "emulator": "emulator.py",
+  "capture_args": ["--firmware", "3.1.4", "--serial", "QF2-0A17C3", "--uptime-offset", "4242"],
+  "fresh_args": ["--firmware", "{fw}", "--serial", "QF2-{hex:3}", "--uptime-offset", "{int:0:229369}"],
+  "sessions": "sessions.py",
+  "windows_build": "windows/build.sh",
+  "scorer": "score.py",
+  "features": 18,
+  "suite": {
+    "reference": "reference/gadget.py",
+    "wrong-replay": "wrong/replay/gadget.py",
+    "wrong-quirks": "wrong/quirks/gadget.py"
+  },
+  "program": "gadget.py",
+  "timeline_noise_seed": null
+}
