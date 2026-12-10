@@ -3058,10 +3058,13 @@ button while locked, added to `states` or to the next trip plan.
 ### 5.20 The next run: what was implemented
 
 Arm A of 5.19 only; arm B is not built. Commits on branch `exp/dualrun`:
-`188dff8` (harness and tests) and `69606ee` (workflow), 11 December 2026.
+`188dff8` (harness and tests) and `69606ee` (workflow), 11 December 2026,
+then the lead's review: a restart inside a guest keeps the session's store
+(below), a guest reset in the checks before the download is a finding, and
+QEMU's control socket is connected as soon as it exists.
 Unit-tested with stand-ins, **not run**: no QEMU, no Windows, no OVMF was
 started for this. Suites: `watchdog` 24 (was 21), `heartbeat` 12, `cleanup`
-8, `phases` 69 (was 52), all passing; the synthetic job was not run (it
+8, `phases` 71 (was 52), all passing; the synthetic job was not run (it
 needs root, loop devices and device-mapper). TUR's real tool still writes
 nothing to a real PC's firmware: the mirror only reads the PC's variables
 and writes a store file of TUR's own.
@@ -3089,7 +3092,17 @@ and writes a store file of TUR's own.
   installation runs on the stand-in PC, and the existing "Windows started
   again instead of going down" path is the stand-in PC's). `qmp.py`,
   `ci/winvm.py`: QEMU's `SHUTDOWN` event is read after it exited
-  (`exit_reason`: `guest-reset` is a restart inside the guest).
+  (`exit_reason`, and the event's data verbatim in `exit_event`). The
+  reason string is from QEMU 8.2.2's own source (`qapi/run-state.json`:
+  `guest-reset`, "Guest reset request, and command line turns that into a
+  shutdown"; `system/runstate.c` passes the reset's cause into the shutdown
+  when `-no-reboot` is set). Only `guest-reset` starts a guest again; any
+  other reason (`guest-panic`, `host-signal`, …) is recorded verbatim in the
+  session (`qemu_exit_reason`, `qemu_exit_event`) and handled as before; a
+  power cut sends no event. The control socket is now connected as soon as
+  QEMU makes it, not 3 s after the start: a reset in the first seconds
+  reached no client before, and read as "QEMU did not start"; now such an
+  exit with `guest-reset` counts as a start that the guest reset at once.
 - `ci/experiment.py`:
   - **The guest's store rebuilt before every guest start** as the mirror:
     the firmware's blank template (or a session's own, as Microsoft's keys
@@ -3116,10 +3129,19 @@ and writes a store file of TUR's own.
   - **A guest that restarts itself**: under `-no-reboot` its QEMU ends with
     `SHUTDOWN` reason `guest-reset`. Recorded in `guest_restarted_itself`
     (when: before the agent, after it, or instead of obeying an end
-    request; after how many seconds; the entry the firmware had loaded; the
-    store against its mirror); the store is rebuilt with `BootNext`, the
-    same guest started again and, if it had been asked to end, asked again
-    (Windows' own record of why is read first, as for the installation). At
+    request; after how many seconds; QEMU's event verbatim; the entry the
+    firmware had loaded; the store against the session's mirror at that
+    moment; `BootNext` present or gone). **The store is kept**, as the
+    session left it, with whatever the firmware wrote into it: a store lives
+    for one session, restarts included (as it should in TUR's real tool).
+    It is only re-armed: if `BootNext` is still there it is left as it is;
+    if the firmware spent it, it is set again to Windows' entry by the same
+    rule and exclusion on the store as it now is, or, if the rule finds none
+    now, to the number chosen at the session's first start (recorded). The
+    mirror kept for the comparison after the session stays the first
+    start's. Then the same guest is started again and, if it had been asked
+    to end, asked again (Windows' own record of why is read first, as for
+    the installation). At
     most twice per session; a third restart is recorded, the guest is not
     started again, the trip's native start still runs, and the phase's step
     fails ("failed: … restarted itself 3 times").
@@ -3154,7 +3176,12 @@ and writes a store file of TUR's own.
   first one is the `BootNext` entry if the firmware honoured it), and
   whether QEMU ended by itself are recorded (`checks.qemu.boot_next`), never
   a failure. The other guest machines of the checks also run with
-  `-no-reboot`.
+  `-no-reboot`. For every guest machine of the checks, an end with `SHUTDOWN`
+  reason `guest-reset` is recorded as a finding (`finding`, with whether it
+  had a TPM, and `qemu_exit_event`), not a failure; QEMU that cannot start
+  or ends for any other reason still fails the checks. Each guest machine's
+  record says how it differs from trip-1's guest start
+  (`differs_from_trip_1`), and `fresh_store_resets` lists which reset.
 - `ci/summary.py`: a column "Firmware loaded" for every start, and a table
   "The guest's store, per guest start" (one row per attempt: how built, the
   mirror's hash, `BootNext`, the entry loaded, `BootNext` gone, variables
@@ -3200,9 +3227,12 @@ shows the optional data of every entry that has some.
    1 to 3, and `built_as` says "NOT arm A", so that H1's trips keep their
    guest starts; such a start does not count for Q1 to Q4.
 4. Only `SHUTDOWN` reason `guest-reset` counts as a restart; QEMU ending
-   without a reason is recorded as such, not restarted. A restart after the
-   agent's hello is started again and ended, but the facts are not read
-   again.
+   with another reason or none is recorded verbatim, not restarted. A
+   restart keeps the session's store and only re-arms `BootNext` (5.19 said
+   "rebuilds the store"; rebuilding could repeat a reset that the firmware
+   does once per fresh store at every start, use up the two restarts and
+   lose every trip). A restart after the agent's hello is started again and
+   ended, but the facts are not read again.
 5. `native0c`'s limit is 15, not native0b's 18 (the safety net is about 11
    minutes plus 3 of margin). The default selection's limits are 223 of
    240; all fourteen phases add up to 251, no longer inside 240, inside the
@@ -3211,9 +3241,9 @@ shows the optional data of every entry that has some.
    the store back (native0b's does): the entry has started Windows once
    already; the trips then run with it.
 7. The preflight's `BootNext` entry is in no `BootOrder`, so that the
-   firmware's first line says whether `BootNext` was honoured; and a
-   firmware reset in the other guest machines of the checks now fails the
-   checks, because every guest start of the run would end the same way.
+   firmware's first line says whether `BootNext` was honoured; a firmware
+   reset (`guest-reset`) of any guest machine of the checks is a finding,
+   not a failure, since a restart keeps the store and is survivable.
 8. The forced request after 1271 also applies to the Fast Startup shutdown
    (`shutdown /s /hybrid /f /t 0`) and hibernation (`shutdown /h /f`).
 9. The guest at its lock screen is a protected session at the end of
@@ -3224,6 +3254,30 @@ shows the optional data of every entry that has some.
     in any selection) still uses the guest's store file as it finds it.
 
 No error was found in 5.18 or 5.19; neither was changed.
+
+**Risks in code that has never run on real Windows or OVMF, and how each
+degrades.**
+- **A reset the firmware does once per fresh store.** Runs 1 to 3 had no
+  `-no-reboot`, so such a reset would have been invisible (guest-1's 60.7
+  and 65.7 s against about 23 s for later guest starts leave room for one;
+  not shown). The checks before the download can show it only if it
+  happens before or without a boot loader, within about 11 s: every guest
+  machine there starts on a fresh copy of the blank template, with and
+  without a TPM, but none has anything to start (an empty disk). A reset
+  tied to starting a loader, or done by Windows' boot manager or Windows,
+  **cannot be seen before the download: trip-1's guest start is the first
+  place**. With the store kept, it costs one restart per guest session
+  (about 30 s), not the trip.
+- **QEMU's `SHUTDOWN` event not read** (`qmp.py` `drain`, `winvm.py`
+  `exit_event`): a restart would read as a guest with no agent: that guest
+  start lost and H1's guest direction recorded as failed for it.
+- **The rule finds no Windows entry** on the real store
+  (`ovmfvars.windows_entry`): every guest start falls back to TUR's own
+  entry, recorded "NOT arm A": H1's trips run, arm A is lost.
+- **OVMF prints no "loading" line for a `BootNext` start**: the entry
+  loaded reads "not read"; Q4 loses that figure, the rest stands.
+- **`LockWorkStation` does not lock** (`states_locked_guest`): `locked` is
+  false and the power-button figure is about an unlocked guest.
 
 **Dispatch.** Stage `experiment`, `terms_read` yes, `media_url` as
 default, `phases` empty (the default selection above), `budget_minutes`
