@@ -64,6 +64,7 @@ ENV = {**os.environ, "TUR_WINPREFIX": str(PREFIX), "WINEPREFIX": str(PREFIX), "W
 EVIDENCE = pathlib.Path(os.environ.get("WINCLI_EVIDENCE", "/work/evidence"))
 STARTED = time.time()
 WILD_BUDGET = 600  # seconds into the script after which the wild probes are not started
+MODULE_BUDGET = 180  # seconds for the module group (12 PowerShell starts of about 0.4 s each)
 rows: list[dict] = []
 
 
@@ -313,7 +314,11 @@ def module() -> None:
 
     def ps(script: str):
         line = f"$ProgressPreference = 'SilentlyContinue'; Import-Module '{module_dir}' -DisableNameChecking; {script}"
-        return run([pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line], 120)
+        # 60 s per call (measured: about 0.4 s with the module, run
+        # 48379107269) and at most MODULE_BUDGET seconds for the group, so
+        # that a PowerShell that hangs cannot push integration past its
+        # 900-s limit in fedora-run.sh and lose binfmt and wild.
+        return run([pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line], 60)
 
     tests = [
         ("the module loads with its Windows view", "'loaded'",
@@ -342,7 +347,11 @@ def module() -> None:
         ("a Windows-only cmdlet is explained, not left at not recognized", "Get-WinEvent -LogName System -MaxEvents 1",
          lambda c, o, e: c != 0 and "tur-winshell: explain:" in e and "not recognized" not in e),
     ]
+    started = time.time()
     for name, script, check in tests:
+        if time.time() - started > MODULE_BUDGET:
+            record("module", name, "NOT RUN", f"the module group's time budget ({MODULE_BUDGET} s) was used up")
+            continue
         code, out, err = ps(script)
         try:
             ok = bool(check(code, out, err))
