@@ -14,10 +14,16 @@
              directory), its socket checked and its control channel asked for its
              capabilities, then stopped. Run 43782185137 failed here, 13 s into the
              installation, after the download.
+  qemu       QEMU started as the harness starts it (winvm.Machine.start with the options of
+             the installation, of a guest session and of the controller scenario), on empty
+             disks: this runner's QEMU accepts every option, the control and serial sockets
+             answer, the screen can be pictured and read. No Windows is involved. Until the
+             first run that gets this far, no QEMU has been started with these options.
 
 Every check runs; the result goes to OUT/preflight.json and, as Markdown, to standard
 output. Exit 1 if any check failed. On a TPM failure the record holds swtpm's own
-output, `aa-status` and the kernel's AppArmor lines.
+output, `aa-status` and the kernel's AppArmor lines; on a QEMU failure, the
+end of QEMU's own log.
 """
 
 from __future__ import annotations
@@ -179,6 +185,93 @@ def check_tpm(work: pathlib.Path, out: pathlib.Path) -> dict:
     return record
 
 
+def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
+    """Start QEMU three times on empty disks, each as ci/experiment.py configures it, for a few seconds."""
+    import experiment as ex     # the identities and addresses the real machines get
+    import watchdog
+    try:
+        found = qemu.firmware()
+    except FileNotFoundError as error:
+        return {"ok": False, "error": str(error)}
+    vm = work / "vm" / "preflight-qemu"
+    shutil.rmtree(vm, ignore_errors=True)
+    vm.mkdir(parents=True)
+    disk, layer, cds = vm / "disk.img", vm / "layer.qcow2", [vm / "cd0.iso", vm / "cd1.iso"]
+    for path, size in ((disk, 1024 ** 3), (cds[0], 1024 ** 2), (cds[1], 1024 ** 2)):
+        with open(path, "wb") as handle:
+            handle.truncate(size)
+    made = subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", str(disk), "-F", "raw", str(layer)],
+                          capture_output=True, text=True)
+    if made.returncode != 0:
+        return {"ok": False, "error": f"qemu-img create: {made.stderr.strip()[-400:]}"}
+
+    def variables(name: str) -> str:
+        path = vm / f"vars-{name}.fd"
+        shutil.copyfile(found["vars_blank"], path)
+        return str(path)
+
+    # As Experiment.install() builds the stand-in PC: NVMe disk, two CD drives, no enlightenments.
+    install = {"memory_mb": 8192, "cpus": 4, "code": found["code"], "vars": variables("install"),
+               "identity": ex.PC_IDENTITY, "hyperv": [],
+               "disk": {"path": str(disk), "format": "raw", "controller": "nvme", "serial": ex.PC_DISK_SERIAL,
+                        "bootindex": 1},
+               "net": {"restrict": True, "mac": ex.PC_MAC},
+               "cdroms": [{"path": str(cds[0]), "bootindex": 0}, {"path": str(cds[1])}]}
+    # As Experiment.start_guest() builds TUR's guest: enlightenments (the fallback over the sets),
+    # Hyper-V's memory device where this QEMU has it, no sleep states.
+    guest = {"memory_mb": 6144, "cpus": 2, "code": found["code"], "identity": ex.GUEST_IDENTITY,
+             "hyperv_auto": True, "hyperv": [], "no_sleep_states": True,
+             "balloon": '"hv-balloon"' in run_text("qemu-system-x86_64", "-device", "help"),
+             "net": {"restrict": True, "mac": ex.GUEST_MAC}, "usb_disks": []}
+    machines = [
+        ("install", install, "tpm-pc"),
+        ("guest", dict(guest, vars=variables("guest"), disk={
+            "path": str(disk), "format": "raw", "controller": "nvme", "serial": ex.GUEST_DISK_SERIAL}), "tpm-guest"),
+        # Scenario controller: a protected session (a qcow2 layer) on the AHCI controller.
+        ("guest-ahci-layer", dict(guest, vars=variables("ahci"), disk={
+            "path": str(layer), "format": "qcow2", "controller": "ahci", "serial": ex.GUEST_DISK_SERIAL}), "tpm-guest"),
+    ]
+    record: dict = {"machines": {}}
+    for tag, cfg, tpm in machines:
+        name = f"preflight-qemu-{tag}"
+        logs, run = out / "sessions" / name, work / "vm" / "run" / name
+        entry: dict = {"logs": str(logs.relative_to(out))}
+        machine = Machine(name, cfg, logs, run, vm / tpm)
+        started = time.time()
+        try:
+            machine.start()
+            entry["started_after_s"] = round(time.time() - started, 1)
+            entry["hyperv"] = machine.hyperv_used
+            entry["balloon_device"] = bool(machine.cfg.get("balloon"))
+            entry["status"] = machine.qmp.command("query-status").get("status")
+            time.sleep(8)                               # the firmware's first screen
+            picture, text = machine.screenshot("preflight", keep=True)
+            machine.key("ret")
+            entry["screen_picture"] = picture is not None
+            entry["screen_text"] = text[:200]
+            entry["screen_reads_as"] = watchdog.classify(text)
+            entry["cpu_s"] = machine.cpu_seconds()
+            entry["alive_at_end"] = machine.alive()
+            entry["ok"] = bool(entry["alive_at_end"] and entry["status"] == "running" and entry["screen_picture"])
+        except Exception as error:  # noqa: BLE001
+            entry["ok"] = False
+            entry["error"] = f"{type(error).__name__}: {error}"[-1200:]
+        finally:
+            try:
+                machine.kill()
+            except Exception as error:  # noqa: BLE001
+                entry["kill_error"] = str(error)[:200]
+            machine.agent.log.close()
+        log = logs / "qemu.log"
+        if not entry["ok"] and log.exists():
+            entry["qemu.log"] = log.read_text(errors="replace")[-1500:]
+        record["machines"][tag] = entry
+        shutil.rmtree(run, ignore_errors=True)
+    record["ok"] = all(entry["ok"] for entry in record["machines"].values())
+    shutil.rmtree(vm, ignore_errors=True)
+    return record
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", required=True)
@@ -189,7 +282,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     scenarios = [n.strip() for n in args.scenarios.split(",") if n.strip()] or ALL
     checks = {"kvm": check_kvm(), "firmware": check_firmware(), "memory": check_memory(), "tools": check_tools(),
-              "disk": check_disk(work, scenarios), "tpm": check_tpm(work, out)}
+              "disk": check_disk(work, scenarios), "tpm": check_tpm(work, out), "qemu": check_qemu(work, out)}
     failed = [name for name, value in checks.items() if not value.get("ok")]
     (out / "preflight.json").write_text(json.dumps({"failed": failed, "checks": checks}, indent=1) + "\n")
     print("## Checks before the download\n")
@@ -213,6 +306,12 @@ def main() -> int:
             print("aa-status:")
             print(tpm.get("aa_status", "")[-1500:])
             print("```\n")
+        for tag, entry in (checks["qemu"].get("machines") or {}).items():
+            if not entry.get("ok"):
+                print(f"### QEMU, started as `{tag}`\n\n```text")
+                print(json.dumps({k: v for k, v in entry.items() if k != "qemu.log"}, default=str))
+                print(entry.get("qemu.log", "(no qemu.log)"))
+                print("```\n")
         return 1
     return 0
 

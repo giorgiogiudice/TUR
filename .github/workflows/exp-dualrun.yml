@@ -23,9 +23,9 @@
 #               (budget_minutes; the Experiment step stops at budget + 15 and
 #               the job at budget + 30), and every single wait inside it. A
 #               watchdog stops a start that is dead rather than slow. Every
-#               cheap check (KVM, firmware, memory, disk space, the TPM
-#               started as the harness starts it) runs before the 8.2 GB
-#               download, and the licence text inside the medium must be the
+#               cheap check (KVM, firmware, memory, disk space, the TPM and
+#               QEMU started as the harness starts them, on empty disks) runs
+#               before the 8.2 GB download, and the licence text inside the medium must be the
 #               one the owner accepted (ci/accepted-medium.json).
 #
 # The medium and the installed disk stay on the runner's temporary disk and
@@ -192,8 +192,8 @@ jobs:
         timeout-minutes: 15
         run: tests/experiments/dualrun/ci/host-setup.sh heavy
 
-      - name: Checks before the download (KVM, firmware, memory, disk space, the TPM as the harness starts it)
-        timeout-minutes: 5
+      - name: Checks before the download (KVM, firmware, memory, disk space, the TPM and QEMU as the harness starts them)
+        timeout-minutes: 6
         env:
           SCENARIOS: ${{ inputs.scenarios }}
         run: |
