@@ -349,7 +349,9 @@ class Machine:
             return None
         try:
             return Qmp(str(path), timeout=60)
-        except QmpError:
+        except (QmpError, OSError, ValueError):
+            # QEMU ended while it was greeting (a reset or a refused argument): the greeting is read outside
+            # Qmp's own error handling, and a reset connection must not end the phase here.
             return None
 
     def alive(self) -> bool:
