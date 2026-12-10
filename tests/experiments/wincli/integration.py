@@ -335,6 +335,12 @@ def module() -> None:
          lambda c, o, e: re.search(r"(?m)^SYNTAX", o) and "Recurse" in o),
         ("the wrapper still gives the Windows view", "(Get-Location).Path",
          lambda c, o, e: o.strip().lower() == r"c:\turfix"),
+        ("Get-Volume answers for the drive letters", "(Get-Volume -DriveLetter C).DriveLetter",
+         lambda c, o, e: o.strip() == "C"),
+        ("Get-Volume of a missing letter is an error", "Get-Volume -DriveLetter Q -ErrorAction Stop",
+         lambda c, o, e: c != 0 and "MSFT_Volume" in e),
+        ("a Windows-only cmdlet is explained, not left at not recognized", "Get-WinEvent -LogName System -MaxEvents 1",
+         lambda c, o, e: c != 0 and "tur-winshell: explain:" in e and "not recognized" not in e),
     ]
     for name, script, check in tests:
         code, out, err = ps(script)

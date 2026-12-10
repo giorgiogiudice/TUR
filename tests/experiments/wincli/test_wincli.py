@@ -602,6 +602,21 @@ class ModuleSource(unittest.TestCase):
                     f"{file}: {name}")
         self.assertEqual(wrappers, table)
 
+    def test_windows_only_cmdlets_the_router_knows_are_answered_in_powershell(self):
+        # A PowerShell line goes to PowerShell with the module, never to the
+        # router's explanation table (turwinshell.KNOWN), so every cmdlet in
+        # that table must be implemented or explained by the module itself:
+        # run 48379107269 left Get-Volume and Get-WinEvent at a bare "not
+        # recognized".
+        import turwinshell
+        psm1 = (self.DIR / "TurWinCompat.psm1").read_text()
+        explained = set(re.findall(r"^\s+'([A-Za-z]+-[A-Za-z]+)'\s+= '", psm1, re.M))
+        implemented = {name.lower() for name in self.functions()}
+        for name in (k for k in turwinshell.KNOWN if re.fullmatch(r"[a-z]+-[a-z]+", k)):
+            self.assertTrue(name in implemented or name in {e.lower() for e in explained}, name)
+        for text in re.findall(r"^\s+'[A-Za-z]+-[A-Za-z]+'\s+= '([^\n]*)'$", psm1, re.M):
+            self.assertNotIn("'", text)  # embedded in a single-quoted string (New-TurExplanation)
+
     def test_batch_hook_has_no_nested_closure_and_names_the_router(self):
         view = (self.DIR / "TurWinView.ps1").read_text()
         hook = view[view.index("$hook = @\""):view.index("PreCommandLookupAction = [scriptblock]::Create($hook)")]

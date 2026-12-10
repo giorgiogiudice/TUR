@@ -723,6 +723,40 @@ function Get-TurCimVideoController {
     }
 }
 
+function Get-Volume {
+    # The Storage module's Get-Volume, which PowerShell for Linux does not
+    # have: the volumes behind the Windows environment's drive letters, from
+    # the same df data as Win32_LogicalDisk, read-only. Properties as
+    # documented (https://learn.microsoft.com/en-us/powershell/module/storage/get-volume):
+    # DriveLetter, FriendlyName, FileSystemType (the real one: ext4, btrfs,
+    # ...), DriveType, HealthStatus and OperationalStatus (Unknown: TUR does
+    # not claim a health it has not checked), SizeRemaining, Size.
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][char[]]$DriveLetter, [string[]]$FileSystemLabel)
+    $wanted = @($DriveLetter | Microsoft.PowerShell.Core\Where-Object { $_ } |
+        Microsoft.PowerShell.Core\ForEach-Object { "$_".ToUpper() })
+    $found = @()
+    foreach ($disk in @(Get-TurCimLogicalDisk)) {
+        $letter = $disk.DeviceID.Substring(0, 1).ToUpper()
+        if ($wanted.Count -and $wanted -notcontains $letter) { continue }
+        if ($FileSystemLabel -and -not @($FileSystemLabel | Microsoft.PowerShell.Core\Where-Object { $disk.VolumeName -like $_ }).Count) { continue }
+        $found += $letter
+        [pscustomobject]@{
+            PSTypeName = 'Tur.Volume'; DriveLetter = [char]$letter; FriendlyName = $disk.VolumeName
+            FileSystemType = $disk.FileSystem; DriveType = 'Fixed'; HealthStatus = 'Unknown'; OperationalStatus = 'Unknown'
+            SizeRemaining = $disk.FreeSpace; Size = $disk.Size
+        }
+    }
+    foreach ($letter in $wanted) {
+        if ($found -notcontains $letter) {
+            $text = "No MSFT_Volume objects found with property 'DriveLetter' equal to '$letter'."
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(
+                    [System.Management.Automation.ItemNotFoundException]::new($text), 'CmdletizationQuery_NotFound_DriveLetter',
+                    [System.Management.Automation.ErrorCategory]::ObjectNotFound, $letter))
+        }
+    }
+}
+
 function ConvertTo-TurWhere([string]$Wql) {
     # A WQL condition as a PowerShell filter: Prop = 'x' AND Other > 3.
     $pattern = '(?i)\b([A-Za-z_][A-Za-z0-9_]*)\s*(<>|!=|>=|<=|=|>|<|\bLIKE\b)\s*(''[^'']*''|"[^"]*"|[A-Za-z0-9_.+-]+)'
@@ -1017,6 +1051,16 @@ function New-TurRefusal([string]$Name, [string]$Why) {
     Microsoft.PowerShell.Management\Set-Item -Path "function:global:$Name" -Value ([scriptblock]::Create($body))
 }
 
+function New-TurExplanation([string]$Name, [string]$Why) {
+    # A Windows-only cmdlet that reads something TUR keeps elsewhere: said
+    # so, with where, instead of "not recognized" (the registered criterion:
+    # every command not passed is answered). An error, so $? is false and a
+    # script does not take the silence for an empty answer.
+    $why = $Why.Replace("'", "''")
+    $body = "Write-TurNote 'explain' '$Name $why'; Microsoft.PowerShell.Utility\Write-Error -Message '${Name}: not available on TUR. $why' -Category NotImplemented"
+    Microsoft.PowerShell.Management\Set-Item -Path "function:global:$Name" -Value ([scriptblock]::Create($body))
+}
+
 function Invoke-TurWinshellNote([string]$Kind, [string]$Text) { Write-TurNote $Kind $Text }
 
 function Initialize-TurCommands {
@@ -1027,6 +1071,25 @@ function Initialize-TurCommands {
     }
     $power = 'turns a Windows PC off or restarts it. On TUR, use the power menu; a pasted command does not restart this computer.'
     foreach ($name in 'Stop-Computer', 'Restart-Computer') { New-TurRefusal $name $power }
+    # Read-only Windows-only cmdlets that PowerShell for Linux does not have
+    # and that read something TUR keeps elsewhere. Only where nothing of
+    # that name exists already (a module the person installed wins).
+    $explain = [ordered]@{
+        'Get-WinEvent'         = 'reads the Windows event logs. TUR keeps its system log in the systemd journal: journalctl, or TUR Diagnostics.'
+        'Get-EventLog'         = 'reads the Windows event logs (Windows PowerShell 5.1 only). TUR keeps its system log in the systemd journal: journalctl, or TUR Diagnostics.'
+        'Get-WmiObject'        = 'is the older form of Get-CimInstance (Windows PowerShell 5.1 only); Get-CimInstance answers on TUR.'
+        'Get-HotFix'           = 'lists updates installed on Windows. TUR updates its whole image at once: tur-update status shows the running version and the update history.'
+        'Get-AppxPackage'      = 'lists Store apps installed on Windows. On TUR, applications are listed in the application centre (tur-apps list).'
+        'Get-Disk'             = 'lists the disks Windows sees. On TUR, disks are shown by TUR Storage, or by lsblk in a terminal.'
+        'Get-Partition'        = 'lists the partitions Windows sees. On TUR, partitions are shown by TUR Storage, or by lsblk in a terminal.'
+        'Get-PhysicalDisk'     = 'lists the physical disks Windows sees. On TUR, disks are shown by TUR Storage, or by lsblk in a terminal.'
+        'Get-ScheduledTask'    = 'lists the Task Scheduler tasks of Windows. On TUR, scheduled jobs are systemd timers: systemctl list-timers.'
+        'Get-MpComputerStatus' = 'shows the state of Microsoft Defender, which is part of Windows and does not run on TUR.'
+        'Get-NetFirewallRule'  = 'lists the rules of the Windows firewall. On TUR, the firewall is firewalld: firewall-cmd --list-all.'
+    }
+    foreach ($pair in $explain.GetEnumerator()) {
+        if (-not (Microsoft.PowerShell.Core\Get-Command -Name $pair.Key -ErrorAction Ignore)) { New-TurExplanation $pair.Key $pair.Value }
+    }
 
     if (-not $script:Winshell) { return }
     $tools = 'ipconfig', 'ping', 'tracert', 'nslookup', 'tasklist', 'taskkill', 'systeminfo', 'findstr', 'xcopy',
