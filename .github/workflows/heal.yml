@@ -12,37 +12,8 @@
 name: heal
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "image/**"
-      - "services/tur-diagnostics/**"
-      - "services/tur-pax/**"
-      - "services/tur-pax-providers/**"
-      - "services/tur-pax-memory/**"
-      - "crates/**"
-      - "rust-toolchain.toml"
-      - "tests/boot/**"
-      - "tests/pax/fake_provider.py"
-      - "schemas/heal-*.json"
-      - "scripts/build-image.sh"
-      - "VERSION"
-      - ".github/workflows/heal.yml"
-  pull_request:
-    paths:
-      - "image/**"
-      - "services/tur-diagnostics/**"
-      - "services/tur-pax/**"
-      - "services/tur-pax-providers/**"
-      - "services/tur-pax-memory/**"
-      - "crates/**"
-      - "rust-toolchain.toml"
-      - "tests/boot/**"
-      - "tests/pax/fake_provider.py"
-      - "schemas/heal-*.json"
-      - "scripts/build-image.sh"
-      - "VERSION"
-      - ".github/workflows/heal.yml"
+  # Started by hand only, by the lead, one run at a time (AGENTS.md,
+  # "Never overload GitHub"). No push or pull request starts it.
   workflow_dispatch:
 
 permissions:
