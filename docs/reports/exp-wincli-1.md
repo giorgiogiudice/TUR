@@ -1134,7 +1134,9 @@ of it unless the feature is taken up.
 
 1. **The owner**: the PowerShell choice (section 10.2) and whether the
    third clause of the criteria was meant as written (section 1.2).
-2. **Defects found by the final run** (not fixed): the bridge's standard
+2. **Defects found by the final run** (fixed in code on 10 December,
+   **not yet measured**: section 17; the list below is as it stood after
+   the run): the bridge's standard
    error (section 5: pass the `.err` path on the command line, `dup2` it in
    the helper; add `2>err.txt` and `2>&1` tests); the module's batch-file
    hook (section 4.1 (b)); the harness accepting a judge result that is
@@ -1313,3 +1315,185 @@ moderate that nothing published matches the combination and the
 measurement; low that no small repository or blog post does something
 similar. The pass rates depend on how shape is normalised and are not
 comparable with other projects' percentages.
+
+## 17. After the final run: fixes made without a run, and the 62 classified
+
+Everything in this section was done on 10 December 2026 on a development
+machine with the Python interpreter only. **Nothing here has run in CI:
+no Wine, no PowerShell, no Windows.** The headline numbers of this report
+are those of run 48379107269 and are not changed. The registered criteria
+(section 1) are not changed; no expected value or check of `corpus.py`
+was changed; the held-out entries were not opened.
+
+### 17.1 What was changed
+
+| Item | Change | Files | Tested here | Only CI can test |
+|---|---|---|---|---|
+| `2>nul` on a TUR command (section 5) | turshim always creates the standard-error temporary file and passes its Windows path as `--turshim-stderr=<UTF-16 hex>`; the helper finds the file in the folder of its standard output (turshim's `.out` file) or else through the drive letters, `dup2`s it onto descriptor 2 before anything runs; `shim_main` flushes standard error before the trailer; turshim copies the file to its own standard error handle and deletes it. The `GetFileType` branch is gone. Limit, documented: standard error arrives after all standard output, and what the helper writes after its trailer (an interrupt's traceback) may be lost | `win32/turshim.c`, `winshell/turshimargs.py` (new), `winshell/tur-winshim`, `winshell/turwinshell.py` | flag parsing (any order, only leading, malformed values), the UTF-16 encoding, the path from the `.out` folder and through `drive_c`, only turshim's own file name accepted, the helper started as Wine starts it (descriptor 2 a foreign pipe: nothing leaks to it, the message is in the file; without the flag the old behaviour), C and Python agreeing on flag names and file names; `turshim.c` syntax-checked with `gcc -fsyntax-only -fshort-wchar` against a stub header; the bridge model (a Python mirror of turshim's loop driving the real helper) 22 of 22 | that Wine's cmd.exe then honours `2>nul`, `2>err.txt`, `2>&1` and the order (integration tests added) |
+| The module's batch-file hook (section 4.1 (b)) | the `PreCommandLookupAction` hook and the command it returns are built as text with tur-winshell's path written in; no closure | `compat/TurWinCompat/TurWinView.ps1` | as text: no nested `GetNewClosure`, the command string | that `.\scripts\hello.bat` runs (new integration group `module`; the corpus line `ps.bat-from-ps`) |
+| `Get-Command` / `Get-Help` of wrapped cmdlets | every function that forwards to the cmdlet of its own name starts with `.ForwardHelpTargetName <module>\<cmdlet>` / `.ForwardHelpCategory Cmdlet` (what `[ProxyCommand]::Create` writes); `Get-Help` of exactly such a name without `-Category` adds `-Category Cmdlet` (PowerShell's help system returns both the function's and the cmdlet's topic, and `Get-Help` then lists two: `HelpSystem.ExactMatchHelp`, `GetHelpCommand`); `Get-Command` of exactly such names without a filter of its own adds `-CommandType Cmdlet`. Not done: a full proxy command with the cmdlet's parameter block and a steppable pipeline (it changes how every argument is bound; not something to change blind) | `TurWinView.ps1`, `TurWinCompat.psm1` | as text: every forwarding function carries the comment and is in the table, and nothing else is | that both answer as on Windows (integration group `module`; corpus lines `ps.get-command`, `ps.get-help`) |
+| `truth_problem` took a judge failure as the truth (section 4.1 (c)) | `shape.judges_problem`: a reference the two Windows judges disagree on (one cannot find the program and the other can; different exit classes; an exit-code-only check with different codes) is **NOT JUDGED**; `run.py` records `not_found` in every shape from now on; `score.py --rule two-judges` (default) or `judge-only` (the rule of run 48379107269); the scorecard lists both kinds and shows both rules side by side | `shape.py`, `score.py`, `run.py` | unit tests of each case and of the scorecard; re-scoring run 48379107269's artifacts (17.2) | nothing beyond the next scorecard |
+| Checks stricter than Windows (`cmd.redir-2nul`, `cmd.set-quoted`) | not loosened; applied mechanically to the existing INVALID rule: a check the other Windows does not pass although both agree about the result does not hold on Windows (17.3) | `shape.py`, `score.py` | as above | |
+| The two bare "not recognized" (17.4) | `Get-Volume` implemented for the drive letters from the same `df` data as `Win32_LogicalDisk` (documented properties; health `Unknown`, not claimed); read-only Windows-only cmdlets that read what TUR keeps elsewhere (`Get-WinEvent`, `Get-EventLog`, `Get-WmiObject`, `Get-HotFix`, `Get-AppxPackage`, `Get-Disk`, `Get-Partition`, `Get-PhysicalDisk`, `Get-ScheduledTask`, `Get-MpComputerStatus`, `Get-NetFirewallRule`) explained with the `tur-winshell: explain:` marker and an error | `TurWinCompat.psm1` | as text: every cmdlet in the router's explanation table is implemented or explained by the module (PowerShell lines never reach that table) | that they answer (integration group `module`; corpus lines `ps.volume`, `ps.win-event`) |
+
+`python3 -B tests/experiments/wincli/test_wincli.py`: 64 tests, all pass
+(42 before).
+
+### 17.2 The main corpus re-scored both ways (from run 48379107269's artifacts)
+
+| Candidate | judge-only (the run's rule) | two-judges (new default) |
+|---|---|---|
+| (d) tur-winshell | **344 of 414 (83.1 %)** | 344 of 409 (84.1 %) |
+| (a) Wine's cmd.exe and tools | 149 of 235 (63.4 %) | 148 of 230 (64.3 %) |
+| (c+) PowerShell for Linux with the module | 152 of 179 (84.9 %) | 152 of 179 (84.9 %) |
+| oracle | 303 of 411 (73.7 %) | 302 of 406 (74.4 %) |
+| Windows 2022 (ceiling) | 407 of 411 (99.0 %) | 406 of 406 (100 %, by construction) |
+| router: neither passed nor answered | 62 | 60 |
+
+`judge-only` reproduces the run's `summary.md` except for what the new
+code adds (a clause in the first sentence, the both-rules table and its
+note); every number in it is the run's. **The headline stays 83.1 %**: the new rule
+excludes five commands the router does not pass (three answered `winget`
+lines, two PARTIALs), so it raises every rate, including Wine's, which
+loses its false `winget install` pass and still rises. The held-out set
+does not change under the new rule (the ceiling passed all 54; the router
+stays at 50 of 54, 4 unanswered). Excluded under `two-judges`, not judged:
+`tools.winget-install` (an exit-code-only check: 0x8A15002B on 2025, 1 on
+2022 where winget is missing), `tools.winget-search` and
+`tools.winget-version` (0 on 2025, 1 on 2022). The rule cannot tell which
+judge is right, so it also drops the two lines where the judge itself was
+fine and only 2022 lacked winget; the router answered all three.
+
+### 17.3 The two checks stricter than Windows
+
+From the judges' recorded shapes: `cmd.redir-2nul`'s text holds the line
+`Volume Serial Number is 4CDA-EECE` on 2025 and `… A0A9-C312` on 2022;
+`cmd.set-quoted` lists every variable starting with A, among them
+`ACTIONS_ORCHESTRATION_ID=…truth.windows-2025` against `…windows-2022`.
+Both values belong to the machine and the run (the November and December
+judges, both Windows 2025, also differed in exactly these lines, section
+4.1 (b)). So **real Windows does not pass either check as written**, not
+even the same Windows version a month apart. They are now INVALID under the
+existing rule, mechanically, for every candidate: two commands fewer in
+every denominator; the router loses two PARTIALs (62 → 60 unanswered);
+the ceiling's cmd group becomes 123 of 123. A cost: `cmd.redir-2nul` was
+also the only main-corpus line showing Wine's wrong exit code after `||`
+(the router returned 1, Windows 0), which now leaves the count with it.
+
+### 17.4 The 62 main-corpus commands neither passed nor answered
+
+Classified from the artifacts (the router's output against the judge's
+shape, and the plain candidate's verdict). (a) a TUR defect, fixable by a
+general rule; (b) Wine's `cmd.exe` or tools differ from Windows; (c)
+PowerShell for Linux differs from Windows (most of it truthfully: the
+computer is not Windows); (d) a judge- or check-side problem.
+
+| Class | Count | Commands | Done |
+|---|---|---|---|
+| (a) TUR defect | 5 | `ps.bat-from-ps` (closure), `ps.get-command`, `ps.get-help` (wrapper functions), `ps.volume`, `ps.win-event` (bare "not recognized") | all five fixed in code (17.1), not measured |
+| (b) Wine's cmd.exe | 14 | `cmd.assoc` (no `.txt` association in a fresh environment), `cmd.del-missing` (exit 1, Windows 0), `cmd.dir`, `cmd.dir-wild` (`..`, "files"/"directories" wording, order), `cmd.dir-s-wild` (order), `cmd.help-copy`, `cmd.help-dir` (one-line help), `cmd.mklink` (`/d` makes a folder named `doclink?`), `cmd.redir-2to1` (exit 1 after `&`, Windows 0), `cmd.set-a`, `cmd.set-a-expr` (`set /a` prints nothing), `cmd.time-t` ("Current Time is …"), `cmd.var-time` (no seconds), `cmd.ver` (`Microsoft Windows 10.0.19045`) | proposal (17.5) |
+| (b) Wine's tools | 19 | `tools.arp`, `tools.icacls`, `tools.setx` (no output), `tools.chcp` (code page 0), `tools.chcp-utf8` ("Invalid code page"), `tools.fsutil-drives` (no `fsinfo`), `tools.net-localgroup` (not implemented), `tools.net-start` (Wine's own service names), `tools.netstat`, `tools.netstat-pipe` (no listening sockets shown; partly the container), `tools.ping-fail` (exit 0 at 100 % loss), `tools.sc-count`, `tools.sc-qc`, `tools.sc-query` (1639, usage), `tools.schtasks-create`, `-delete`, `-query` ("XDG_RUNTIME_DIR is invalid": the container has no user session), `tools.subst` (the drive does not appear), `tools.where-r` (nothing found) | proposal (17.5) |
+| (b) Wine's `ver`, from PowerShell | 1 | `ps.tool-cmd` (`cmd /c ver`) | proposal |
+| (c) PowerShell for Linux: identity and .NET, truthful by design | 16 | `ps.iswindows`, `ps.platform`, `ps.os-platform`, `ps.os-major`, `ps.newline-length`, `ps.dir-separator`, `ps.temp-path`, `ps.env-folder`, `ps.dotnet-file-exists`, `ps.env-setuser` (.NET's User scope does nothing on Unix), `ps.item-attributes` (`Normal`), `ps.gci-fullname`, `ps.psdrive-c` (provider paths stay Linux paths, section 15.4), `ps.proc-path`, `ps.cim-query`, `ps.tool-tasklist` (a Linux process is `pwsh`, not `pwsh.exe`) | none: left truthful (section 15.4) |
+| (c) PowerShell for Linux: missing pieces | 5 | `ps.providers`, `ps.reg-cd`, `ps.reg-drives` (no registry provider: compiled code, section 9); `ps.proc-start-wait`, `ps.proc-stop` (`-WindowStyle` refused on Linux) | proposal |
+| (d) check stricter than Windows | 2 | `cmd.redir-2nul`, `cmd.set-quoted` | INVALID under the existing rule (17.3) |
+
+Counts: (a) 5, (b) 34, (c) 21, (d) 2; 62 in all. The report's earlier
+split (35 Wine, 27 PowerShell, section 4.1 (e)) is the same lines: its 35
+included the two checks of (d), its 27 the five of (a).
+
+**Predicted effect, if the fixes work** (judgement, not measured). Four of
+the five (a) lines can turn into passes (`ps.bat-from-ps`,
+`ps.get-command`, `ps.get-help`, `ps.volume`); `ps.win-event` can only be
+answered (Windows succeeds, TUR explains and fails). Main corpus under the
+run's rule: **from 344 of 414 (83.1 %) to between 344 and 348 (83.1 % to
+84.1 %)**, about 347 expected (each of the four judged about 0.7 to 0.8
+likely: the batch hook had already been seen to fire, `Get-Help -Category
+Cmdlet` and `Get-Command -CommandType Cmdlet` are documented parameters,
+`Get-Volume` reuses code that passes `ps.cim-disk`); unanswered from 62 to
+57 at best. Under `two-judges`: 344 to 348 of 409 (84.1 % to 85.1 %), 60
+to 55 unanswered. The downside: `TurWinView.ps1` was edited without a
+PowerShell to parse it; if it fails to load, the module's try/catch drops
+the whole Windows view and about 17 passes with it (to about 79 %). The
+edits were checked by reading and by a bracket count only. No fix touches
+cmd or tools lines, and standard error is not scored, so the `2>nul` fix
+changes no corpus verdict; it should turn the failing bridge integration
+test into a pass. The held-out set is not predicted (not opened).
+
+### 17.5 What "answered" could honestly mean for (b) and (c) (proposal, not built)
+
+The registered criterion counts as answered only a line on which TUR says
+it cannot do what Windows does (`tur-winshell: answer|refused|explain`).
+For (b) and (c) the command runs and gets it partly wrong; nothing here
+knows that at run time.
+
+- **A table of known differences, said in one line while still running
+  the command.** The router (cmd lines) and the module (PowerShell lines)
+  would match a line against documented differences, for example
+  "`set /a` at the prompt: Wine's cmd.exe does not print the result; it is
+  in the variable", "`sc query`: the Windows environment's services, not
+  this computer's; Wine's `sc` lists none", "`$IsWindows` is False: this is
+  TUR; Windows-only APIs are not available", and print that on standard
+  error with a marker of its own (`tur-winshell: differs:`), then run the
+  line as now. A first step would be bounded: the table, the marker, and a
+  count in the scorecard of how many not-passed lines carry it, **without**
+  `score.py` counting `differs` as an answer.
+- **Why not count it now.** Every entry would be written from this
+  corpus's 55 known failures, so its coverage of them is 100 % by
+  construction and says nothing; and a note on every line that might
+  differ is exactly what section 1.2 calls noise. Whether a `differs` note
+  is an answer is the owner's question of section 1.2, not something to
+  settle by changing `score.py`. Its honest value would be measured on new
+  lines (a second held-out set).
+- **What would remove lines instead.** (b): Wine upstream (`set /a`,
+  `||`/`&` exit codes, `sc`, `ping`'s exit code; findings, not patches) or
+  more TUR commands like the six of section 15.2 (`sc` and `schtasks` over
+  the Windows environment, `chcp`); the three `schtasks` lines may need
+  only `XDG_RUNTIME_DIR` in the candidates' container, which a TUR desktop
+  session has (a harness change, not made: it changes every candidate's
+  environment and is untested). (c): a compiled registry provider (3
+  lines); a `Start-Process` wrapper that accepts `-WindowStyle` (it has no
+  effect on a console program without a window) would change 2 lines but
+  section 15.7's objection stands for `ps.proc-start-wait` (`cmd.exe` is
+  not a Linux program); the 16 identity lines stay truthful.
+
+### 17.6 CI scripts touched, against the checklist
+
+Touched: `run.py` (one field recorded per command) and `integration.py`
+(three bridge tests, the `module` group). `fedora-run.sh` and
+`.github/workflows/exp-wincli.yml` are unchanged; they were walked too.
+
+1. *Background processes*: `fedora-run.sh`'s memory logger ends by itself
+   after 4500 s, is killed in the EXIT trap, and is never waited for; the
+   two candidate streams are waited for by PID. `run.py` and
+   `integration.py` start nothing in the background. Pass.
+2. *Artifacts*: the scorecard downloads each artifact by name into its own
+   path; the candidates_only path downloads by pattern and then checks both
+   truth files and the candidates' shapes, failing loudly; every upload has
+   `if: always()`. Pass.
+3. *`set -e`/`pipefail`*: optional commands end in `|| true`; the build is a
+   `gcc | tee` pipeline that fails the script under `pipefail` on purpose;
+   the versions block is `{ …; } | tee` whose commands all succeed or are
+   guarded. Nothing touched here. Pass.
+4. *Inputs*: `only` reaches run.py on both sides and score.py treats a
+   missing judge entry as not run (the new rule returns nothing without the
+   other judge's entry); `fresh` runs the Windows jobs; `candidates_only`
+   with `truth_run` scores against an older judge whose shapes lack
+   `not_found`, which the new rule then ignores (the rest of the rule
+   works on fields every run has). Note: `truth_run` still defaults to the
+   November judge (43557334087); 48379107269 is the newer one. Not changed.
+5. *Results after every unit*: run.py saves after every command;
+   integration.py writes after every group (the `module` group included).
+   Pass.
+6. *Time limits*: per command (corpus timeouts; integration 60 to 180 s per
+   call), per group (wild 600 s into the script; `module` 180 s, new), per
+   step (integration 900 s; candidates by budget plus 360 s), per job
+   (truth 30, candidates 40, scorecard 10 minutes), against about 15
+   minutes measured for the whole run. The three new bridge tests take the
+   existing 180 s per call (measured well under a second each). Pass.
+7. *What a push starts*: `exp-wincli` is `workflow_dispatch` only. The
+   commits touch `tests/experiments/wincli/**` and this report, which no
+   push or pull-request path filter matches; pull request 125 as a whole
+   contains `.github/workflows/exp-wincli.yml`, so a push to it starts
+   `base-mirror` (pull-request paths `.github/workflows/**`) and `gate`
+   (every pull request; again when `base-mirror` completes). Nothing else.
