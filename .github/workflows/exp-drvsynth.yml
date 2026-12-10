@@ -88,7 +88,9 @@ jobs:
     needs: unit
     if: inputs.capture
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # Measured (stage A): about 5 minutes with the KMDF runtime cached, about
+    # 25 more when it must be rebuilt.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -97,8 +99,10 @@ jobs:
           DEVICE_INPUT: ${{ inputs.device }}
         run: |
           python3 -I "$BENCH/bench/manifest.py" env "${DEVICE_INPUT}" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/drvsynth"/{build,work/handoff,run} "$RUNNER_TEMP/drvsynth-cache"
-          echo "D=$RUNNER_TEMP/drvsynth" >> "$GITHUB_ENV"
+          D="$RUNNER_TEMP/drvsynth"
+          mkdir -p "$D"/{build,work/handoff,run,logs,upload/build,upload/capture} "$RUNNER_TEMP/drvsynth-cache"
+          echo "D=$D" >> "$GITHUB_ENV"
+          . "$BENCH/bench/ci-steptime.sh" device
 
       # The KMDF runtime and Wine overlay take about 25 minutes to build and
       # change only with their inputs; saved as soon as they are built, so a
@@ -114,6 +118,7 @@ jobs:
         env:
           DRVSYNTH_SEAL_PRIVATE_KEY: ${{ env.SEALED == 'true' && secrets.DRVSYNTH_SEAL_PRIVATE_KEY || '' }}
         run: |
+          . "$BENCH/bench/ci-steptime.sh" sealed-material
           if [ "$SEALED" = true ]; then
             python3 -I "$BENCH/bench/seal.py" decrypt "$DEVICE" --dest "$BENCH/sealed"
           else
@@ -122,15 +127,24 @@ jobs:
           sudo chown -R root:root "$BENCH/sealed"
           sudo chmod -R go-rwx "$BENCH/sealed"
 
+      # For a sealed device the build's output (it names the driver's files
+      # and functions) goes to a file, never to this public log or summary.
       - name: Build (Fedora 45; KMDF runtime from the cache or built)
         id: build
+        timeout-minutes: 40
         run: |
+          . "$BENCH/bench/ci-steptime.sh" build
           rc=0
           docker run --rm -e GITHUB_RUN_ID -e WINDOWS_BUILD -v "$GITHUB_WORKSPACE:/src:ro" -v "$D/build:/work" \
-            -v "$RUNNER_TEMP/drvsynth-cache:/cache" "$FEDORA_IMAGE" bash "/src/$BENCH/bench/ci-build.sh" || rc=$?
+            -v "$RUNNER_TEMP/drvsynth-cache:/cache" "$FEDORA_IMAGE" bash "/src/$BENCH/bench/ci-build.sh" \
+            > "$D/logs/build.out" 2>&1 || rc=$?
           sudo chown -R "$(id -u):$(id -g)" "$D/build" "$RUNNER_TEMP/drvsynth-cache"
-          cat "$D/build/build-evidence/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
-          [ -f "$RUNNER_TEMP/drvsynth-cache/runtime/Wdf01000.sys" ] && echo "runtime=yes" >> "$GITHUB_OUTPUT"
+          if [ "$SEALED" != true ]; then
+            cat "$D/logs/build.out"
+            cat "$D/build/build-evidence/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          echo "build: exit ${rc}"
+          if [ -f "$RUNNER_TEMP/drvsynth-cache/runtime/Wdf01000.sys" ]; then echo "runtime=yes" >> "$GITHUB_OUTPUT"; fi
           echo "rc=${rc}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -139,38 +153,74 @@ jobs:
           path: ${{ runner.temp }}/drvsynth-cache
           key: ${{ steps.runtime.outputs.cache-primary-key }}
 
+      # Uploaded now, so that a runner that dies later does not lose it.
+      - name: Build evidence for the lead (encrypted for a sealed device)
+        if: always()
+        timeout-minutes: 3
+        run: |
+          . "$BENCH/bench/ci-steptime.sh" build-evidence
+          if [ "$SEALED" = true ]; then
+            python3 -I "$BENCH/bench/seal.py" lock --key "$BENCH/keys/lead.pub.asc" \
+              --out "$D/upload/build/build-evidence.tar.gpg" \
+              "$D/build/build-evidence" "$D/build/windows/summary.txt" "$D/logs/build.out"
+          else
+            cp -r "$D/build/build-evidence" "$D/logs/build.out" "$D/upload/build/" 2>/dev/null || true
+          fi
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: drvsynth-${{ env.DEVICE }}-build-evidence
+          path: ${{ runner.temp }}/drvsynth/upload/build/
+          if-no-files-found: warn
+
       - name: Did the build succeed?
         run: '[ "${{ steps.build.outputs.rc }}" = 0 ]'
 
       - name: Plug in the emulated device; load usbmon
+        timeout-minutes: 5
         run: |
+          . "$BENCH/bench/ci-steptime.sh" plug
           sudo modprobe usbmon
           sudo chmod 700 "$D/run"
           sudo chown root:root "$D/run"
           mapfile -t args < <(python3 -I "$BENCH/bench/manifest.py" capture-args "$DEVICE")
-          sudo nohup python3 -I "$BENCH/sealed/$EMULATOR" run --log-dir "$D/run" --control "$D/run/world.sock" \
-            "${args[@]}" > "$D/emulator.out" 2>&1 &
+          # Runs until the Results step stops it (30 minutes at most); its
+          # output goes to a file.
+          sudo nohup timeout -k 10 1800 python3 -I "$BENCH/sealed/$EMULATOR" run --log-dir "$D/run" --control "$D/run/world.sock" \
+            "${args[@]}" > "$D/logs/emulator.out" 2>&1 < /dev/null &
           for _ in $(seq 1 60); do sudo test -f "$D/run/ready" && break; sleep 1; done
-          cat "$D/emulator.out"
-          sudo cat "$D/run/ready"
-          ls -l /dev/usbmon* | head
+          sudo test -f "$D/run/ready" || { echo "the emulated device did not come up"; exit 1; }
+          if [ "$SEALED" != true ]; then cat "$D/logs/emulator.out"; sudo cat "$D/run/ready"; fi
+          ls -l /dev/usbmon* | head -n 20 || true
           command -v lsusb >/dev/null || sudo apt-get install -y --no-install-recommends usbutils
           {
             # A sealed device's bundle names nothing that points at this repository.
-            [ "$SEALED" = true ] || echo "# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0"
+            if [ "$SEALED" != true ]; then echo "# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0"; fi
             echo "# lsusb -v -d $VIDPID (usbutils $(lsusb --version 2>&1 | awk '{print $NF}')), as root, on a Linux computer"
             echo
             sudo lsusb -v -d "$VIDPID" 2>&1
           } > "$D/work/handoff/descriptors.txt"
-          cat "$D/work/handoff/descriptors.txt"
+          if [ "$SEALED" != true ]; then cat "$D/work/handoff/descriptors.txt"; fi
 
       - name: Scripted sessions under Wine, captured
+        timeout-minutes: 20
         run: |
+          . "$BENCH/bench/ci-steptime.sh" sessions
           sudo dmesg --clear || true
-          docker run --rm --privileged --network host -e SESSIONS_SCRIPT -e SEALED \
-            -v /dev:/dev -v /sys:/sys -v /run/udev:/run/udev:ro \
-            -v "$GITHUB_WORKSPACE:/src:ro" -v "$D/build/artifact:/build:ro" -v "$D/run:/run/drvsynth" \
-            -v "$D/work:/work" "$FEDORA_IMAGE" bash "/src/$BENCH/bench/ci-capture.sh"
+          run_sessions() {
+            docker run --rm --privileged --network host -e SESSIONS_SCRIPT -e SEALED \
+              -v /dev:/dev -v /sys:/sys -v /run/udev:/run/udev:ro \
+              -v "$GITHUB_WORKSPACE:/src:ro" -v "$D/build/artifact:/build:ro" -v "$D/run:/run/drvsynth" \
+              -v "$D/work:/work" "$FEDORA_IMAGE" bash "/src/$BENCH/bench/ci-capture.sh"
+          }
+          if [ "$SEALED" = true ]; then
+            rc=0
+            run_sessions > "$D/logs/capture.out" 2>&1 || rc=$?
+            echo "sessions: exit ${rc}"
+            exit "${rc}"
+          fi
+          run_sessions 2>&1 | tee "$D/logs/capture.out"
 
       # A person's imprecision (bench/timeline_noise.py, from the manifest's
       # seed); the exact timelines stay in the sealed evidence.
@@ -178,6 +228,7 @@ jobs:
         if: env.NOISE_SEED != ''
         timeout-minutes: 3
         run: |
+          . "$BENCH/bench/ci-steptime.sh" timeline-noise
           sudo chown -R "$(id -u):$(id -g)" "$D/work"
           python3 -I "$BENCH/bench/timeline_noise.py" "$D/work/handoff/captures" --seed "$NOISE_SEED" \
             --exact-out "$D/work/evidence/exact-timelines"
@@ -190,6 +241,7 @@ jobs:
         id: lint
         timeout-minutes: 3
         run: |
+          . "$BENCH/bench/ci-steptime.sh" lint
           sudo chown -R "$(id -u):$(id -g)" "$D/work"
           if [ "$SEALED" = true ]; then
             sudo python3 -I "$BENCH/bench/handoff_lint.py" "$D/work/handoff" --forbidden "$BENCH/sealed/FORBIDDEN.txt"
@@ -197,9 +249,14 @@ jobs:
             python3 -I "$BENCH/bench/handoff_lint.py" "$D/work/handoff" --report-only | tail -n 1
           fi
 
+      # The public summary of a sealed device: counts only.
       - name: Results
         if: always()
+        timeout-minutes: 3
+        env:
+          LINT: ${{ steps.lint.outcome }}
         run: |
+          . "$BENCH/bench/ci-steptime.sh" results
           sudo pkill -f "drvsynth/[s]ealed/" || true
           sleep 2
           sudo dmesg | grep -iE 'usb|vhci' | tail -n 200 > "$D/work/evidence-dmesg.txt" || true
@@ -207,12 +264,25 @@ jobs:
           sudo cp -r "$D/run/." "$D/sealed-evidence/" || true
           sudo rm -f "$D/sealed-evidence/world.sock"
           sudo chown -R "$(id -u):$(id -g)" "$D/work" "$D/sealed-evidence" || true
-          cat "$D/work/handoff/captures/index.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
-          du -b "$D"/work/handoff/captures/* 2>/dev/null | sort -k2 >> "$GITHUB_STEP_SUMMARY" || true
-          if [ -f "$D/work/evidence/results.md" ]; then
-            cat "$D/work/evidence/results.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SEALED" = true ]; then
+            python3 -I - "$D/work/evidence/results.json" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          print(f"### Capture of device {os.environ['DEVICE']}\n")
+          try:
+              checks = [c for r in json.load(open(sys.argv[1]))["scenarios"] for c in r["checks"]]
+              print(f"- Windows-side checks passed: {sum(c['result'] == 'PASS' for c in checks)} of {len(checks)}")
+          except (OSError, ValueError, KeyError):
+              print("- No capture results were written.")
+          print(f"- Hand-off lint: {os.environ.get('LINT') or 'not run'}")
+          PY
           else
-            echo "No capture results were written." >> "$GITHUB_STEP_SUMMARY"
+            cat "$D/work/handoff/captures/index.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+            du -b "$D"/work/handoff/captures/* 2>/dev/null | sort -k2 >> "$GITHUB_STEP_SUMMARY" || true
+            if [ -f "$D/work/evidence/results.md" ]; then
+              cat "$D/work/evidence/results.md" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "No capture results were written." >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
 
       # Only what the blind engineer may see; for a sealed device only once
@@ -224,17 +294,28 @@ jobs:
           path: ${{ runner.temp }}/drvsynth/work/handoff/
           if-no-files-found: warn
 
-      # Logs that reveal the protocol (driver traces, the device's own log).
+      # What reveals the protocol (driver traces, the device's own log, the
+      # exact timelines): encrypted to the lead's key for a sealed device.
+      - name: Capture evidence for the lead (encrypted for a sealed device)
+        if: always()
+        timeout-minutes: 5
+        run: |
+          . "$BENCH/bench/ci-steptime.sh" capture-evidence
+          ev=("$D/work/evidence" "$D/work/evidence-dmesg.txt" "$D/sealed-evidence" "$D/logs")
+          if [ "$SEALED" = true ]; then
+            # The bundle too: when the lint failed, it is the lead's only copy.
+            python3 -I "$BENCH/bench/seal.py" lock --key "$BENCH/keys/lead.pub.asc" \
+              --out "$D/upload/capture/capture-evidence.tar.gpg" "${ev[@]}" "$D/work/handoff"
+          else
+            cp -r "${ev[@]}" "$D/upload/capture/" 2>/dev/null || true
+          fi
+          bash "$BENCH/bench/ci-steptime.sh" --report "$D/timings.tsv" >> "$GITHUB_STEP_SUMMARY" || true
+
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: drvsynth-${{ env.DEVICE }}-sealed-capture-evidence
-          path: |
-            ${{ runner.temp }}/drvsynth/work/evidence/
-            ${{ runner.temp }}/drvsynth/work/evidence-dmesg.txt
-            ${{ runner.temp }}/drvsynth/sealed-evidence/
-            ${{ runner.temp }}/drvsynth/build/build-evidence/
-            ${{ runner.temp }}/drvsynth/build/windows/summary.txt
+          path: ${{ runner.temp }}/drvsynth/upload/capture/
           if-no-files-found: warn
 
   score:
@@ -242,6 +323,7 @@ jobs:
     needs: unit
     if: inputs.score
     runs-on: ubuntu-24.04
+    # Measured (stage A): 1.5 to 2.5 minutes for four drivers.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -251,8 +333,10 @@ jobs:
           DEVICE_INPUT: ${{ inputs.device }}
         run: |
           python3 -I "$BENCH/bench/manifest.py" env "${DEVICE_INPUT}" >> "$GITHUB_ENV"
-          echo "D=$RUNNER_TEMP/drvsynth" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/drvsynth"
+          D="$RUNNER_TEMP/drvsynth"
+          mkdir -p "$D/upload"
+          echo "D=$D" >> "$GITHUB_ENV"
+          . "$BENCH/bench/ci-steptime.sh" device
 
       # Every driver under test is an untrusted program: it runs as one of
       # these users, which cannot read the checkout or $RUNNER_TEMP (the
@@ -261,6 +345,7 @@ jobs:
       - name: Tools, and unprivileged users without network for the drivers under test
         timeout-minutes: 5
         run: |
+          . "$BENCH/bench/ci-steptime.sh" tools
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends python3-usb acl usbutils
           python3 -c 'import usb, sys; print("pyusb", usb.__version__, "python", sys.version.split()[0])'
@@ -277,6 +362,7 @@ jobs:
         env:
           DRVSYNTH_SEAL_PRIVATE_KEY: ${{ env.SEALED == 'true' && secrets.DRVSYNTH_SEAL_PRIVATE_KEY || '' }}
         run: |
+          . "$BENCH/bench/ci-steptime.sh" sealed-material
           if [ "$SEALED" = true ]; then
             python3 -I "$BENCH/bench/seal.py" decrypt "$DEVICE" --dest "$BENCH/sealed"
           else
@@ -288,24 +374,44 @@ jobs:
       # bench/score_all.py: the suite drivers on one fresh device, then each
       # candidate on its own; one JSON per run as soon as it is scored. The
       # batch's deadline (40 min) is below this step's limit, which is below
-      # the job's.
+      # the job's. For a sealed device it prints counts only (--quiet): the
+      # scorer's reports and every log go to files.
       - name: Score the suite drivers and every candidate
         timeout-minutes: 45
         run: |
+          . "$BENCH/bench/ci-steptime.sh" score
+          quiet=()
+          if [ "$SEALED" = true ]; then quiet=(--quiet); fi
           sudo python3 -I "$BENCH/bench/score_all.py" run --device "$DEVICE" --out "$D/score" \
-            --command-timeout 600 --budget 420 --deadline 2400
+            --command-timeout 600 --budget 420 --deadline 2400 "${quiet[@]}"
 
       - name: Results; the suite must tell the drivers apart
         if: always()
         timeout-minutes: 3
         run: |
+          . "$BENCH/bench/ci-steptime.sh" results
           sudo pkill -f "drvsynth/[s]ealed/" || true
           sudo chown -R "$(id -u):$(id -g)" "$D/score" || true
-          python3 -I "$BENCH/bench/score_all.py" summary --out "$D/score" >> "$GITHUB_STEP_SUMMARY"
+          quiet=()
+          if [ "$SEALED" = true ]; then quiet=(--quiet); fi
+          python3 -I "$BENCH/bench/score_all.py" summary --out "$D/score" "${quiet[@]}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Score evidence for the lead (encrypted for a sealed device)
+        if: always()
+        timeout-minutes: 3
+        run: |
+          . "$BENCH/bench/ci-steptime.sh" score-evidence
+          if [ "$SEALED" = true ]; then
+            python3 -I "$BENCH/bench/seal.py" lock --key "$BENCH/keys/lead.pub.asc" \
+              --out "$D/upload/score-evidence.tar.gpg" "$D/score"
+          else
+            cp -r "$D/score" "$D/upload/" 2>/dev/null || true
+          fi
+          bash "$BENCH/bench/ci-steptime.sh" --report "$D/timings.tsv" >> "$GITHUB_STEP_SUMMARY" || true
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: drvsynth-${{ env.DEVICE }}-sealed-score
-          path: ${{ runner.temp }}/drvsynth/score/
+          path: ${{ runner.temp }}/drvsynth/upload/
           if-no-files-found: warn
