@@ -156,7 +156,8 @@ jobs:
           ls -l /dev/usbmon* | head
           command -v lsusb >/dev/null || sudo apt-get install -y --no-install-recommends usbutils
           {
-            echo "# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0"
+            # A sealed device's bundle names nothing that points at this repository.
+            [ "$SEALED" = true ] || echo "# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0"
             echo "# lsusb -v -d $VIDPID (usbutils $(lsusb --version 2>&1 | awk '{print $NF}')), as root, on a Linux computer"
             echo
             sudo lsusb -v -d "$VIDPID" 2>&1
@@ -166,10 +167,25 @@ jobs:
       - name: Scripted sessions under Wine, captured
         run: |
           sudo dmesg --clear || true
-          docker run --rm --privileged --network host -e SESSIONS_SCRIPT \
+          docker run --rm --privileged --network host -e SESSIONS_SCRIPT -e SEALED \
             -v /dev:/dev -v /sys:/sys -v /run/udev:/run/udev:ro \
             -v "$GITHUB_WORKSPACE:/src:ro" -v "$D/build/artifact:/build:ro" -v "$D/run:/run/drvsynth" \
             -v "$D/work:/work" "$FEDORA_IMAGE" bash "/src/$BENCH/bench/ci-capture.sh"
+
+      # No forbidden string in the bundle (bench/handoff_lint.py): the
+      # project's names, and for a sealed device its own list. Prints only
+      # file names and rule numbers. c0's bundle names the project (its
+      # licence lines, its capture-tool name): reported, not failed.
+      - name: Hand-off lint
+        id: lint
+        timeout-minutes: 3
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$D/work"
+          if [ "$SEALED" = true ]; then
+            sudo python3 -I "$BENCH/bench/handoff_lint.py" "$D/work/handoff" --forbidden "$BENCH/sealed/FORBIDDEN.txt"
+          else
+            python3 -I "$BENCH/bench/handoff_lint.py" "$D/work/handoff" --report-only | tail -n 1
+          fi
 
       - name: Results
         if: always()
@@ -189,9 +205,10 @@ jobs:
             echo "No capture results were written." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # Only what the blind engineer may see.
+      # Only what the blind engineer may see; for a sealed device only once
+      # the lint has passed.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
+        if: always() && (env.SEALED != 'true' || steps.lint.outcome == 'success')
         with:
           name: drvsynth-${{ env.DEVICE }}-handoff
           path: ${{ runner.temp }}/drvsynth/work/handoff/

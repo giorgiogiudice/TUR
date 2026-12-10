@@ -5,7 +5,7 @@
 # container with Fedora 45's own Wine (workflow exp-drvsynth, job
 # "capture"):
 #
-#   docker run --privileged --network host -e SESSIONS_SCRIPT -v /dev:/dev -v /sys:/sys \
+#   docker run --privileged --network host -e SESSIONS_SCRIPT -e SEALED -v /dev:/dev -v /sys:/sys \
 #       -v /run/udev:/run/udev:ro -v CHECKOUT:/src:ro -v BUILD:/build:ro \
 #       -v RUN_DIR:/run/drvsynth -v WORK:/work fedora:45@sha256:... \
 #       bash /src/tests/experiments/drvsynth/bench/ci-capture.sh
@@ -13,7 +13,8 @@
 # after the emulated device has been plugged in on the runner and usbmon
 # loaded. SESSIONS_SCRIPT is the device's session script (from its manifest,
 # relative to its sealed directory, which the workflow has put at
-# tests/experiments/drvsynth/sealed/). Writes /work/handoff (captures and
+# tests/experiments/drvsynth/sealed/); SEALED=true writes a neutral bundle
+# (sessions.py --neutral). Writes /work/handoff (captures and
 # timelines) and /work/evidence.
 set -euo pipefail
 
@@ -37,6 +38,8 @@ id tur >/dev/null 2>&1 || useradd -m -u 1001 tur
 mkdir -p "${work}/build"
 cp /build/* "${work}/build/"
 chmod -R a+rX "${work}/build"
+neutral=()
+if [ "${SEALED:-false}" = true ]; then neutral=(--neutral); fi
 python3 -I /src/tests/experiments/drvsynth/bench/sessions.py --build "${work}/build" \
     --evidence "${work}/evidence" --out "${work}/handoff" --run-dir /run/drvsynth --user tur \
-    --device-sessions "/src/tests/experiments/drvsynth/sealed/${SESSIONS_SCRIPT:?}"
+    --device-sessions "/src/tests/experiments/drvsynth/sealed/${SESSIONS_SCRIPT:?}" "${neutral[@]}"

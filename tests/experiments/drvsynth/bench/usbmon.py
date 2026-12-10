@@ -9,10 +9,14 @@ the event's data. That header is exactly a LINKTYPE_USB_LINUX (189) record,
 so each event becomes one pcapng Enhanced Packet Block unchanged; Wireshark
 and tshark read the files.
 
-  usbmon.py capture --bus N [--dev D] --out FILE.pcapng   until SIGINT/SIGTERM
+  usbmon.py capture --bus N [--dev D] --out FILE.pcapng [--application NAME]
+                                                           until SIGINT/SIGTERM
   usbmon.py text FILE.pcapng [--t0 EPOCH_SECONDS]          readable form on stdout
 
-As a module: Capture(bus, dev, path).start() / .stop(), and text(path, t0).
+As a module: Capture(bus, dev, path, application).start() / .stop(), and
+text(path, t0, title, spdx). The pcapng section header records the capture
+tool's name (shb_userappl): APPLICATION, a neutral "usbmon" unless the
+caller names another (device c0 keeps the name its committed captures have).
 Needs root (or read access to /dev/usbmonN) and the usbmon module loaded.
 """
 
@@ -33,6 +37,7 @@ HDR = struct.Struct("<QBBBBHbbqiiII8s")  # struct mon_bin_hdr, 48 bytes
 assert HDR.size == 48
 XFER = {0: "iso", 1: "intr", 2: "ctrl", 3: "bulk"}
 EVENT = {ord("S"): "S", ord("C"): "C", ord("E"): "E"}
+APPLICATION = "usbmon"
 
 
 def _block(block_type: int, body: bytes) -> bytes:
@@ -62,8 +67,8 @@ def epb(ts_us: int, data: bytes) -> bytes:
 class Capture:
     """Captures one bus (optionally one device address) into a pcapng file."""
 
-    def __init__(self, bus: int, dev: int | None, path: str) -> None:
-        self.bus, self.dev, self.path = bus, dev, path
+    def __init__(self, bus: int, dev: int | None, path: str, application: str = APPLICATION) -> None:
+        self.bus, self.dev, self.path, self.application = bus, dev, path, application
         self.stop_flag = threading.Event()
         self.thread: threading.Thread | None = None
         self.packets = 0
@@ -81,7 +86,7 @@ class Capture:
     def _run(self) -> None:
         try:
             with open(self.path, "wb") as f:
-                f.write(shb("TUR drvsynth test bench (usbmon)") + idb(f"usbmon{self.bus}"))
+                f.write(shb(self.application) + idb(f"usbmon{self.bus}"))
                 poller = select.poll()
                 poller.register(self.fd, select.POLLIN)
                 while True:
@@ -148,12 +153,12 @@ def describe(raw: bytes) -> dict:
             "data": raw[48:48 + len_cap] if flag_data == 0 else b""}
 
 
-def text(path: str, t0: float | None = None, title: str = "") -> str:
+def text(path: str, t0: float | None = None, title: str = "", spdx: bool = True) -> str:
     packets = list(read_pcapng(path))
     if t0 is None:
         t0 = packets[0][0] / 1e6 if packets else 0.0
     out = [
-        "# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0",
+        *(["# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0"] if spdx else []),
         f"# {title or os.path.basename(path)}: readable form of the pcapng capture beside this file",
         "# (Linux usbmon, one line per event; the pcapng is the complete record).",
         "#",
@@ -192,6 +197,7 @@ def main() -> int:
     c.add_argument("--bus", type=int, required=True)
     c.add_argument("--dev", type=int)
     c.add_argument("--out", required=True)
+    c.add_argument("--application", default=APPLICATION)
     t = sub.add_parser("text")
     t.add_argument("pcapng")
     t.add_argument("--t0", type=float)
@@ -199,7 +205,7 @@ def main() -> int:
     if args.command == "text":
         sys.stdout.write(text(args.pcapng, args.t0))
         return 0
-    cap = Capture(args.bus, args.dev, args.out).start()
+    cap = Capture(args.bus, args.dev, args.out, args.application).start()
     done = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: done.set())
     signal.signal(signal.SIGINT, lambda *_: done.set())

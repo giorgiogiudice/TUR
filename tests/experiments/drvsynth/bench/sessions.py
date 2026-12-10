@@ -62,6 +62,10 @@ def load_device(path: str):
     return module
 
 SPDX_MD = "<!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->"
+# The capture tool's name in c0's pcapng headers (its committed captures
+# have it). A sealed device's bundle (--neutral) names nothing that points
+# at this repository: no licence line naming it, a neutral tool name.
+LEGACY_APPLICATION = "TUR drvsynth test bench (usbmon)"
 # The driver host's log: plug-and-play, loading, the drivers' own prints.
 DEBUG_HOST = "+wdfldr,+plugplay,+loaddll,+seh,warn+debugstr,err+all,fixme+all"
 
@@ -72,6 +76,8 @@ class Bench:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.dev = load_device(args.device_sessions)
+        self.spdx_md = [] if args.neutral else [SPDX_MD]
+        self.application = usbmon.APPLICATION if args.neutral else LEGACY_APPLICATION
         self.build = pathlib.Path(args.build).resolve()
         self.out = pathlib.Path(args.out)
         (self.out / "captures").mkdir(parents=True, exist_ok=True)
@@ -128,7 +134,7 @@ class Bench:
     def session(self, sc, number: int, title: str, steps: list[Step], boot: bool) -> None:
         stem = f"session-{number:02d}"
         pcap = self.out / "captures" / f"{stem}.pcapng"
-        cap = usbmon.Capture(self.device["bus"], self.device["dev"], str(pcap)).start()
+        cap = usbmon.Capture(self.device["bus"], self.device["dev"], str(pcap), self.application).start()
         t0 = cap.started_at
         timeline: list[dict] = []
         time.sleep(0.5)
@@ -174,14 +180,15 @@ class Bench:
             time.sleep(0.7)
         packets = cap.stop()
         sc.check(f"{stem}:captured", packets > 0 and not cap.error, f"{packets} packets{' ' + cap.error if cap.error else ''}")
-        (self.out / "captures" / f"{stem}.txt").write_text(usbmon.text(str(pcap), t0, f"{stem}.pcapng"))
+        (self.out / "captures" / f"{stem}.txt").write_text(usbmon.text(str(pcap), t0, f"{stem}.pcapng",
+                                                                       spdx=not self.args.neutral))
         self.write_timeline(stem, number, title, timeline, packets)
 
     def write_timeline(self, stem: str, number: int, title: str, timeline: list, packets: int) -> None:
         doc = {"session": number, "title": title, "capture": f"{stem}.pcapng", "text": f"{stem}.txt",
                "clock": "seconds since the capture started", "entries": timeline}
         (self.out / "captures" / f"{stem}.timeline.json").write_text(json.dumps(doc, indent=2) + "\n")
-        md = [SPDX_MD, f"# Session {number:02d}: {title}", "",
+        md = [*self.spdx_md, f"# Session {number:02d}: {title}", "",
               f"Capture: `{stem}.pcapng` (readable form: `{stem}.txt`), {packets} USB events.",
               "Times are seconds since the capture started, on the same clock as the capture.",
               "Each \"did\" entry is one run of the gadget's Windows program; \"saw\" is what it printed.",
@@ -235,7 +242,7 @@ class Bench:
             self.h.revoke(self.device["node"])
             sc.finish()
         self.verify_with_tshark(sc)
-        lines = [SPDX_MD, "# Captures", "", "| Session | Title | User actions | USB events | pcapng bytes |", "|---|---|---|---|---|"]
+        lines = [*self.spdx_md, "# Captures", "", "| Session | Title | User actions | USB events | pcapng bytes |", "|---|---|---|---|---|"]
         for s in self.index:
             lines.append(f"| [{s['session']:02d}](session-{s['session']:02d}.timeline.md) | {s['title']} | "
                          f"{s['actions']} | {s['events']} | {s['pcapng_bytes']} |")
@@ -262,6 +269,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--run-dir", required=True, help="the emulator's ready file and world socket")
     ap.add_argument("--device-sessions", required=True, help="the device's session script")
+    ap.add_argument("--neutral", action="store_true", help="a sealed device's bundle: no project names in it")
     ap.add_argument("--user", default="tur")
     args = ap.parse_args()
     if os.geteuid() != 0:
