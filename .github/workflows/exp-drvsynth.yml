@@ -187,7 +187,8 @@ jobs:
           sudo modprobe usbmon
           sudo chmod 700 "$D/run"
           sudo chown root:root "$D/run"
-          mapfile -t args < <(python3 -I "$BENCH/bench/manifest.py" capture-args "$DEVICE")
+          python3 -I "$BENCH/bench/manifest.py" capture-args "$DEVICE" > "$D/capture-args"
+          mapfile -t args < "$D/capture-args"
           # Runs until the Results step stops it (30 minutes at most); its
           # output goes to a file.
           sudo nohup timeout -k 10 1800 python3 -I "$BENCH/sealed/$EMULATOR" run --log-dir "$D/run" --control "$D/run/world.sock" \
