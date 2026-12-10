@@ -12,8 +12,9 @@ tests/experiments/drvsynth/sealed/ (root's, mode 0700). It holds no
 protocol knowledge: the device's manifest names the emulator, its fresh
 arguments, the scorer and the suite drivers (bench/manifest.py).
 
-  1. Suite: one fresh device; each suite driver (manifest "suite") is
-     copied to /opt/drvsynth/drivers/NAME/ and scored as --suite-user; then
+  1. Suite: one fresh device; the suite drivers' directories (manifest
+     "suite", paths in the sealed directory) are copied to /opt/drvsynth/drivers/
+     with their layout and each driver is scored as --suite-user; then
      `scorer validate` (the suite must tell them apart). The copies are
      deleted before any candidate runs.
   2. Every candidates/ID/RUN/ holding the manifest's "program", in sorted
@@ -214,13 +215,15 @@ class Batch:
         users = [self.args.suite_user]
         run_dir = self.plug("suite", users)
         try:
+            # The suite's directories keep their layout under DRIVERS (c0's
+            # wrong drivers load ../../reference/gadget.py).
+            for top in sorted({rel.split("/")[0] for rel in self.m["suite"].values()}):
+                self.install(SEALED / top, top, self.args.suite_user)
             for name, rel in self.m["suite"].items():
                 if run_dir is None:
                     self.record(name, "suite", "error: the device did not start", 0)
                     continue
-                program = SEALED / rel
-                dest = self.install(program.parent, name, self.args.suite_user)
-                self.score(name, "suite", dest / program.name, self.args.suite_user, run_dir)
+                self.score(name, "suite", DRIVERS / rel, self.args.suite_user, run_dir)
         finally:
             self.unplug("suite", users)
         rc = self.cmd([sys.executable, "-I", str(SEALED / self.m["scorer"]), "validate",

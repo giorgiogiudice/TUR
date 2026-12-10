@@ -28,8 +28,9 @@ nothing in it is sealed (it is public even for a sealed device).
                        tells the reference and wrong drivers apart
   features             the number of scored features
   suite                driver name -> program, relative to the sealed
-                       directory: the reference and the wrong drivers, under
-                       the names the scorer's `validate` expects
+                       directory and inside a subdirectory of it: the
+                       reference and the wrong drivers, under the names the
+                       scorer's `validate` expects
   program              a candidate's program inside candidates/<id>/<run>/
   timeline_noise_seed  null, or the seed of bench/timeline_noise.py
 
@@ -100,7 +101,8 @@ def load(device: str, bench: pathlib.Path = BENCH) -> dict:
     for name, program in suite.items():
         if not ID.match(name):
             raise ManifestError(f"suite: driver name {name!r}")
-        _relative(program, f"suite.{name}")
+        if "/" not in _relative(program, f"suite.{name}"):
+            raise ManifestError(f"suite.{name}: a suite driver lives in a directory of its own")
     seed = m.get("timeline_noise_seed")
     if seed is not None and not isinstance(seed, int):
         raise ManifestError("timeline_noise_seed: null or a whole number")
