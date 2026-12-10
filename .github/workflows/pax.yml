@@ -10,6 +10,9 @@
 #
 # No real model is called and no API key exists: the provider is a script
 # that runs on the runner. This runs on Ubuntu, not on the TUR image.
+#
+# The accessibility job, under KWin, runs only when the workflow is started
+# by hand.
 name: pax
 
 on:
@@ -26,13 +29,9 @@ on:
       - "schemas/pax-*.json"
       - "rust-toolchain.toml"
       - ".github/workflows/pax.yml"
-      # The accessibility job runs these desktop programs and builds them in
-      # the desktop builder image.
-      - "desktop/apps/tur-settings/**"
-      - "desktop/apps/tur-pax-overlay/**"
-      - "desktop/kit/**"
-      - "desktop/ci/builder/**"
-      - "desktop/ci/builder.lock"
+      # The accessibility job is started by hand only, so the desktop
+      # programs it runs are not listed: a change to them alone starts
+      # nothing here.
   pull_request:
     paths:
       # tur-pax, its providers and memory, and every component: which of
@@ -45,13 +44,9 @@ on:
       - "schemas/pax-*.json"
       - "rust-toolchain.toml"
       - ".github/workflows/pax.yml"
-      # The accessibility job runs these desktop programs and builds them in
-      # the desktop builder image.
-      - "desktop/apps/tur-settings/**"
-      - "desktop/apps/tur-pax-overlay/**"
-      - "desktop/kit/**"
-      - "desktop/ci/builder/**"
-      - "desktop/ci/builder.lock"
+      # The accessibility job is started by hand only, so the desktop
+      # programs it runs are not listed: a change to them alone starts
+      # nothing here.
   workflow_dispatch:
 
 permissions:
@@ -281,11 +276,16 @@ jobs:
   # (tur-pax-overlay). Wine's notepad is measured. Runs in the desktop
   # builder image (Fedora 45, the KWin the TUR image ships) with the
   # accessibility stack and the applications added (tests/pax/a11y/
-  # Containerfile). No model is called.
+  # Containerfile). No model is called. Heavy: it runs only when the
+  # workflow is started by hand.
   accessibility:
     name: Operate applications through the accessibility tree, under KWin
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: read   # the builder's base from TUR's mirror (ghcr.io)
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -312,11 +312,40 @@ jobs:
           path: ${{ env.BUILDER_DIR }}
           key: ${{ steps.key.outputs.key }}
 
-      - name: Build the builder image, if the cache has none
+      # Without the cache: from TUR's registry, the image builder.lock pins
+      # or the one a run pushed for these inputs; without either, built
+      # (desktop/README.md, "The builder image").
+      - name: The builder image from TUR's registry, if the cache has none
+        id: fetch
         if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          status=0
+          desktop/ci/fetch-builder.sh "$BUILDER_DIR" || status=$?
+          case "$status" in
+            0) echo "fetched=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "fetched=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+      # The pinned Fedora base from TUR's mirror: TUR_BUILD_CONTEXTS.
+      - uses: ./.github/actions/use-base-mirror
+        if: steps.cache.outputs.cache-hit != 'true' && steps.fetch.outputs.fetched != 'true'
+        with:
+          check: "false"
+          images: desktop/ci/builder.lock
+
+      - name: Build the builder image, if neither the cache nor the pin has one
+        if: steps.cache.outputs.cache-hit != 'true' && steps.fetch.outputs.fetched != 'true'
         run: desktop/ci/build-builder.sh "$BUILDER_DIR"
 
       - name: Load the builder image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
         run: desktop/ci/load-builder.sh "$BUILDER_DIR"
 
       - name: The test image (accessibility bus, GTK, Firefox, Wine)
