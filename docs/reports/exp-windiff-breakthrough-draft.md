@@ -4,11 +4,11 @@
 A proposal for the owner, not part of the site. It would go under bet 2, "A
 compatibility autopilot", as a dated subsection, after the autopilot's
 "Next." paragraph. The bet's row in the table at the top would gain: "**the
-loop that finds where Wine differs from Windows and fixes it ran three
+loop that finds where Wine differs from Windows and fixes it ran four
 times end to end** (six small fixes; one failed at first, was caught, and
-its correction held)". Every number is from runs 48367695435, 48452232023
-and 48585448430 and [the report](exp-windiff-1.md), sections 16 to 18, 21
-and 22. It stays a draft until the owner decides.
+its correction held; in the fourth run all six passed every step)". Every
+number is from runs 48367695435, 48452232023, 48585448430 and 48603116245
+and [the report](exp-windiff-1.md), sections 16 to 18 and 21 to 23. It stays a draft until the owner decides.
 
 ---
 
@@ -40,7 +40,7 @@ What was shown:
   reading, console programs that never see Ctrl+Z as the end of input, and
   Chinese or Japanese characters taking one column in the console instead of
   two.
-- **The whole loop ran three times.** In the first run, for each of the three
+- **The whole loop ran four times.** In the first run, for each of the three
   smallest new causes, the new test failed on Wine without the fix, the fix
   applied, Wine rebuilt (in seconds with a cache), the observations it was
   meant to change now matched Windows (11 of them, as predicted before the
@@ -57,6 +57,14 @@ What was shown:
   observations now match Windows, none that matched before stopped
   matching (the same single step in the diverged walk aside), every fix's
   test failed on Wine without the fixes and passed with them.
+- **All six fixes passed every step.** In the fourth run every fix's test
+  also passed on real Windows, with no failure in the lines the fixes
+  add or change. Before it, two lines of Wine's own tests that one fix
+  changes had failed on GitHub's Windows machine, because its temporary
+  folder has a short 8.3 name (`RUNNER~1`) and the lines compare against
+  it. The tests were given a temporary folder without a short name, with
+  a prediction written first: those two lines and twelve others that had
+  failed the same way would pass. They did.
 - **A wrong fix was caught.** The remaining new fix (a copied file losing its
   hidden mark) applied and built, but the observation stayed different and
   its own test failed on the fixed Wine. Both were reported by the run
@@ -90,15 +98,16 @@ are what is new, as far as a search can tell.
   (process priorities) were skipped as too large for this method. This
   shows the loop works and checks itself, not that it fixes a useful share
   of what it finds.
-- One check is not clean. One fix removes the "known to fail on Wine" mark
-  from two existing lines of Wine's own tests, because they pass with the
-  fix. On GitHub's Windows machine those two lines fail: they expect the
-  temporary folder's short 8.3 name (`RUNNER~1`) where Windows returns the
-  long one. They failed the same way in both earlier runs, before the fix
-  touched them, and the fix's own new test passes on Windows; but by the
-  loop's own rule that fix did not pass its Windows step in the third run.
+- One fix passed its Windows step only once the Windows machine's
+  temporary folder was changed. The fix removes the "known to fail on
+  Wine" mark from two lines of Wine's own tests, because they pass with
+  the fix; on GitHub's Windows machine they failed in the first three runs,
+  with or without the fix, because of the folder's short name. The rule
+  was not changed; the test environment was, after the failure was seen
+  and with a prediction written before the next run.
 - The first two runs took about 36 minutes of CI time each (the third
-  run's time was not read), and a fix costs seconds of rebuilding; how
+  and fourth runs' time was not read; in the fourth, Wine's cached build
+  was reused and took 34 seconds), and a fix costs seconds of rebuilding; how
   long the AI agent took to write each fix and its test was not measured,
   so "low cost" is shown only for the machines.
 - The fixes stay in TUR's own queue. They are not in Wine, and Wine's
@@ -117,7 +126,6 @@ are what is new, as far as a search can tell.
   They are real differences from Windows, not fixes an application was seen to
   need.
 
-**Next.** One more run, to show that the cached Wine build is now reused,
-and turning the findings into bug reports that a person sends to Wine
-(eight drafts are in the report's folder, six of them confirmed by a test
-that failed on Wine and passed on Windows).
+**Next.** Turning the findings into bug reports that a person sends to
+Wine (eight drafts are in the report's folder, six of them confirmed by a
+test that failed on Wine and passed on Windows).
