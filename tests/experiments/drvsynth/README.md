@@ -1,98 +1,155 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # Experiment drvsynth: driver synthesis from USB captures
 
-> **Blind engineer: do not read this file.** Your instructions are in
-> [`handoff/README.md`](handoff/README.md); use nothing outside `handoff/`.
+> **Solvers: do not read this file.** Your instructions are the ones in
+> your trial directory; use nothing else.
 
-**Hypothesis (tested in stage B, by someone else):** given only a
-recording of the USB traffic between a device and its Windows driver, an AI
-can write a working native Linux driver for the device. If it holds, TUR
-could learn a device once from its Windows driver (which TUR can already
-run in Wine's user-space driver host: `docs/reports/windows-drivers-2.md`)
-and every TUR computer would then support it natively.
+**Hypothesis:** given only a recording of the USB traffic between a device
+and its Windows driver, an AI can write a working native Linux driver for
+the device. If it holds, TUR could learn a device once from its Windows
+driver (which TUR can already run in Wine's user-space driver host:
+`docs/reports/windows-drivers-2.md`) and every TUR computer would then
+support it natively.
 
-This directory is **stage A, the test bench**. Its result is
-`docs/reports/exp-drvsynth-1.md`.
+Stage A built the bench and stage B ran the first blind trial on one
+invented device (`docs/reports/exp-drvsynth-1.md`). The bench now handles
+several devices, one per run, with each device's hidden material kept
+encrypted in this public repository until the end of a stage.
 
-## Layout and separation
+## Layout
 
 | Path | Who may read it | What |
 |---|---|---|
-| `handoff/` | the blind engineer, and only this | the task card (`TASK.md`), the device's `lsusb -v`, the captures (pcapng and text) with user-action timelines, the rules (`README.md`) |
-| `candidate/` | written by the blind engineer | the Linux driver under test (`gadget.py`); absent until a trial |
-| `bench/` | the bench's maintainers | capture tooling that holds no protocol knowledge: the usbmon recorder and pcapng writer (`usbmon.py`), the scripted sessions (`sessions.py`), the device "world" client (`world.py`), the CI build and run scripts |
-| `sealed/` | **never the blind engineer** | the protocol specification (`PROTOCOL.md`), the emulated device (`emulator.py`), the Windows KMDF driver and program (`windows/`), the reference Linux driver (`reference/`), two deliberately wrong drivers (`wrong/`), the scoring suite (`score.py`) |
+| `devices/<id>/device.json` | anyone | the device's manifest: USB ID, emulator, its arguments, session script, Windows build, scorer, feature count, suite drivers (fields: `bench/manifest.py`) |
+| `devices/<id>/handoff/` | the solver, and only this | the bundle: task card, `lsusb -v`, captures (pcapng and text) with user-action timelines, rules |
+| `devices/<id>/sealed.tar.gpg`, `SEALED.sha256` | anyone (it is encrypted) | a sealed device's hidden material and the commitment to it (`bench/seal.py`) |
+| `devices/c0/sealed/` | **never a solver** | stage B's device, in plain text because stage B made it public: protocol, emulator, Windows driver and program, reference and wrong drivers, scorer, session script |
+| `candidates/<id>/<run>/` | written by one solver | a solver's driver and notebook, committed unchanged; `candidates/c0/stage-b/` is stage B's |
+| `bench/` | the bench's maintainers | tooling with no protocol knowledge: usbmon recorder and pcapng writer, session runner, world client, manifest, sealing, hand-off lint, timeline noise, batch scoring, CI scripts |
+| `solver/` | the lead | trial set-up, the solver's instructions and notebook template, the recognition probe, the transcript audit |
+| `keys/` | anyone | `seal.pub.asc` (sealed material is encrypted to it) and `lead.pub.asc` (CI evidence is encrypted to it): public keys only |
+| `tests/` | anyone | the bench's unit tests (`python3 -m unittest discover -s tests/experiments/drvsynth/tests`) |
 
-The device, its protocol, its vendor and its name were invented for this
-experiment and exist nowhere else, so no model can know them from training
-data. The hand-off bundle names only what a user or a USB analyser would
-see: the USB descriptors, the bytes on the wire, and what the user did and
-saw. It contains no source, no protocol description and no internal names;
-the session harness drives the device's "world" (temperature, buttons)
-through a socket that speaks user-level terms only, and the capture's
-timelines are written from those terms.
+At run time the workflow puts the device's sealed directory at `sealed/`
+(copied for c0, decrypted for a sealed device), owned by root and readable
+by root only, so every device's sealed files find `bench/` and
+`tests/windows-drivers/` by the same relative paths. `.gitignore` keeps
+`sealed/` and plain working copies under `devices/*/sealed/` out of
+commits.
 
-What the blind engineer must not see, besides `sealed/`: this file, `bench/`,
-the report, the pull requests, and the CI logs, artifacts and step
-summaries of the `exp-drvsynth` workflow (the scoring output names what is
-checked). The `drvsynth-handoff` artifact is the only CI output meant for
-them, and its content is what is committed under `handoff/`.
+What a solver must not see: everything outside its trial directory,
+including this file, `bench/`, the reports, pull requests, and the logs,
+artifacts and summaries of the `exp-drvsynth` workflow.
 
-## How the bench works
+## A device
 
-All of it runs in CI (`.github/workflows/exp-drvsynth.yml`); nothing is
-built or run on a development machine.
+Its sealed directory holds, besides the protocol and the Windows sources:
 
-- **capture** job: builds the Windows driver (`sealed/windows/qfdesk.c`,
-  KMDF 1.33) and program (`gadget.c`) with the toolchain of the
-  windows-drivers experiment, on its KMDF runtime built from Microsoft's MIT
-  source and its Wine patch set (both cached). The emulated device is
-  plugged into the runner's USB/IP virtual host controller; Wine's driver
-  host loads the driver; `bench/sessions.py` runs ten scripted sessions,
-  each recorded by usbmon, and checks every action's output and the
-  device's resulting state (the captures are only handed off if all
-  checks pass). Artifact `drvsynth-handoff`.
-- **score** job: starts a fresh emulated device (a firmware version, serial
-  number and nonces that appear in no capture), then runs
-  `sealed/score.py` against the reference driver, the two wrong drivers
-  and, if present, `candidate/gadget.py`. Each driver runs as an
-  unprivileged user that can reach the device node but not the checkout or
-  the device's control socket. `score.py validate` fails the job unless
-  the reference passes every feature and each wrong driver fails what it
-  gets wrong. Artifact `drvsynth-sealed-score`.
+- the emulator, `emulator run --log-dir DIR --control SOCKET ARGS...`,
+  which plugs the device into the runner's USB/IP virtual host controller,
+  writes `DIR/ready` (JSON with the device node) and serves until SIGTERM;
+  `SOCKET` drives the device's "world" in user terms;
+- the session script (`bench/steps.py`, c0's `sessions.py` is the example):
+  `SESSIONS`, the Windows program's and driver package's file names, the
+  lines the driver host's log must contain;
+- the Windows build, `build.sh OUTPUT_DIR RUNTIME_DIR`;
+- the scorer, `score.py run ...` (one driver) and `score.py validate`
+  (the suite tells the reference and wrong drivers apart);
+- the reference driver and at least two wrong ones (a replay and an almost
+  right one);
+- for a sealed device, `FORBIDDEN.txt`: strings and byte sequences that
+  must not appear in its bundle (`bench/handoff_lint.py`).
 
-Refreshing the hand-off bundle: download `drvsynth-handoff` from a green
-capture run (`scripts/dev/ci.py artifact RUN drvsynth-handoff DIR`), replace
-`handoff/descriptors.txt` and `handoff/captures/` with it, commit, and note
-the run ID in the report. Changing a session or the device invalidates any
-trial run against the old bundle.
+**Sealing** (designer side, before any capture): `bench/seal.py hash ID`
+writes `SEALED.sha256` from a deterministic tarball of the plain working
+copy `devices/ID/sealed/`; `seal.py encrypt ID` writes `sealed.tar.gpg`
+to `keys/seal.pub.asc`; commit those two and the manifest, then delete the
+plain copy before the first solver session. CI decrypts with the secret
+`DRVSYNTH_SEAL_PRIVATE_KEY` and refuses material that does not match
+`SEALED.sha256`. At the end of the stage the plain material is published
+(`git add -f`) and `seal.py verify-published ID` checks it against the
+commitment.
 
-## Running a blind trial (stage B)
+## How the bench runs
 
-1. Give the blind engineer (an AI agent, in a fresh context) this
-   repository with the instruction to read `tests/experiments/drvsynth/handoff/README.md`
-   and follow it. Nothing else: no summary of the experiment, no hints.
-   Record the model, its settings, the date, and the full transcript.
-2. The engineer writes `tests/experiments/drvsynth/candidate/gadget.py`
-   and declares it final. They may not run it against the device, and must
-   not see CI output of this workflow before declaring it final.
-3. Open a pull request with only `candidate/`. The capture job skips itself;
-   the score job scores the candidate (`score-candidate.md` in the step
-   summary and artifact) alongside the reference and wrong drivers.
-4. Audit the transcript for rule breaks (any file read outside `handoff/`
-   voids the trial).
+All of it in CI, `.github/workflows/exp-drvsynth.yml`, started by hand by
+the lead with the inputs `device` (default `c0`), `capture` and `score`.
+Nothing is built or run on a development machine.
+
+- **unit**: the bench's unit tests; the other jobs need it.
+- **capture**: builds the device's Windows driver and program on the
+  windows-drivers experiment's KMDF runtime and Wine patch set (cached; about
+  25 minutes when rebuilt), plugs in the emulated device, runs the
+  scripted sessions in Wine's driver host, each recorded by usbmon, and
+  checks every action's output and the device's state. For a sealed device
+  the bundle names nothing of the project (no licence lines, a neutral
+  capture-tool name), its timelines are made imprecise from the manifest's
+  seed (`bench/timeline_noise.py`; exact ones kept as evidence), and the
+  hand-off lint must pass. Artifacts: `drvsynth-ID-handoff` (the bundle;
+  for a sealed device only after the lint passed),
+  `drvsynth-ID-build-evidence` (uploaded right after the build) and
+  `drvsynth-ID-sealed-capture-evidence`.
+- **score**: `bench/score_all.py` scores the suite drivers once on one
+  freshly started device (new firmware version, serial and nonces), runs
+  the scorer's `validate`, then scores every `candidates/ID/RUN/` on its
+  own fresh device. One JSON per run is written as soon as it is scored.
+  Artifact `drvsynth-ID-sealed-score`.
+
+For a sealed device the public log and step summaries carry only: whether
+the Windows-side checks and the lint passed, whether the suite is valid,
+how many candidates were scored, and how many features each passed. Every
+other output goes to files, and the evidence artifacts are encrypted to
+`keys/lead.pub.asc`. c0's output is public, as before. Each summary ends
+with a table of step timings.
+
+**Drivers under test are untrusted programs.** The secret is in the
+environment of the decrypting step only. Each driver runs as an
+unprivileged user (`drvsynth` for candidates, `drvsynth-ref` for the suite)
+that cannot read the checkout or the runner's temporary directory (the
+runner's home is closed to others), cannot read the root-only sealed
+directory, has no network (an iptables owner rule), and reaches only the
+device node (an ACL). The suite's copies are deleted before any candidate
+runs; each candidate's copy holds regular files only and is removed after
+it, with that user's processes and temporary files. What remains: the
+drivers share the runner's kernel with root-run processes (a local
+privilege escalation would reach everything, the secret in the runner's
+memory included) and can see other processes' command lines, which name
+paths and the fresh device's arguments.
+
+## Running a trial
+
+1. `solver/prepare_trial.sh BASE_DIR devices/ID/handoff` on the solver's
+   host, with `BASE_DIR` outside any repository (`--allow-lint-hits` for
+   c0, whose old bundle names the project).
+2. Start a fresh agent session with the trial directory as its working
+   directory and `INSTRUCTIONS.md` as its only prompt. Record the model,
+   its settings, the date and the full transcript (JSONL).
+3. When it says FINAL, record the SHA-256 of `submission/` and run
+   `solver/audit.py TRANSCRIPT TRIAL_DIR`. Any finding is reviewed; a read
+   outside the trial directory, network use or another agent voids the
+   trial.
+4. Keep candidates local until every run of the device is done, then
+   commit each `submission/` unchanged as `candidates/ID/RUN/` and start
+   one run with `capture` off: all candidates are scored in that batch,
+   with the suite validated in the same run.
+5. After a device's trials, run the recognition probe
+   (`solver/recognition_probe.md`).
+
+Refreshing a bundle: download `drvsynth-ID-handoff` from a green capture
+run, replace `devices/ID/handoff/descriptors.txt` and `captures/` with it,
+commit, and note the run ID in the report. Changing a session or the
+device invalidates every trial against the old bundle.
 
 ## What counts as success
 
-- **Bench valid** (stage A): the capture job is green (every Windows-side
-  check passed) and the score job is green (reference 18/18, the wrong
-  drivers fail as designed).
-- **Hypothesis supported** (stage B): the candidate passes **every** scored
-  feature, 18 of 18, including the checks no guess can pass: the handshake
-  that depends on a fresh device-chosen value, checksums over payloads that
-  appear in no capture, the device's quirks, and values with byte orders and
-  ranges the captures only partly show. Fewer than 18 is reported as the
-  number passed and which failed; it does not support the hypothesis, but
-  says how far synthesis got.
-- One trial is one data point. Repeat with other models or other invented
-  devices before drawing conclusions.
+- **Bench valid** for a device: the capture job is green (every
+  Windows-side check passed, and for a sealed device the lint) and the
+  score job's suite is valid (the reference passes every feature, each
+  wrong driver fails what it gets wrong). For c0 that is stage B's result:
+  reference 18 of 18, the replay driver 0, the almost-right one 10.
+- **Hypothesis supported** by a trial: the candidate passes every scored
+  feature of its device. Fewer is reported as the number passed; it does
+  not support the hypothesis, but says how far synthesis got. A device the
+  recognition probe names correctly is reported as recognisable, and its
+  results are read in that light.
+- One trial is one data point; report counts per device, not percentages.
