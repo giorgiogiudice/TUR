@@ -191,6 +191,7 @@ class Heartbeat:
         self.doing = "starting"
         self.screen = ""
         self.history: list[str] = []
+        self.alarm = ""                         # the newest kernel line that names a cause, since this phase began
         self.errors = 0
         self.api_calls = 0
         self.api_accepted = 0
@@ -349,7 +350,11 @@ class Heartbeat:
         try:
             record = dict(sample)
             record["screen"] = self.redact(" ".join(str(record.get("screen") or "").split())[:200])
-            record.update(self.kernel())
+            first = self._dmesg_last is None    # the first reading holds the whole boot log: not news
+            kernel = self.kernel()
+            record.update(kernel)
+            if not first and kernel.get("dmesg_alarm"):
+                self.alarm = kernel["dmesg_alarm"][-1][:160]
             record["heartbeat_errors"] = self.errors
             record["api"] = self.last_api
             with open(self.out / "host-monitor.jsonl", "a") as handle:
@@ -359,7 +364,8 @@ class Heartbeat:
 
     def beat(self, sample: dict) -> None:
         try:
-            line = self.redact(format_line(sample))
+            # The kernel's newest alarming line goes out with the line: host-monitor.jsonl dies with a lost runner.
+            line = self.redact(format_line(sample) + (f" | kernel: {self.alarm}" if self.alarm else ""))
         except Exception:  # noqa: BLE001
             self.errors += 1
             return
@@ -387,7 +393,7 @@ class Heartbeat:
     def publish(self) -> None:
         if not self.enabled or not self.history:
             return
-        output = {"title": self.history[-1][:200],
+        output = {"title": (("KERNEL: " + self.alarm[:60] + " | ") if self.alarm else "") + self.history[-1][:200],
                   "summary": "Latest first line is the title. Written by ci/heartbeat.py; times are UTC.\n\n```text\n"
                              + "\n".join(self.history[-SUMMARY_LINES:]) + "\n```\n"}
         self.api_calls += 1

@@ -257,7 +257,10 @@ jobs:
       - name: "Evidence 0: the artifact guard"
         id: guard0
         if: ${{ always() && steps.preflight.outcome != 'skipped' }}
-        run: python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+        run: |
+          # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
       - name: "Upload: exp-dualrun-0-checks"
         if: ${{ always() && steps.guard0.outcome == 'success' }}
@@ -291,6 +294,7 @@ jobs:
         id: guard1
         if: ${{ always() && steps.install.outcome != 'skipped' }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
@@ -319,6 +323,7 @@ jobs:
         id: guard2
         if: ${{ always() && steps.native0.outcome != 'skipped' }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
@@ -347,6 +352,7 @@ jobs:
         id: guard3
         if: ${{ always() && steps.guest_plain.outcome != 'skipped' }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
@@ -375,6 +381,7 @@ jobs:
         id: guard4
         if: ${{ always() && steps.native1.outcome != 'skipped' }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
@@ -403,6 +410,7 @@ jobs:
         id: guard5
         if: ${{ always() && steps.final.outcome != 'skipped' }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
@@ -431,6 +439,7 @@ jobs:
         id: guard6
         if: ${{ always() && steps.guest_hv_basic.outcome != 'skipped' }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
@@ -459,6 +468,7 @@ jobs:
         id: guard7
         if: ${{ always() && steps.guest_hv_full.outcome != 'skipped' }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
@@ -487,6 +497,7 @@ jobs:
         id: guard8
         if: ${{ always() && steps.controller.outcome != 'skipped' }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 

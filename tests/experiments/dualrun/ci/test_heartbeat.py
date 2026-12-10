@@ -249,6 +249,34 @@ class Behaviour(unittest.TestCase):
                     "heartbeat_errors", "api"):
             self.assertIn(key, second)
 
+    def test_kernel_alarm_goes_out_with_the_heartbeat_line(self):
+        """host-monitor.jsonl dies with a lost runner; the newest alarming kernel line must not."""
+        fake = heartbeat.OPENER = FakeGitHub()
+        logs = ["[  10.000000] booted", "[  11.000000] BUG: something at boot, before the experiment"]
+
+        def dmesg(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, "\n".join(logs) + "\n", "")
+        hb = self.make(run=dmesg)
+        sample = hb.sample()
+        hb.monitor(sample)
+        hb.beat(sample)
+        self.assertEqual(hb.alarm, "")                           # the boot log's old lines are not news
+        self.assertNotIn("kernel:", hb.history[-1])
+        logs += [f"[  40.000000] Out of memory: Killed process 4321 (qemu-system-x86) {PASSWORD}"]
+        sample = hb.sample()
+        hb.monitor(sample)
+        hb.beat(sample)
+        self.assertIn("| kernel: [  40.000000] Out of memory: Killed process 4321", hb.history[-1])
+        output = fake.requests[-1]["body"]["output"]
+        self.assertTrue(output["title"].startswith("KERNEL: "))
+        self.assertIn("Out of memory", output["summary"])
+        self.assertNotIn(PASSWORD, json.dumps(fake.requests[-1]["body"]) + hb.history[-1])
+        logs += ["[  50.000000] e1000e: link up"]                # nothing alarming since: the last alarm stays
+        sample = hb.sample()
+        hb.monitor(sample)
+        hb.beat(sample)
+        self.assertIn("Out of memory", hb.history[-1])
+
     def test_thread_beats_and_ends_with_the_final_line(self):
         fake = heartbeat.OPENER = FakeGitHub()
         hb = self.make(beat_seconds=0.05, monitor_seconds=0.02)
