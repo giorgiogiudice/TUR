@@ -74,6 +74,18 @@ jobs:
           df -h / /mnt 2>/dev/null || df -h /
           mkdir -p "$PREPARE/host"
 
+      # Load, memory, disk and QEMU every 30 s, into the artifacts below, so
+      # that a lost runner still leaves its last minutes. Ends by itself
+      # after 110 minutes (the job's limit) and is stopped before the last
+      # upload; it holds none of this step's output.
+      - name: Host monitor
+        run: |
+          setsid nohup timeout 110m bash -c 'while :; do
+              { date -u +%FT%TZ; cat /proc/loadavg; free -m | sed -n 2,3p; df -h / /mnt 2>/dev/null | tail -n +2
+                echo "qemu: $(pgrep -c qemu-system || true)"; } >> "$1"; sleep 30; done' \
+            tur-heal-host-monitor "$PWD/$OUT/host-monitor.log" > /dev/null 2>&1 < /dev/null &
+          echo "host monitor: $OUT/host-monitor.log"
+
       # Hosted runners expose /dev/kvm but not to the runner user. The udev rule
       # is the method GitHub documents (see .github/workflows/boot.yml).
       - name: Enable KVM for the runner user
@@ -111,27 +123,53 @@ jobs:
           echo "WORK=$work" >> "$GITHUB_ENV"
 
       - name: Install QEMU, UEFI firmware and zstd
+        timeout-minutes: 10
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf zstd
           qemu-system-x86_64 --version | head -1
           qemu-img --version | head -1
 
+      # Step limits from measured times: the image build 552 to 1288 s
+      # (docs/reports/base-mirror-2.md, TUR-010.md), the install to a disk
+      # 216 s (TUR-003.md), the two boots within run-vm.py's 900 s, the heal
+      # boot 710 s (heal-1.md) within heal.py's 2400 s.
       - name: Build image
+        timeout-minutes: 35
         run: |
           start=$(date +%s)
           scripts/build-image.sh "$IMAGE" --ignorefile image/Containerfile.containerignore
           echo "image build: $(( $(date +%s) - start )) s"
 
       - name: Build the boot-test image and install it to a disk
+        timeout-minutes: 15
         run: tests/boot/build-disk.sh "$IMAGE" "$WORK" "$PREPARE"
+
+      # Evidence after each phase: an uploaded artifact survives a lost runner.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: tur-heal-0-build
+          path: out/heal/
+          if-no-files-found: warn
+          overwrite: true
 
       # The boot test's first two boots: as installed, then with a user and
       # first-run setup done.
       - name: Prepare the disk (two boots)
+        timeout-minutes: 22
         run: python3 tests/boot/run-vm.py --disk "$WORK/disk.raw" --work "$WORK" --out "$PREPARE" --timeout 900 --prepare-only
 
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: tur-heal-1-prepare
+          path: out/heal/
+          if-no-files-found: warn
+          overwrite: true
+
       - name: Inject faults and let TUR heal
+        timeout-minutes: 48
         run: python3 tests/boot/heal.py --disk "$WORK/disk.raw" --work "$WORK" --out "$OUT" --timeout 2400
 
       - name: Summary
@@ -155,6 +193,10 @@ jobs:
           grep -h -E "tur-heal|tur-diag|heal-test" "$OUT"/guest/*/journal.txt 2>/dev/null | tail -n 150 || true
           echo "::endgroup::"
           ls -laR "$OUT" | head -150
+
+      - name: Stop the host monitor
+        if: always()
+        run: pkill -f tur-heal-host-monitor || true
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
