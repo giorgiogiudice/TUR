@@ -674,5 +674,106 @@ class Score(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class JudgesRule(unittest.TestCase):
+    """shape.judges_problem and score.py --rule: a reference the two Windows
+    judges disagree on is not judged; a check the other Windows does not
+    pass although both agree about the result does not hold on Windows."""
+
+    @staticmethod
+    def entry(cmp=(), exact=False):
+        return {"id": "cmd.x", "cmp": list(cmp), "exact": exact, "files": "skip"}
+
+    def test_exit_class_disagreement_is_not_judged(self):
+        import shape
+        kind, why = shape.judges_problem(self.entry(), {"exit": 0, "files": None}, {"exit": 1, "files": None})
+        self.assertEqual(kind, "not judged")
+
+    def test_exit_only_check_with_different_codes_is_not_judged(self):
+        # run 48379107269, tools.winget-install: 0x8A15002B against 1.
+        import shape
+        found = shape.judges_problem(self.entry(), {"exit": 2316632107, "files": None}, {"exit": 1, "files": None})
+        self.assertEqual(found[0], "not judged")
+        # With an output check, the same code difference is judged by the check.
+        spec = corpus.text()
+        ref = shape.compute(self.entry([spec]), {"exit": 2, "stdout": "x\n", "files": {}})
+        other = shape.compute(self.entry([spec]), {"exit": 1, "stdout": "x\n", "files": {}})
+        self.assertIsNone(shape.judges_problem(self.entry([spec]), ref, other))
+
+    def test_program_missing_on_one_judge_only(self):
+        import shape
+        found = shape.judges_problem(self.entry(), {"exit": 1, "not_found": False, "files": None},
+                                     {"exit": 1, "not_found": True, "files": None})
+        self.assertEqual(found[0], "not judged")
+        # Missing on both (a line that tests a missing command): judged.
+        self.assertIsNone(shape.judges_problem(self.entry(), {"exit": 1, "not_found": True, "files": None},
+                                               {"exit": 1, "not_found": True, "files": None}))
+        self.assertTrue(shape.PROGRAM_MISSING.search(
+            "'winget' is not recognized as an internal or external command,"))
+
+    def test_machine_specific_text_does_not_hold(self):
+        # run 48379107269, cmd.redir-2nul: the volume serial number.
+        import shape
+        spec = corpus.text()
+        e = self.entry([spec])
+        ref = shape.compute(e, {"exit": 0, "stdout": " Volume Serial Number is 4CDA-EECE\nfailed\n", "files": {}})
+        other = shape.compute(e, {"exit": 0, "stdout": " Volume Serial Number is A0A9-C312\nfailed\n", "files": {}})
+        self.assertEqual(shape.judges_problem(e, ref, other)[0], "invalid")
+        self.assertIsNone(shape.judges_problem(e, ref, ref))
+
+    def test_no_other_judge_changes_nothing(self):
+        import shape
+        self.assertIsNone(shape.judges_problem(self.entry(), {"exit": 0}, None))
+        self.assertIsNone(shape.judges_problem(self.entry(), {"exit": 0}, {"notrun": "not run"}))
+
+    def test_score_excludes_and_lists_them_and_reports_both_rules(self):
+        import shape
+        root = pathlib.Path(tempfile.mkdtemp(prefix="wincli-rule-"))
+        try:
+            main = [e for e in corpus.CORPUS if not e["fresh"] and e["truth"]
+                    and all(c["k"] == "text" for c in e["cmp"]) and e["cmp"]][:4]
+            truth, other, router, wine = {}, {}, {}, {}
+            for n, entry in enumerate(main):
+                good = shape.compute(entry, {"exit": 0, "stdout": "same\n", "files": {}})
+                truth[entry["id"]] = good
+                router[entry["id"]] = good
+                wine[entry["id"]] = good
+                other[entry["id"]] = good
+            # 0: the other judge fails where the judge succeeded (not judged);
+            # 1: the other judge prints machine-specific text (invalid).
+            other[main[0]["id"]] = shape.compute(main[0], {"exit": 1, "stdout": "same\n", "files": {}})
+            other[main[1]["id"]] = shape.compute(main[1], {"exit": 0, "stdout": "serial 1234\n", "files": {}})
+            router[main[2]["id"]] = shape.compute(main[2], {"exit": 0, "stdout": "different\n", "files": {}})
+            for path, data in ((root / "t" / "truth" / "shapes.json", truth),
+                               (root / "o" / "truth" / "shapes.json", other),
+                               (root / "c" / "router" / "shapes.json", router),
+                               (root / "c" / "wine-cmd" / "shapes.json", wine)):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(data))
+            outputs = {}
+            for rule in ("two-judges", "judge-only"):
+                subprocess.run([sys.executable, "-I", str(HERE / "score.py"), "--truth", str(root / "t"),
+                                "--truth-other", str(root / "o"), "--candidates", str(root / "c"),
+                                "--out", str(root / rule), "--rule", rule], check=True, capture_output=True)
+                outputs[rule] = json.loads((root / rule / "results.json").read_text())
+                summary = (root / rule / "summary.md").read_text()
+                self.assertIn("Both rules on the main corpus", summary)
+            new, old = outputs["two-judges"], outputs["judge-only"]
+            self.assertEqual(new[main[0]["id"]]["verdicts"]["router"]["verdict"], "NOT JUDGED")
+            self.assertEqual(new[main[1]["id"]]["verdicts"]["router"]["verdict"], "INVALID")
+            self.assertEqual(new[main[2]["id"]]["verdicts"]["router"]["verdict"], "PARTIAL")
+            self.assertNotIn("oracle", new[main[0]["id"]]["verdicts"])
+            self.assertEqual(old[main[0]["id"]]["verdicts"]["router"]["verdict"], "PASS")
+            self.assertEqual(old[main[1]["id"]]["verdicts"]["router"]["verdict"], "PASS")
+            summary = (root / "two-judges" / "summary.md").read_text()
+            self.assertIn("### References the two Windows judges disagree on (not judged, not counted)", summary)
+            listed = summary.split("### References the two Windows judges disagree on")[1]
+            self.assertIn(f"`{main[0]['id']}`", listed)
+            # Excluded from numerator and denominator: two counted (main[2]
+            # partial, main[3] pass), against 3 of 4 under judge-only.
+            self.assertRegex(summary, r"\| \(d\) tur-winshell \| 1 of 2 \(50\.0 %\) \| 3 of 4 \(75\.0 %\) \|")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

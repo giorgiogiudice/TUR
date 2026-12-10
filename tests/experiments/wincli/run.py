@@ -538,6 +538,10 @@ def run_corpus(cand: Candidate, entries: list[dict], out_dir: pathlib.Path, suff
             save()
             continue
         shapes[ident]["stderr_empty"] = not result["stderr"].strip()
+        # The command itself was not found: on a judge, an environment
+        # failure that score.py must not take as Windows' answer
+        # (shape.judges_problem).
+        shapes[ident]["not_found"] = bool(shape.PROGRAM_MISSING.search(result["stderr"] + "\n" + result["stdout"]))
         shapes[ident]["answer"] = bool(re.search(r"(?m)^tur-winshell: (answer|refused|explain)", result["stderr"]))
         shapes[ident]["secs"] = result["secs"]
         record = {"cmd": entry["cmd"], "exit": result["exit"], "timeout": result["timeout"],

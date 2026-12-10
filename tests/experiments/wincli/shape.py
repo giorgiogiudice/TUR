@@ -170,6 +170,50 @@ def truth_problem(entry: dict, shape: dict) -> str | None:
     return None
 
 
+# The command itself was not found (cmd.exe, PowerShell). Recorded by run.py
+# in every shape as `not_found` since this commit; the shapes of run
+# 48379107269 do not have it.
+PROGRAM_MISSING = re.compile(r"is not recognized as an internal or external command|"
+                             r"is not recognized as (?:the|a) name of a cmdlet|CommandNotFoundException")
+
+
+def judges_problem(entry: dict, ref: dict, other: dict | None) -> tuple[str, str] | None:
+    """Whether a check can be judged, given the reference (the judge's shape)
+    and the other Windows judge's shape of the same command. Returns
+    (kind, why) or None:
+
+        ("not judged", why)  the two Windows judges disagree about the result
+                             itself: one of them could not find the program
+                             and the other could; their exit classes differ;
+                             or the check compares nothing but the exit code
+                             and their codes differ. Then neither result is
+                             known to be Windows' behaviour rather than its
+                             image's (run 48379107269, tools.winget-install:
+                             the judge's 0x8A15002B against Windows 2022's
+                             missing winget, both "failures", so plain Wine's
+                             "Can't recognize 'winget'" passed).
+        ("invalid", why)     they agree about the result, but the other
+                             Windows does not pass the check as written
+                             (machine-specific text such as a volume serial
+                             number or the runner's variables): the check
+                             does not hold on Windows itself.
+
+    No other judge (not run, or not given): None, as before."""
+    if not other or "notrun" in other or other.get("exit") is None or ref.get("exit") is None:
+        return None
+    if "not_found" in ref and "not_found" in other and bool(ref["not_found"]) != bool(other["not_found"]):
+        return ("not judged", "environment: the program is missing on one Windows judge and not on the other")
+    if (ref["exit"] == 0) != (other["exit"] == 0):
+        return ("not judged", f"the two Windows judges disagree: exit {ref['exit']} against {other['exit']}")
+    if not entry["cmp"] and ref["exit"] != other["exit"]:
+        return ("not judged", f"judged by the exit code alone, and the two Windows judges give different codes "
+                              f"({ref['exit']}, {other['exit']})")
+    verdict = compare(entry, ref, other)
+    if verdict["verdict"] != "PASS":
+        return ("invalid", "does not hold on the other Windows either: " + ", ".join(verdict["why"]))
+    return None
+
+
 def _ratio(a, b) -> float:
     if a == b:
         return 1.0

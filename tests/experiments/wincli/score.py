@@ -19,7 +19,15 @@ Verdicts:
                 (the `tur-winshell:` marker on standard error)
     FAIL        anything else
     NOT RUN     the candidate did not start, or was stopped
-    INVALID     the check does not hold on Windows itself; not counted
+    INVALID     the check does not hold on Windows itself; not counted:
+                it fails on the judge (shape.truth_problem), or, with
+                --truth-other, the other Windows does not pass it although
+                both agree about the result (shape.judges_problem)
+    NOT JUDGED  the two Windows judges disagree about the result itself (one
+                could not find the program, their exit classes differ, or
+                an exit-code-only check got different codes); not counted
+                (shape.judges_problem; --rule judge-only turns both
+                --truth-other rules off, the rule of run 48379107269)
 
 Writes results.json, summary.md (the scorecard) and gaps.md.
 """
@@ -68,12 +76,80 @@ def load(path: pathlib.Path) -> dict:
     return {}
 
 
+def classify(entries: list[dict], truth: dict, other: dict, rule: str) -> dict[str, tuple[str, str]]:
+    """Which checks are not counted, and why: ident -> (kind, why), kind
+    "invalid" or "not judged" (see the module's docstring)."""
+    invalid: dict[str, tuple[str, str]] = {}
+    for entry in entries:
+        if not entry["truth"]:
+            continue
+        mine = truth.get(entry["id"])
+        if mine is None:
+            invalid[entry["id"]] = ("invalid", "not run on Windows")
+        elif "notrun" in mine:
+            invalid[entry["id"]] = ("invalid", mine["notrun"])
+        else:
+            problem = shape.truth_problem(entry, mine)
+            if problem:
+                invalid[entry["id"]] = ("invalid", problem)
+            elif rule == "two-judges":
+                found = shape.judges_problem(entry, mine, other.get(entry["id"]))
+                if found:
+                    invalid[entry["id"]] = found
+    return invalid
+
+
+def score_rows(entries: list[dict], invalid: dict, truth: dict, shapes: dict, raws: dict) -> dict[str, dict]:
+    """Every candidate's verdict on every command, and the oracle's."""
+    results: dict[str, dict] = {}
+    for entry in entries:
+        ident = entry["id"]
+        row: dict = {"group": entry["group"], "cmd": entry["cmd"], "rw": entry["rw"], "fresh": entry["fresh"],
+                     "verdicts": {}}
+        if ident in invalid:
+            row["invalid"] = invalid[ident][1]
+            row["excluded_as"] = invalid[ident][0]
+        for name in ORDER:
+            got = shapes.get(name, {}).get(ident)
+            if got is None:
+                continue
+            if "notrun" in got:
+                row["verdicts"][name] = {"verdict": "NOT RUN", "why": [got["notrun"]]}
+                continue
+            if not entry["truth"]:
+                verdict = {"verdict": "ANSWER" if got.get("answer") else "FAIL", "why": ["no ground truth"],
+                           "fidelity": None}
+            elif ident in invalid:
+                verdict = {"verdict": "NOT JUDGED" if invalid[ident][0] == "not judged" else "INVALID",
+                           "why": [invalid[ident][1]]}
+            else:
+                verdict = shape.compare(entry, truth[ident], got)
+                if verdict["verdict"] != "PASS" and got.get("answer"):
+                    verdict["verdict"] = "ANSWER"
+                if verdict["verdict"] == "PASS" and truth[ident].get("exit") != got.get("exit"):
+                    verdict["exit_differs"] = [truth[ident].get("exit"), got.get("exit")]
+            raw = raws.get(name, {}).get(ident, {})
+            if verdict["verdict"] in ("FAIL", "PARTIAL") and NOT_FOUND.search(raw.get("stderr", "") + raw.get("stdout", "")):
+                verdict["not_found"] = True
+            verdict["secs"] = got.get("secs")
+            row["verdicts"][name] = verdict
+        parts = [row["verdicts"].get(n, {}).get("verdict") for n in ("wine-cmd", "wine-pwsh", "pwsh-native", "pwsh-compat")]
+        parts = [v for v in parts if v]
+        if parts and ident not in invalid and entry["truth"]:
+            row["verdicts"]["oracle"] = {"verdict": "PASS" if "PASS" in parts else "FAIL", "why": []}
+        results[ident] = row
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--truth", required=True)
     parser.add_argument("--truth-other", default="")
     parser.add_argument("--candidates", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--rule", choices=("two-judges", "judge-only"), default="two-judges",
+                        help="two-judges: also exclude what the two Windows judges disagree on (default); "
+                             "judge-only: only checks that fail on the judge itself (run 48379107269)")
     args = parser.parse_args()
     out_dir = pathlib.Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -93,55 +169,13 @@ def main() -> int:
         raws[name] = load(base / "raw.json")
         metas[name] = load(base / "meta.json")
 
-    invalid: dict[str, str] = {}
-    for entry in entries:
-        if not entry["truth"]:
-            continue
-        mine = truth.get(entry["id"])
-        if mine is None:
-            invalid[entry["id"]] = "not run on Windows"
-        elif "notrun" in mine:
-            invalid[entry["id"]] = mine["notrun"]
-        else:
-            problem = shape.truth_problem(entry, mine)
-            if problem:
-                invalid[entry["id"]] = problem
-
-    results: dict[str, dict] = {}
-    for entry in entries:
-        ident = entry["id"]
-        row: dict = {"group": entry["group"], "cmd": entry["cmd"], "rw": entry["rw"], "fresh": entry["fresh"],
-                     "verdicts": {}}
-        if ident in invalid:
-            row["invalid"] = invalid[ident]
-        for name in ORDER:
-            got = shapes.get(name, {}).get(ident)
-            if got is None:
-                continue
-            if "notrun" in got:
-                row["verdicts"][name] = {"verdict": "NOT RUN", "why": [got["notrun"]]}
-                continue
-            if not entry["truth"]:
-                verdict = {"verdict": "ANSWER" if got.get("answer") else "FAIL", "why": ["no ground truth"],
-                           "fidelity": None}
-            elif ident in invalid:
-                verdict = {"verdict": "INVALID", "why": [invalid[ident]]}
-            else:
-                verdict = shape.compare(entry, truth[ident], got)
-                if verdict["verdict"] != "PASS" and got.get("answer"):
-                    verdict["verdict"] = "ANSWER"
-                if verdict["verdict"] == "PASS" and truth[ident].get("exit") != got.get("exit"):
-                    verdict["exit_differs"] = [truth[ident].get("exit"), got.get("exit")]
-            raw = raws.get(name, {}).get(ident, {})
-            if verdict["verdict"] in ("FAIL", "PARTIAL") and NOT_FOUND.search(raw.get("stderr", "") + raw.get("stdout", "")):
-                verdict["not_found"] = True
-            verdict["secs"] = got.get("secs")
-            row["verdicts"][name] = verdict
-        parts = [row["verdicts"].get(n, {}).get("verdict") for n in ("wine-cmd", "wine-pwsh", "pwsh-native", "pwsh-compat")]
-        parts = [v for v in parts if v]
-        if parts and ident not in invalid and entry["truth"]:
-            row["verdicts"]["oracle"] = {"verdict": "PASS" if "PASS" in parts else "FAIL", "why": []}
-        results[ident] = row
+    other = shapes.get("windows-other") or {}
+    invalid = classify(entries, truth, other, args.rule)
+    results = score_rows(entries, invalid, truth, shapes, raws)
+    # The same artifacts under the other rule, for the comparison line.
+    other_rule = "judge-only" if args.rule == "two-judges" else "two-judges"
+    results_other_rule = score_rows(entries, classify(entries, truth, other, other_rule), truth, shapes, raws) \
+        if other else None
     (out_dir / "results.json").write_text(json.dumps(results, indent=1, sort_keys=True))
 
     # ------------------------------------------------------- scorecard --
@@ -158,7 +192,9 @@ def main() -> int:
     lines += ["## Scorecard", "",
               f"Corpus: {len(entries)} commands ({counts['cmd']} cmd, {counts['tools']} tools, {counts['ps']} "
               f"PowerShell); {changing} state-changing, {len(entries) - changing} read-only. "
-              f"{len(invalid_main)} checks do not hold on the judge itself and are not counted; "
+              f"{sum(1 for k, _ in invalid_main.values() if k == 'invalid')} checks do not hold on the judge "
+              f"itself and are not counted; {sum(1 for k, _ in invalid_main.values() if k == 'not judged')} are "
+              f"not judged, because the two Windows judges disagree about them (rule: {args.rule}); "
               f"{sum(1 for e in entries if not e['truth'])} repair commands have no ground truth.", ""]
     if held_out:
         fresh_counts = collections.Counter(e["group"] for e in all_entries if e["fresh"])
@@ -238,6 +274,23 @@ def main() -> int:
 
     main_lines, rates = table(results)
     lines += ["### Main corpus", ""] + main_lines + [""]
+    if results_other_rule is not None:
+        # The same artifacts under both rules: a reader can take the lower.
+        old = {i: r for i, r in results_other_rule.items() if i not in held_out}
+        lines += [f"Both rules on the main corpus (this table: {args.rule}):", "",
+                  "| Candidate | " + " | ".join(r for r in ("two-judges", "judge-only")) + " |", "|---|---|---|"]
+        for name in ("router", "wine-cmd", "pwsh-compat", "oracle", "windows-other"):
+            cells = []
+            for rule in ("two-judges", "judge-only"):
+                rows = results if rule == args.rule else old
+                tc = tally(name, None, rows)
+                scored = tc["PASS"] + tc["PARTIAL"] + tc["ANSWER"] + tc["FAIL"]
+                cells.append(f"{tc['PASS']} of {scored} ({100.0 * tc['PASS'] / scored:.1f} %)" if scored else "-")
+            lines.append(f"| {LABEL[name]} | " + " | ".join(cells) + " |")
+        lines += ["", "Under two-judges the other Windows passes everything that is counted, by construction "
+                  "(what it does not pass is what is excluded); its judge-only figure is the control. Excluding "
+                  "a check removes it from every candidate's numerator and denominator, so a candidate's rate can "
+                  "rise although it loses a pass; take the lower rate as the headline.", ""]
     verdicts = [("main corpus", results, rates)]
     if fresh_results:
         fresh_lines, fresh_rates = table(fresh_results)
@@ -275,11 +328,14 @@ def main() -> int:
     lines += [f"Passes whose exit code differs from Windows' in value but not in class: {len(loose)}.", ""]
 
     shown_invalid = {i: w for i, w in invalid.items() if i not in held_out or fresh_results}
-    if shown_invalid:
-        lines += ["### Checks that do not hold on the judge (not counted)", "", "| Command | Why |", "|---|---|"]
-        for ident, why in sorted(shown_invalid.items()):
-            lines.append(f"| `{ident}` | {why.replace('|', chr(92) + '|')} |")
-        lines.append("")
+    for kind, title in (("invalid", "Checks that do not hold on the judge (not counted)"),
+                        ("not judged", "References the two Windows judges disagree on (not judged, not counted)")):
+        listed = {i: why for i, (k, why) in shown_invalid.items() if k == kind}
+        if listed:
+            lines += [f"### {title}", "", "| Command | Why |", "|---|---|"]
+            for ident, why in sorted(listed.items()):
+                lines.append(f"| `{ident}` | {why.replace('|', chr(92) + '|')} |")
+            lines.append("")
 
     # Hypothesis: the criteria, applied to each set.
     lines += ["### Hypothesis", "", "| Set | Verdict | Why |", "|---|---|---|"]
@@ -296,7 +352,7 @@ def main() -> int:
                       "| Command | " + " | ".join(n for n in ORDER + ["oracle"]) + " |",
                       "|---|" + "---|" * (len(ORDER) + 1)]
     short = {"PASS": "pass", "PARTIAL": "partial", "ANSWER": "answer", "FAIL": "FAIL", "NOT RUN": "not run",
-             "INVALID": "invalid"}
+             "INVALID": "invalid", "NOT JUDGED": "not judged"}
     for ident, row in {**results, **fresh_results}.items():
         cells = [short.get(row["verdicts"].get(n, {}).get("verdict"), "") for n in ORDER + ["oracle"]]
         gap.append(f"| `{ident}` | " + " | ".join(cells) + " |")
@@ -305,7 +361,7 @@ def main() -> int:
         gap += [f"### {LABEL[name]}", "", "| Command | Line | Verdict | What differed |", "|---|---|---|---|"]
         for ident, row in {**results, **fresh_results}.items():
             verdict = row["verdicts"].get(name)
-            if not verdict or verdict["verdict"] in ("PASS", "INVALID"):
+            if not verdict or verdict["verdict"] in ("PASS", "INVALID", "NOT JUDGED"):
                 continue
             why = ", ".join(str(w) for w in verdict.get("why", []))[:160].replace("|", chr(92) + "|")
             if verdict.get("not_found"):
