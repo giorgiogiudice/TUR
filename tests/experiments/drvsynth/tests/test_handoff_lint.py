@@ -95,5 +95,19 @@ class Lint(unittest.TestCase):
         self.assertEqual(run(self.bundle)[0], 1)
 
 
+class SolverFacingText(unittest.TestCase):
+    """What a solver or a probe reads, once its licence line is gone, names nothing of the project."""
+
+    def test_clean(self):
+        rules, _ = handoff_lint.load_rules(None)
+        solver = BENCH / "solver"
+        texts = {name: (solver / name).read_text().split("\n", 1)[1]
+                 for name in ("INSTRUCTIONS.md", "NOTES.template.md")}
+        texts["PROMPT.md"] = (solver / "recognition_probe.md").read_text().split("everything below this line ----")[1]
+        for name, text in texts.items():
+            self.assertNotIn("SPDX", text, name)
+            self.assertEqual([r.number for r in rules if r.hit(text.encode())], [], name)
+
+
 if __name__ == "__main__":
     unittest.main()
