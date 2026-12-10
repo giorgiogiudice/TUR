@@ -29,6 +29,13 @@ Verdicts:
                 (shape.judges_problem; --rule judge-only turns both
                 --truth-other rules off, the rule of run 48379107269)
 
+Sets, each reported on its own: the main corpus (it alone decides the
+verdict line under the hypothesis table), held-out set 1 (written on 14
+November 2026; its results have been seen since), the main corpus and set 1
+together (the combination of run 48379107269), and held-out set 2 (written
+on 10 December 2026, unseen). The two held-out sets are never merged into
+one figure. A set with no results in the artifacts is reported as not run.
+
 Writes results.json, summary.md (the scorecard) and gaps.md.
 """
 
@@ -61,8 +68,19 @@ LABEL = {
     "oracle": "best of (a), (b), (c), (c+) per command",
 }
 GROUPS = ["cmd", "tools", "ps"]
+# The two held-out sets (corpus.py, `fresh`: True for set 1, 2 for set 2).
+# They are reported each on its own and never merged into one held-out
+# figure; the main corpus alone decides the verdict line it decides.
+SET1 = "held-out set 1 (14 November; seen since)"
+SET2 = "held-out set 2 (10 December; unseen)"
+BOTH = "main corpus and held-out set 1 together"
 NOT_FOUND = re.compile(r"Can't recognize|is not recognized as|command not found|CommandNotFoundException|"
                        r"No such file or directory")
+
+
+def held_out_set(entry: dict) -> int:
+    """0 for the main corpus, 1 or 2 for the held-out set the entry is in."""
+    return int(entry["fresh"])
 
 
 def load(path: pathlib.Path) -> dict:
@@ -185,9 +203,13 @@ def main() -> int:
     # ------------------------------------------------------- scorecard --
     lines: list[str] = []
     held_out = {e["id"] for e in entries if e["fresh"]}
+    set1_ids = {e["id"] for e in entries if held_out_set(e) == 1}
+    set2_ids = {e["id"] for e in entries if held_out_set(e) == 2}
     all_entries = entries
     entries = [e for e in entries if not e["fresh"]]
-    fresh_results = {i: r for i, r in results.items() if i in held_out and r["verdicts"]}
+    fresh_results = {i: r for i, r in results.items() if i in set1_ids and r["verdicts"]}
+    set2_results = {i: r for i, r in results.items() if i in set2_ids and r["verdicts"]}
+    # Main corpus and set 1 only, as in run 48379107269; set 2 is never in it.
     both_results = {i: r for i, r in results.items() if i not in held_out or i in fresh_results}
     results = {i: r for i, r in results.items() if i not in held_out}
     invalid_main = {i: w for i, w in invalid.items() if i not in held_out}
@@ -200,12 +222,15 @@ def main() -> int:
               f"itself and are not counted; {sum(1 for k, _ in invalid_main.values() if k == 'not judged')} are "
               f"not judged, because the two Windows judges disagree about them (rule: {args.rule}); "
               f"{sum(1 for e in entries if not e['truth'])} repair commands have no ground truth.", ""]
-    if held_out:
-        fresh_counts = collections.Counter(e["group"] for e in all_entries if e["fresh"])
-        lines += [f"Held-out set: {len(held_out)} commands ({fresh_counts['cmd']} cmd, {fresh_counts['tools']} "
-                  f"tools, {fresh_counts['ps']} PowerShell); "
-                  + (f"{len(fresh_results)} have results in this run." if fresh_results else
-                     "not run in this run (WINCLI_FRESH was not 1); they are not counted anywhere below."), ""]
+    for number, label, ids, set_results in ((1, SET1, set1_ids, fresh_results), (2, SET2, set2_ids, set2_results)):
+        if not ids:
+            continue
+        set_counts = collections.Counter(e["group"] for e in all_entries if held_out_set(e) == number)
+        lines += [f"{label[0].upper() + label[1:]}: {len(ids)} commands ({set_counts['cmd']} cmd, "
+                  f"{set_counts['tools']} tools, {set_counts['ps']} PowerShell); "
+                  + (f"{len(set_results)} have results in this run." if set_results else
+                     "not run in this run (no results for it in these artifacts); not counted anywhere below."),
+                  ""]
     for name in ["truth", "windows-other"] + ORDER[2:]:
         meta = metas.get(name) or {}
         if meta:
@@ -299,26 +324,46 @@ def main() -> int:
     if fresh_results:
         fresh_lines, fresh_rates = table(fresh_results)
         both_lines, both_rates = table(both_results)
-        lines += ["### Held-out set", "",
-                  f"{len(fresh_results)} commands written on 14 November 2026, before any result was seen, and "
-                  "run only now; nothing was tuned on them.", ""] + fresh_lines + [""]
-        lines += ["### Main corpus and held-out set together", ""] + both_lines + [""]
-        verdicts += [("held-out set", fresh_results, fresh_rates), ("both together", both_results, both_rates)]
+        lines += [f"### {SET1[0].upper() + SET1[1:]}", "",
+                  f"{len(fresh_results)} commands written on 14 November 2026, before any result was seen. Their "
+                  "results have been seen since (run 48379107269), and an agent saw four of the entries; take "
+                  "this set as seen.", ""] + fresh_lines + [""]
+        lines += [f"### {BOTH[0].upper() + BOTH[1:]}", "",
+                  "The same table as run 48379107269's \"both together\"; held-out set 2 is not in it.", ""] \
+            + both_lines + [""]
+        verdicts += [(SET1, fresh_results, fresh_rates), (BOTH, both_results, both_rates)]
+    elif set1_ids:
+        lines += [f"### {SET1[0].upper() + SET1[1:]}", "", "Not run in this run: no results for it in these "
+                  "artifacts.", ""]
+        verdicts.append((SET1, {}, {}))
+    if set2_results:
+        set2_lines, set2_rates = table(set2_results)
+        lines += [f"### {SET2[0].upper() + SET2[1:]}", "",
+                  f"{len(set2_results)} commands written on 10 December 2026 by an author who saw no "
+                  "implementation and no result, appended after the last fix; reported on its own, never added "
+                  "to another set.", ""] + set2_lines + [""]
+        verdicts.append((SET2, set2_results, set2_rates))
+    elif set2_ids:
+        lines += [f"### {SET2[0].upper() + SET2[1:]}", "", "Not run in this run: no results for it in these "
+                  "artifacts.", ""]
+        verdicts.append((SET2, {}, {}))
 
-    # The router: what is left unexplained (main corpus; the held-out set's
+    # The router: what is left unexplained (main corpus; the held-out sets'
     # are in gaps.md).
     unexplained = unexplained_of(results)
     silent = [(i, r) for i, r in unexplained if r["verdicts"]["router"].get("not_found")]
     lines += ["### tur-winshell: what it does not pass", "",
               f"Main corpus: not passed and not answered: {len(unexplained)}; of those, left at a bare "
               f"\"not found\": {len(silent)}."]
-    if fresh_results:
-        fresh_unexplained = unexplained_of(fresh_results)
-        lines.append(f"Held-out set: not passed and not answered: {len(fresh_unexplained)}.")
+    for label, set_results in ((SET1, fresh_results), (SET2, set2_results)):
+        if set_results:
+            lines.append(f"{label[0].upper() + label[1:]}: not passed and not answered: "
+                         f"{len(unexplained_of(set_results))}.")
     lines.append("")
 
     # Timing.
-    lines += ["### Seconds per command (median, 90th percentile)", "", "| Candidate | Median | p90 |", "|---|---|---|"]
+    lines += ["### Seconds per command (median, 90th percentile; main corpus and held-out set 1)", "",
+              "| Candidate | Median | p90 |", "|---|---|---|"]
     for name in ORDER:
         secs = sorted(v["secs"] for r in both_results.values() for n, v in r["verdicts"].items()
                       if n == name and isinstance(v.get("secs"), (int, float)))
@@ -329,9 +374,11 @@ def main() -> int:
     # Exit codes that agree only as zero/non-zero.
     loose = [(i, n, v["exit_differs"]) for i, r in both_results.items() for n, v in r["verdicts"].items()
              if v.get("exit_differs")]
-    lines += [f"Passes whose exit code differs from Windows' in value but not in class: {len(loose)}.", ""]
+    lines += [f"Passes whose exit code differs from Windows' in value but not in class (main corpus and "
+              f"held-out set 1): {len(loose)}.", ""]
 
-    shown_invalid = {i: w for i, w in invalid.items() if i not in held_out or fresh_results}
+    shown_invalid = {i: w for i, w in invalid.items()
+                     if i not in held_out or (i in set1_ids and fresh_results) or (i in set2_ids and set2_results)}
     for kind, title in (("invalid", "Checks that do not hold on the judge (not counted)"),
                         ("not judged", "References the two Windows judges disagree on (not judged, not counted)")):
         listed = {i: why for i, (k, why) in shown_invalid.items() if k == kind}
@@ -357,13 +404,13 @@ def main() -> int:
                       "|---|" + "---|" * (len(ORDER) + 1)]
     short = {"PASS": "pass", "PARTIAL": "partial", "ANSWER": "answer", "FAIL": "FAIL", "NOT RUN": "not run",
              "INVALID": "invalid", "NOT JUDGED": "not judged"}
-    for ident, row in {**results, **fresh_results}.items():
+    for ident, row in {**results, **fresh_results, **set2_results}.items():
         cells = [short.get(row["verdicts"].get(n, {}).get("verdict"), "") for n in ORDER + ["oracle"]]
         gap.append(f"| `{ident}` | " + " | ".join(cells) + " |")
     gap += ["", "## What each candidate got wrong", ""]
     for name in ORDER[2:]:
         gap += [f"### {LABEL[name]}", "", "| Command | Line | Verdict | What differed |", "|---|---|---|---|"]
-        for ident, row in {**results, **fresh_results}.items():
+        for ident, row in {**results, **fresh_results, **set2_results}.items():
             verdict = row["verdicts"].get(name)
             if not verdict or verdict["verdict"] in ("PASS", "INVALID", "NOT JUDGED"):
                 continue

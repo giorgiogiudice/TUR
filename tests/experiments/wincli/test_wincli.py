@@ -656,37 +656,121 @@ class Consistency(unittest.TestCase):
 # --------------------------------------------------------------- score ----
 
 class Score(unittest.TestCase):
-    """score.py reports the main corpus, the held-out set and both, per
-    group, with the registered criteria applied to each."""
+    """score.py reports the main corpus, held-out set 1, the main corpus and
+    set 1 together, and held-out set 2, per group, with the registered
+    criteria applied to each; the two held-out sets are never merged."""
 
-    def test_held_out_tables_and_verdicts(self):
+    @staticmethod
+    def textual(entries):
+        return [e for e in entries if e["truth"] and all(c["k"] == "text" for c in e["cmp"])]
+
+    def score(self, picked):
+        """Truth and router shapes for `picked`: the router passes every
+        other one. Returns the summary."""
         import shape
         root = pathlib.Path(tempfile.mkdtemp(prefix="wincli-score-"))
-        try:
-            main = [e for e in corpus.CORPUS if not e["fresh"] and e["truth"]
-                    and all(c["k"] == "text" for c in e["cmp"])][:6]
-            fresh = [e for e in corpus.CORPUS if e["fresh"] and all(c["k"] == "text" for c in e["cmp"])][:3]
-            truth, router = {}, {}
-            for n, entry in enumerate(main + fresh):
-                good = shape.compute(entry, {"exit": 0, "stdout": "same\n", "files": {}})
-                truth[entry["id"]] = good
-                router[entry["id"]] = good if n % 2 == 0 else shape.compute(
-                    entry, {"exit": 0, "stdout": "different\n", "files": {}})
-            for path, data in ((root / "t" / "truth" / "shapes.json", truth),
-                               (root / "c" / "router" / "shapes.json", router)):
-                path.parent.mkdir(parents=True)
-                path.write_text(json.dumps(data))
-            subprocess.run([sys.executable, "-I", str(HERE / "score.py"), "--truth", str(root / "t"),
-                            "--candidates", str(root / "c"), "--out", str(root / "o")],
-                           check=True, capture_output=True)
-            summary = (root / "o" / "summary.md").read_text()
-            self.assertIn("### Main corpus\n", summary)
-            self.assertIn("### Held-out set\n", summary)
-            self.assertIn("### Main corpus and held-out set together\n", summary)
-            verdicts = re.findall(r"^\| (main corpus|held-out set|both together) \| \*\*([A-Z ]+)\*\*", summary, re.M)
-            self.assertEqual([v[0] for v in verdicts], ["main corpus", "held-out set", "both together"])
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, root, True)
+        truth, router = {}, {}
+        for n, entry in enumerate(picked):
+            good = shape.compute(entry, {"exit": 0, "stdout": "same\n", "files": {}})
+            truth[entry["id"]] = good
+            router[entry["id"]] = good if n % 2 == 0 else shape.compute(
+                entry, {"exit": 0, "stdout": "different\n", "files": {}})
+        for path, data in ((root / "t" / "truth" / "shapes.json", truth),
+                           (root / "c" / "router" / "shapes.json", router)):
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(data))
+        subprocess.run([sys.executable, "-I", str(HERE / "score.py"), "--truth", str(root / "t"),
+                        "--candidates", str(root / "c"), "--out", str(root / "o")],
+                       check=True, capture_output=True)
+        return (root / "o" / "summary.md").read_text()
+
+    @staticmethod
+    def router_all(summary, heading):
+        """The router's "all it ran" row (PASS, scored) under a heading."""
+        part = summary.split(heading + "\n", 1)[1].split("\n### ", 1)[0]
+        row = re.search(r"^\| \(d\) tur-winshell \| \*\*all it ran\*\* \| (\d+) \|.* \| (\d+) \| [\d.]+ % \|$",
+                        part, re.M)
+        return (int(row.group(1)), int(row.group(2))) if row else None
+
+    def test_three_sets_tables_and_verdicts(self):
+        main = self.textual(e for e in corpus.CORPUS if not e["fresh"])[:6]
+        set1 = self.textual(e for e in corpus.CORPUS if e["fresh"] is True)[:3]
+        set2 = self.textual(e for e in corpus.CORPUS if e["fresh"] == 2)[:5]
+        summary = self.score(main + set1 + set2)
+        for heading in ("### Main corpus", "### Held-out set 1 (14 November; seen since)",
+                        "### Main corpus and held-out set 1 together", "### Held-out set 2 (10 December; unseen)"):
+            self.assertIn(heading + "\n", summary)
+        # Each set counted on its own; set 2 is in no other table.
+        self.assertEqual(self.router_all(summary, "### Main corpus"), (3, 6))
+        self.assertEqual(self.router_all(summary, "### Held-out set 1 (14 November; seen since)"), (2, 3))
+        self.assertEqual(self.router_all(summary, "### Main corpus and held-out set 1 together"), (5, 9))
+        self.assertEqual(self.router_all(summary, "### Held-out set 2 (10 December; unseen)"), (2, 5))
+        self.assertNotIn("### Held-out set\n", summary)
+        verdicts = re.findall(r"^\| (main corpus|held-out set 1 \(14 November; seen since\)|"
+                              r"main corpus and held-out set 1 together|held-out set 2 \(10 December; unseen\)) "
+                              r"\| \*\*([A-Z ]+)\*\*", summary, re.M)
+        self.assertEqual([v[0] for v in verdicts], ["main corpus", "held-out set 1 (14 November; seen since)",
+                                                    "main corpus and held-out set 1 together",
+                                                    "held-out set 2 (10 December; unseen)"])
+        self.assertNotIn("NOT RUN", [v[1] for v in verdicts])
+        # The verdict sentence under the table is the main corpus' alone.
+        self.assertRegex(summary, r"Main corpus: tur-winshell passes 50\.0 % of what it ran")
+
+    def test_older_artifacts_without_set_2(self):
+        # A run from before 10 December: main corpus and set 1, nothing of set 2.
+        main = self.textual(e for e in corpus.CORPUS if not e["fresh"])[:6]
+        set1 = self.textual(e for e in corpus.CORPUS if e["fresh"] is True)[:3]
+        summary = self.score(main + set1)
+        self.assertEqual(self.router_all(summary, "### Main corpus and held-out set 1 together"), (5, 9))
+        self.assertIn("Held-out set 2 (10 December; unseen): 60 commands (18 cmd, 16 tools, 26 PowerShell); "
+                      "not run in this run", summary)
+        part = summary.split("### Held-out set 2 (10 December; unseen)\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("Not run in this run", part)
+        self.assertIsNone(self.router_all(summary, "### Held-out set 2 (10 December; unseen)"))
+        self.assertRegex(summary, r"(?m)^\| held-out set 2 \(10 December; unseen\) \| \*\*NOT RUN\*\* \|")
+
+    def test_main_corpus_only(self):
+        # Without WINCLI_FRESH=1: both held-out sets are reported as not run.
+        summary = self.score(self.textual(e for e in corpus.CORPUS if not e["fresh"])[:4])
+        self.assertNotIn("### Main corpus and held-out set 1 together", summary)
+        for label in ("held-out set 1 (14 November; seen since)", "held-out set 2 (10 December; unseen)"):
+            self.assertRegex(summary, rf"(?m)^\| {re.escape(label)} \| \*\*NOT RUN\*\* \|")
+
+
+class HeldOutSets(unittest.TestCase):
+    """corpus.py: the main corpus, held-out set 1 (`fresh` True) and held-out
+    set 2 (`fresh` 2, appended on 10 December 2026)."""
+
+    def test_sizes_groups_and_ids(self):
+        main = [e for e in corpus.CORPUS if not e["fresh"]]
+        set1 = [e for e in corpus.CORPUS if e["fresh"] is True]
+        set2 = [e for e in corpus.CORPUS if e["fresh"] == 2 and e["fresh"] is not True]
+        self.assertEqual((len(main), len(set1), len(set2)), (416, 54, 60))
+        self.assertEqual(len(main) + len(set1) + len(set2), len(corpus.CORPUS))
+        groups = {g: sum(1 for e in set2 if e["group"] == g) for g in ("cmd", "tools", "ps")}
+        self.assertEqual(groups, {"cmd": 18, "tools": 16, "ps": 26})
+        ids = [e["id"] for e in corpus.CORPUS]
+        self.assertEqual(len(ids), len(set(ids)))
+        for e in set2:
+            self.assertTrue(e["id"].startswith(e["group"] + ".g-"), e["id"])
+            self.assertEqual(e["shell"], "ps" if e["group"] == "ps" else "cmd", e["id"])
+        self.assertTrue(all(e["id"].split(".", 1)[1].startswith("f-") for e in set1))
+
+    def test_appended_after_set_1(self):
+        # Order in the file is the order of writing: main, set 1, set 2.
+        kinds = [0 if not e["fresh"] else 1 if e["fresh"] is True else 2 for e in corpus.CORPUS]
+        self.assertEqual(kinds, sorted(kinds))
+
+    def test_run_py_includes_both_sets_only_with_wincli_fresh(self):
+        # run.py drops entries whose `fresh` is true unless WINCLI_FRESH=1;
+        # set 2's value 2 is true, so a fresh run includes it on the judges
+        # and on every candidate, and any other run leaves it out.
+        source = (HERE / "run.py").read_text()
+        self.assertIn('if os.environ.get("WINCLI_FRESH") != "1":\n        entries = [e for e in entries '
+                      'if not e["fresh"]]', source)
+        set2 = [e for e in corpus.CORPUS if e["fresh"] == 2]
+        self.assertTrue(set2 and all(e["fresh"] for e in set2))
 
 
 class JudgesRule(unittest.TestCase):

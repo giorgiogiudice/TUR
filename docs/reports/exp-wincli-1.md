@@ -1497,3 +1497,29 @@ Touched: `run.py` (one field recorded per command) and `integration.py`
    contains `.github/workflows/exp-wincli.yml`, so a push to it starts
    `base-mirror` (pull-request paths `.github/workflows/**`) and `gate`
    (every pull request; again when `base-mirror` completes). Nothing else.
+
+### 17.7 Held-out set 2 (written 10 December 2026; not run)
+
+Held-out set 1 (54 commands, 14 November) is no longer unseen: its results
+were inspected after run 48379107269, and an earlier agent saw four of its
+entries by accident (`f-dir-md`, `f-iwr-head`, `f-env-count`,
+`f-whoami-sid`). A second held-out set was therefore written on 10 December
+2026: 60 commands (18 cmd, 16 tools, 26 PowerShell), ids `<group>.g-*`,
+`fresh` = 2 in `corpus.py`. Its author read only lines 1 to 615 of
+`corpus.py` (the main corpus, not set 1), `fixture.py`, `shape.py` and
+`safety_cases.py`, and no implementation, no result and no report. The
+block was appended unchanged in a commit of its own, after the fixes of
+commits 10bcf97 to 86cd266, so the order is visible in git. One of its
+lines, `tools.g-certutil-sha1`, is by chance the same command and check as
+set 1's `tools.f-certutil-sha1`, whose result has been seen.
+
+Like set 1, set 2 runs only with `WINCLI_FRESH=1` (workflow input `fresh`),
+on both Windows judges and on every candidate. `score.py` reports the main
+corpus, set 1, the main corpus with set 1 (the combination of run
+48379107269, unchanged), and set 2 each on its own, with a verdict line
+for each; the two held-out sets are never merged, and the main corpus alone
+decides the verdict sentence it decided before. Re-scoring run
+48379107269's artifacts with the new `score.py` gives the same figures
+(344 of 414 main, 50 of 54 set 1) and reports set 2 as not run.
+
+**Set 2 has not been run.** There are no results for it.
