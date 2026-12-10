@@ -172,6 +172,16 @@ jobs:
             -v "$GITHUB_WORKSPACE:/src:ro" -v "$D/build/artifact:/build:ro" -v "$D/run:/run/drvsynth" \
             -v "$D/work:/work" "$FEDORA_IMAGE" bash "/src/$BENCH/bench/ci-capture.sh"
 
+      # A person's imprecision (bench/timeline_noise.py, from the manifest's
+      # seed); the exact timelines stay in the sealed evidence.
+      - name: Imprecise timelines
+        if: env.NOISE_SEED != ''
+        timeout-minutes: 3
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$D/work"
+          python3 -I "$BENCH/bench/timeline_noise.py" "$D/work/handoff/captures" --seed "$NOISE_SEED" \
+            --exact-out "$D/work/evidence/exact-timelines"
+
       # No forbidden string in the bundle (bench/handoff_lint.py): the
       # project's names, and for a sealed device its own list. Prints only
       # file names and rule numbers. c0's bundle names the project (its
