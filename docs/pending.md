@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # What is left to do
 
-The single list of everything TUR still has to finish, as of 9 December 2026.
+The single list of everything TUR still has to finish, as of 10 December 2026.
 It is kept up to date as work lands: when an item is done, it moves to the
 "Done" log at the end with the pull request that did it.
 
@@ -26,6 +26,10 @@ near-continuous executions"; the restriction may be reinstated.
   its run. They will be run one at a time.
 - Used on 9 December 2026, the first day back: about 2.5 runner-hours in
   about 45 runs, most of them the short `gate` and `base-mirror` runs.
+- On 10 December 2026: six hand-started experiment runs, one at a time
+  (wincli 1, windiff 3, dualrun 2). One lost its hosted runner (dualrun
+  48440550631, about 67 minutes, nothing kept, cause not known). No
+  restriction or warning from GitHub.
 
 ## Alpha 1: the build the owner installs (issue #134)
 
@@ -49,7 +53,7 @@ it, the lead troubleshoots on that machine.
 | macOS route in Darling, installed by default and updated with the image | #147 | built, never run; first publish blocked until Darling's licences are read |
 | Problem reports end to end ("report this", the person sends, one-command receiver, fixes come back) | #144 | built, never run |
 | WinSCP launch fix in the Windows tests | #135 | built, never run |
-| Your own Windows started inside TUR, protected, on one desktop | #131 (experiment) | 31 of 31 safety cases **proven**; real Windows never started yet (TPM fix built) |
+| Your own Windows started inside TUR, protected, on one desktop | #131 (experiment) | 31 of 31 safety cases **proven**; a real Windows 11 (evaluation) started once from its own partitions and natively again, in virtual machines only (run 48592965021: one round trip of the five registered, Windows' checks clean); real hardware, activation, the carried identity and hibernation not run |
 | Identity carried over from Windows (wallpaper, icons, pins, folders, C: stays C:) | #132 (experiment) and #131 | reading **proven** on real Windows; carrying over not built |
 | Signed updates published and received | main | release path **proven** in rehearsal; first real publication never happened (main never green at the right moment) |
 | One commit, everything green; the installer built from it; known-limits page; trial procedure | — | not started |
@@ -77,10 +81,10 @@ Still open (hypotheses on [frontier.md](frontier.md)):
 
 | Idea | Where | State |
 |---|---|---|
-| Your own Windows inside TUR (F7/F8) | #131, #132 | in progress; see Alpha 1 |
-| A Windows terminal judged by real Windows (F2) | #125 | measured on 9 December (run 48331062472): TUR's own shell passes 73.4 % (cmd 82.4 %, tools 60.0 %, PowerShell 75.4 %): **partly supported** (80 % needed); the kill clause does not fire. The bridge from Windows commands to Linux programs works (output and exit codes; 26 of 27 commands recovered). Open: 28 more passes to 80 % (Wine's own tools, PowerShell paths), `2>nul` on a TUR command, PowerShell for Windows under Wine does not start |
-| A compatibility layer that repairs itself (F3) | #124 | first comparison on 9 December (run 48320467667): Windows and Wine 11.23 agree on 2,689 of 3,427 checks; the 738 differences are 50 causes: 11 new, 12 known, 20 irrelevant, 5 artifacts of the harness, 2 undecided. Kill criterion not met (11 of 45; the strictest reading would meet it). Open: the fix loop is unmeasured (no fix written yet); 284 console checks need the check program renamed; Wine master not run |
-| Layered Windows (one shared base, a layer per app) | #133 | both kill criteria did not fire: the registry rebase on 14 November, and on 9 December (run 48337217039) layers without privilege on Fedora 45's kernel 7.3.8, sandbox unchanged, case-folded drive C: included; a layer costs 1 to 3 ms and 320 bytes against 12 to 15 s and 1,653 MB. Open: SELinux enforcing, the image's own kernel, rebase and groups on that kernel; six decisions for the owner in the report's section 10 |
+| Your own Windows inside TUR (F7/F8) | #131, #132 | first complete run on 10 December (run 48592965021, 37 minutes, eight phases, all QEMU/KVM on a CI runner): Windows 11 Enterprise Evaluation installed on a virtual machine standing in for a PC, then the same disk started as TUR's guest directly from its partitions, TUR's partition hidden (41.4 s to the agent, Windows' disk check clean), then by itself again (34.1 s); `chkdsk` clean, the 45 boot-start drivers identical, TUR's partition unchanged; four protected sessions (two enlightenment sets, AHCI, Secure Boot enforced) started and were discarded, 0 sectors written outside Windows' partitions. H1 **partly supported** (one round trip of the five registered); nothing killed. Not measured: real hardware, activation (the evaluation was never activated), the carried identity, hibernation and Fast Startup on a real Windows, BitLocker, the other scenarios. Anomalies: the installation's shutdown became a restart and was powered off; the direct session's count of writes outside Windows' partitions was not kept; three boot files (BCD, BCD.LOG, BOOTSTAT.DAT) changed with no native-only control. The earlier run 48440550631 lost its runner after about 67 minutes and kept nothing (cause not known); the harness was rebuilt in phases, an upload after each, with a heartbeat. Not new as an idea (VMware Fusion and Parallels with Boot Camp, VirtualBox raw disks, physical disks under QEMU/KVM). #132: see Alpha 1 |
+| A Windows terminal judged by real Windows (F2) | #125 | measured again on 10 December (run 48457494579): main corpus 348 of 414 = 84.1 % (cmd 87.2, tools 75.5, PowerShell 87.2 %; 83.1 % in run 48379107269 and 73.4 % in run 48331062472, both 9 December); but on 60 commands written blind by another session of the same model (held-out set 2) 39 of 60 = 65.0 % (95 % interval 52.4 to 75.8 %), tools 56.2 %: there none of the three "supported" clauses holds. **Partly supported** (on set 2 only "not killed"); the corpus figure overstates what holds for unseen commands: TUR's layer adds 123 passes on the corpus, 5 on set 2. `2>nul` on a TUR command now works (bridge 20 of 20). Open: the PowerShell module breaks two lines plain PowerShell passes (a failure's status is not passed back); Wine's `cmd.exe` and tools (12 of set 2's 21 not passed); PowerShell for Windows under Wine still does not start; any further claim about generalisation needs a third, sealed held-out set written by someone other than the sessions that wrote the fixes. The report's own draft says this does not belong on the breakthroughs page |
+| A compatibility layer that repairs itself (F3) | #124 | the fix loop ran four times, 9 and 10 December: Windows Server 2025 reports 3,734 checks, 503 differ under Wine 11.23 and Wine master, 65 causes, 18 new (30 %; kill criterion not met). A queue of six small Wine fixes (LGPL, kept in TUR's queue: Wine does not accept AI-written code), each with a conformance test and predictions written before the run. Run 48585448430: 15 checks that differed on master match Windows (7 causes), 0 check-level regressions, 19 of 19 predictions; five fixes passed every step, 0005 failed its Windows step on the runner's short temporary-folder name. Run 48603116245, with a long-form temporary folder: that step passes (kernel32 `file` on Windows 21 failures, none in added lines; predicted 21 or fewer), so six of six; again 15 checks, 0 regressions, 19 of 19; the cached Wine tree reused (34 s against 178 s). "Fixes a useful share at low cost" **not shown**: 5 of 18 new causes fixed plus half of a sixth, all small file-system and process behaviours chosen because they were tractable; locks and priority classes untouched; none reaches a user; one step of one random walk gets worse (the same one since run 48452232023); the agent's time not measured. Eight bug-report drafts for a person to file, six confirmed by a test |
+| Layered Windows (one shared base, a layer per app) | #133 | both kill criteria did not fire: the registry rebase on 14 November, and on 9 December layers without privilege on Fedora 45's kernel 7.3.8, sandbox unchanged, case-folded drive C: included, with SELinux disabled (run 48337217039) and enforcing under Fedora's targeted policy (run 48362883308: the same results, every phase within about a second, no denial except two made on purpose); a layer costs 1 to 3 ms and 320 bytes against 12 to 15 s and 1,653 MB. Open: the image's own kernel (7.3.3), rebase, groups and the ten applications on 7.3, the sandbox without network, an application confined by an SELinux policy of its own (TUR has none); six decisions for the owner in the report's section 10 |
 | An AI-built Mac compatibility layer on Darling (F9) | merged plan (#143) | planned; nothing run; odds ~35% for a simple AppKit form app |
 | Driver synthesis, harder round (stage C) | merged (#122) | proposed |
 | Android by translation (ATL) | merged (#120) | measured: 13 of 60; kept as an optional route |
@@ -95,6 +99,11 @@ Still open (hypotheses on [frontier.md](frontier.md)):
 - [ ] A Windows-only USB device for the real driver test (optional).
 - [ ] Lawyer's list: licence (noncommercial), branding/credit line, Windows evaluation on hosted runners, running the person's Windows as a guest, re-hosting proprietary apps and Electron's codecs, Darling's APSL code, microG, reverse engineering for driver synthesis, problem-report privacy statement.
 - [ ] `DEEPSEEK_KEY` secret (optional) to test P@x with DeepSeek.
+- [ ] Breakthroughs page: whether each draft entry goes on it (`docs/reports/exp-*-breakthrough-draft.md` on each experiment's branch): your own Windows (#131), the Wine fix loop (#124), layered Windows (#133); the Windows terminal draft (#125) itself says it does not belong there (65 % on unseen commands).
+- [ ] Wine: whether a person files the eight bug-report drafts of #124 (`exp-windiff-bug-drafts.md`; six confirmed by a test; no patch attached, since Wine does not accept AI-written code).
+- [ ] #131: whether to spend one more hand-started run on several round trips (five registered), the carried identity and the hibernation and Fast Startup states, after three small harness changes (report section 5.15: installation about 20 minutes, a round trip about 6, plus the states scenario).
+- [ ] #133, layered Windows (report section 10): layers by default or behind an option; the new base updated or fresh; the conflict policy; who puts applications in one group; a base in the image; case folding.
+- [ ] #125: whether to take the Windows terminal further; if so, a third held-out set, sealed before any fix made from set 2 and written by someone who has seen no implementation or result (report section 18.10).
 
 ## Smaller follow-ups
 
