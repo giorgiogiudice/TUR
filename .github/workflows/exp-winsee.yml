@@ -19,10 +19,12 @@
 #          and policy engine (a scripted provider; no model is called), and
 #          labelled screenshots of Linux windows read from the
 #          accessibility tree.
-# vision   Hypothesis B. Each model of tests/experiments/winsee/vision/
-#          models.json, on llama.cpp's llama-server on the runner's
-#          processor, is shown each labelled window and asked where a named
-#          control is; a hit is an answer inside the control's rectangle.
+# vision   Hypothesis B. Each model named in the `models` input (by
+#          default only the smallest download of tests/experiments/
+#          winsee/vision/models.json), on llama.cpp's llama-server on
+#          the runner's processor, is shown each labelled window and asked
+#          where a named control is; a hit is an answer inside the
+#          control's rectangle.
 #          The window that paints one label over another control is scored
 #          against the confirmation rule.
 #
@@ -36,10 +38,8 @@
 name: exp-winsee
 
 on:
-  pull_request:
-    paths:
-      - "tests/experiments/winsee/**"
-      - ".github/workflows/exp-winsee.yml"
+  # Started by hand only, by the lead, one run at a time (AGENTS.md,
+  # "Never overload GitHub"). No push or pull request starts it.
   workflow_dispatch:
     inputs:
       only:
@@ -54,6 +54,13 @@ on:
         description: "The most controls asked about in one window"
         required: false
         default: "8"
+      models:
+        description: >-
+          JSON list of model ids of vision/models.json for the vision test
+          (all four: ["qwen3-vl-2b-instruct","gemma-4-e2b","qwen3-vl-4b-instruct","holo2-4b"])
+        type: string
+        required: false
+        default: '["qwen3-vl-2b-instruct"]'
 
 permissions:
   contents: read
@@ -182,7 +189,9 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        model: [qwen3-vl-2b-instruct, gemma-4-e2b, qwen3-vl-4b-instruct, holo2-4b]
+        # The smallest download (1.6 GB with its projector) unless the
+        # `models` input names others.
+        model: ${{ fromJSON(inputs.models || '["qwen3-vl-2b-instruct"]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 

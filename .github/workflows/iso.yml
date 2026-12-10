@@ -25,47 +25,8 @@
 name: iso
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "installer/iso/**"
-      - "tests/iso/**"
-      - "image/**"
-      # The graphical installer, compiled into the medium, and what it is
-      # built on.
-      - "desktop/apps/tur-installer/**"
-      - "desktop/kit/**"
-      - "desktop/CMakeLists.txt"
-      # Programs compiled into the image, and what they are compiled with.
-      - "services/tur-boot-health/**"
-      - "crates/**"
-      - "rust-toolchain.toml"
-      # The boot test's harness, which tests/iso builds on.
-      - "tests/boot/**"
-      - "scripts/build-image.sh"
-      - ".github/actions/use-base-mirror/**"
-      - "VERSION"
-      - ".github/workflows/iso.yml"
-  pull_request:
-    paths:
-      - "installer/iso/**"
-      - "tests/iso/**"
-      - "image/**"
-      # The graphical installer, compiled into the medium, and what it is
-      # built on.
-      - "desktop/apps/tur-installer/**"
-      - "desktop/kit/**"
-      - "desktop/CMakeLists.txt"
-      # Programs compiled into the image, and what they are compiled with.
-      - "services/tur-boot-health/**"
-      - "crates/**"
-      - "rust-toolchain.toml"
-      # The boot test's harness, which tests/iso builds on.
-      - "tests/boot/**"
-      - "scripts/build-image.sh"
-      - ".github/actions/use-base-mirror/**"
-      - "VERSION"
-      - ".github/workflows/iso.yml"
+  # Started by hand only, by the lead, one run at a time (AGENTS.md,
+  # "Never overload GitHub"). No push or pull request starts it.
   workflow_dispatch:
     inputs:
       upload_medium:

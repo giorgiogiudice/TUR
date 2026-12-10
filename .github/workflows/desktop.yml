@@ -3,6 +3,8 @@
 # Desktop (D-01, D-02, D-04, D-15, D-17): the licence boundary, the settings registries,
 # the build and tests of the Qt programs under desktop/, their screenshots,
 # and the tests that run them under a real KWin.
+# The two end-to-end jobs (centre-e2e, pax-ui-end-to-end) are heavy: they
+# run only when the workflow is started by hand.
 # Nothing under desktop/ is ever compiled or run anywhere else. See
 # desktop/README.md, docs/architecture/desktop-kit.md and
 # docs/architecture/desktop-experience.md, section 15.3.
@@ -16,28 +18,16 @@ on:
       - "installer/gui/**"
       - "schemas/settings-registry.schema.json"
       - ".github/workflows/desktop.yml"
-      - "services/tur-apps/**"
-      # P@x's window is tested against the real service (pax-ui-end-to-end)
-      # and its fixture is checked against what the service says.
-      - "services/tur-pax/**"
-      - "tests/pax/**"
+      # tur-pax-ui's unit test checks its client against this file.
+      - "services/tur-pax/interfaces/org.tur.Agent1.xml"
   pull_request:
     paths:
       - "desktop/**"
       - "installer/gui/**"
       - "schemas/settings-registry.schema.json"
       - ".github/workflows/desktop.yml"
-      # The application centre's end-to-end job runs the real tur-apps.
-      - "services/tur-apps/**"
-      # P@x's window is tested against the real service (pax-ui-end-to-end)
-      # and its fixture is checked against what the service says.
-      - "services/tur-pax/**"
-      - "tests/pax/**"
-  schedule:
-    # Weekly, on the default branch. An Actions cache that is not used for a
-    # week is dropped, and with it the builder image the reference images
-    # were made with; this keeps it, and shows drift in Fedora's packages.
-    - cron: "23 4 * * 1"
+      # tur-pax-ui's unit test checks its client against this file.
+      - "services/tur-pax/interfaces/org.tur.Agent1.xml"
   workflow_dispatch:
     inputs:
       rebuild:
@@ -451,9 +441,11 @@ jobs:
   # centre's own controls; pictures of each step and of the opened
   # application. It also records the runs of tur-apps the centre's fixtures
   # are made from (desktop/apps/tur-centre/fixtures/apps/update.py).
+  # Heavy: only when the workflow is started by hand.
   centre-e2e:
     name: Application centre, end to end
     needs: builder
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -537,10 +529,12 @@ jobs:
   # are recorded and compared with tur-pax-ui's fixture; then tur-pax-ui,
   # built in the builder image, asks it something, watches its steps and
   # stops a task, from the container, over the bus's socket in the checkout.
-  # No model is called and no key exists.
+  # No model is called and no key exists. Heavy: only when the workflow is
+  # started by hand.
   pax-ui-end-to-end:
     name: P@x's window against the real service
     needs: builder
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:

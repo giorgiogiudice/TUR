@@ -12,31 +12,8 @@
 name: rollback
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "image/**"
-      - "services/tur-boot-health/**"
-      # The scenarios end with a support bundle from the surviving system.
-      - "services/tur-diagnostics/**"
-      - "crates/**"
-      - "rust-toolchain.toml"
-      - "tests/boot/**"
-      - "scripts/build-image.sh"
-      - "VERSION"
-      - ".github/workflows/rollback.yml"
-  pull_request:
-    paths:
-      - "image/**"
-      - "services/tur-boot-health/**"
-      # The scenarios end with a support bundle from the surviving system.
-      - "services/tur-diagnostics/**"
-      - "crates/**"
-      - "rust-toolchain.toml"
-      - "tests/boot/**"
-      - "scripts/build-image.sh"
-      - "VERSION"
-      - ".github/workflows/rollback.yml"
+  # Started by hand only, by the lead, one run at a time (AGENTS.md,
+  # "Never overload GitHub"). No push or pull request starts it.
   workflow_dispatch:
 
 permissions:

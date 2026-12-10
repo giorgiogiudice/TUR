@@ -23,17 +23,8 @@
 name: local-ai
 
 on:
-  pull_request:
-    paths:
-      - "services/tur-ai-local/**"
-      # The local preset, and the script that runs P@x through it.
-      - "services/tur-pax/data/models.json"
-      - "tests/pax/local_model.py"
-      - "schemas/local-model.schema.json"
-      - "schemas/ai-local-report.schema.json"
-      - "crates/tur-core/**"
-      - "rust-toolchain.toml"
-      - ".github/workflows/local-ai.yml"
+  # Started by hand only, by the lead, one run at a time (AGENTS.md,
+  # "Never overload GitHub"). No push or pull request starts it.
   workflow_dispatch:
 
 permissions:

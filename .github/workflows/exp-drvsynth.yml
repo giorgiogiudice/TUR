@@ -12,7 +12,7 @@
 #          scripted sessions in Wine's user-space driver host and records
 #          every USB transfer with usbmon. Artifact drvsynth-handoff holds
 #          the captures, timelines and descriptors for the hand-off bundle.
-#          Skipped when a pull request changes only candidate/.
+#          Skipped when the run is started with `capture` off.
 # score    runs the hidden scoring suite against a freshly started device:
 #          the reference driver (must pass everything), two deliberately
 #          wrong drivers (must fail what they get wrong), and the blind
@@ -24,10 +24,8 @@
 name: exp-drvsynth
 
 on:
-  pull_request:
-    paths:
-      - "tests/experiments/drvsynth/**"
-      - ".github/workflows/exp-drvsynth.yml"
+  # Started by hand only, by the lead, one run at a time (AGENTS.md,
+  # "Never overload GitHub"). No push or pull request starts it.
   workflow_dispatch:
     inputs:
       capture:

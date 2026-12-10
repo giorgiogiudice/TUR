@@ -7,10 +7,9 @@
 #             On main that is the image of the newest commit of main that
 #             has one: every other workflow on that commit has finished and
 #             passed, the image was built and booted, and the commit has not
-#             been released yet. It never waits on a runner (issue #114): it
-#             runs each time a workflow on main finishes, says "not yet"
-#             while others are running, and lets the release go ahead on the
-#             event that completes the set.
+#             been released yet. It never waits on a runner (issue #114): if
+#             other workflows are still running it says "not yet", and the
+#             lead starts it again when they have finished.
 # 2. release  takes the image the `image` workflow tested (its OCI archive,
 #             checked against the image ID that workflow recorded), re-chunks
 #             it so that no layer holds what a later one removed, checks every
@@ -23,60 +22,39 @@
 #             copied to where it is published and read back.
 # 3. promote  (manual, with a build ID) points `stable` at a published build.
 #
-# What starts it:
-#   - workflow_run: a workflow on main has finished. Only a run that a push
-#     to main started counts (the job's `if`). This event runs main's copy
-#     of this file, in main's context: github.ref is refs/heads/main
-#     whatever started the run, so nothing here decides by github.ref alone.
-#     What is decided is not the event's commit but main: the newest commit
-#     of main that has a run of the image workflow (queued, running or
-#     finished). Commits above it that have none (documents, CI files) do
-#     not matter, so a docs-only commit on top does not stop the release of
-#     the one below; a commit above it with an image run is the one to
-#     release, when its workflows have finished. That commit's scripts are
-#     checked out for the release, and the image, its build ID and the
-#     commit it names are that commit's.
+# What starts it: only a person (the lead), by hand (AGENTS.md, "Never
+# overload GitHub"). No push, pull request or other workflow starts it.
+#   - workflow_dispatch with `promote`: promotion.
+#   - with `image_run`: a rehearsal with that run of the image workflow.
+#   - with neither, on main: what is decided is not the commit it is started
+#     on but main: the newest commit of main that has a run of the image
+#     workflow (queued, running or finished; the summary says which).
+#     Commits above it that have none (documents, CI files) do not matter.
+#     That commit's own runs (push and by hand) must all have finished and
+#     passed, and its image and boot runs must have succeeded. The image and
+#     boot workflows are started by hand only, so the lead runs both on that
+#     commit of main first. That commit's scripts are checked out for the
+#     release, and the image, its build ID and the commit it names are that
+#     commit's.
 #     A commit is released once. The run that decides to release it records
 #     the commit status "release" on it ("pending", then "success" or
 #     "failure" from the release job); an evaluation that finds an earlier
 #     run that released the commit, or is on its way to, stops. A release
 #     that failed does not count, and an image that was only rehearsed
 #     (publishing was off) is released again once publishing is on.
-#     A workflow that runs on main and is missing from the list below is
-#     still counted, but when it is the last to finish nothing starts the
-#     release until the next workflow on main finishes: start it by hand.
-#   - pull_request, only when the pull request changes the release itself:
-#     a rehearsal, decided at once. It takes this commit's image if all its
-#     workflows have already passed, else the latest image of the branch that
-#     was built and booted; with neither, nothing happens (start one by hand
-#     with `image_run`). It runs the pull request's copy of this file. A
-#     rehearsal from workflow_run was not chosen: it would run main's copy,
-#     not the one under review, with the pull request's scripts under main's
-#     token.
-#   - workflow_dispatch: with `promote`, promotion; with `image_run`, a
-#     rehearsal with that run of the image workflow; with neither, on main,
-#     the same decision as for workflow_run (the newest commit of main with
-#     an image, not necessarily the commit it is started on; the summary
-#     says which), and on another branch the decision for that commit.
+#   - with neither, on another branch: the same decision for that branch's
+#     commit; never published.
+# Until December 2026, workflow_run (each workflow that finished on main)
+# and pull_request (changes to the release itself) started it too. The
+# expressions below still test for those events; those parts no longer apply.
 #
 # Publishing is off until the owner sets the repository variable
-# TUR_PUBLISH=1 (publishing.md, section 8). Until then, and always on pull
-# requests and with `image_run`, the release job runs in full against its own
+# TUR_PUBLISH=1 (publishing.md, section 8). Until then, and always off main
+# and with `image_run`, the release job runs in full against its own
 # registry and its own throwaway keys, and nothing leaves the job.
 name: release
 
 on:
-  workflow_run:
-    workflows: [rust, image, boot, rollback, pax, desktop, windows-runtime, update, apps, iso, local-ai, reports, release-installer, windows-drivers, base-mirror, heal]
-    types: [completed]
-    branches: [main]
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - "scripts/release/**"
-      - "image/signing/**"
-      - "image/rootfs/usr/share/tur/signing/**"
-      - "image/rootfs/usr/share/containers/**"
   workflow_dispatch:
     inputs:
       promote:
@@ -92,17 +70,8 @@ on:
 
 permissions: {}
 
-# Pull requests and runs by hand: one run per ref; a newer push to a pull
-# request replaces the run of the older one; a person's run or promotion is
-# never cancelled.
-#
-# workflow_run: no group for the run as a whole (the run's own ID makes the
-# group unique). A group is taken when a run is created, before any job's
-# `if`: with one group per commit, the end of ANY run on main for that
-# commit (a scheduled one, one started by hand, a workflow run again) would
-# cancel a release in progress, even though its own evaluation is then
-# skipped. Instead, the evaluation (job await) and the release (job release)
-# each have a group of their own: evaluations only ever cancel evaluations.
+# Runs by hand: one run per ref (and per promotion); a person's run or
+# promotion is never cancelled, a second one waits.
 concurrency:
   group: release-${{ github.event_name }}-${{ github.event_name == 'workflow_run' && github.run_id || github.ref }}-${{ inputs.promote || 'testing' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -117,20 +86,16 @@ env:
 jobs:
   await:
     name: Decide, once, whether this commit's image may be released
-    # workflow_run: only for a run that a push to main started, in this
-    # repository. A pull request's branch named main is a pull_request run.
+    # Every run by hand, except a promotion. (The workflow_run part is from
+    # when that event started this workflow; it no longer does.)
     if: >-
       ${{ !inputs.promote && (github.event_name != 'workflow_run' ||
           (github.event.workflow_run.event == 'push' &&
            github.event.workflow_run.head_branch == 'main' &&
            github.event.workflow_run.head_repository.full_name == github.repository)) }}
-    # The newest evaluation for main wins. Every one of them decides the same
-    # thing, whatever commit its event is about (the newest commit of main
-    # with an image), and reads everything again, so the one it replaces
-    # loses nothing. Only evaluations are in this group, and only those that
-    # the `if` above lets through for main (any other gets a group of its
-    # own, whether or not a skipped job takes one): an evaluation can cancel
-    # an evaluation, never a release.
+    # A run by hand has a group of its own (its run ID), so it never cancels
+    # another evaluation. The shared group "main" was for workflow_run
+    # evaluations, which no longer happen.
     concurrency:
       group: >-
         release-await-${{ (github.event_name == 'workflow_run' &&
@@ -158,8 +123,7 @@ jobs:
           persist-credentials: false
       # The rules are those of scripts/release/await.py, whose functions this
       # uses; what differs is that nothing here waits. A run that is not
-      # finished means "not yet" (main: the event of the last workflow to
-      # finish decides) or "an earlier image of the branch" (pull request).
+      # finished means "not yet": start this again when it has finished.
       # `commit` is the commit to release when that is not the event's own
       # (main); the other jobs check it out.
       - name: Decide
@@ -191,9 +155,9 @@ jobs:
               sys.exit(rules.rehearse_with(repo, rules.api(repo, f"/actions/runs/{os.environ['IMAGE_RUN']}"),
                                            "a person asked for it"))
           pull_request = event == "pull_request"
-          # main: a workflow that a push to main started has finished, or a person
-          # started this on main. What is decided is then not the event's commit but
-          # main: the newest commit of main that has an image.
+          # main: a person started this on main (workflow_run no longer starts it).
+          # What is decided is then not the commit it was started on but main: the
+          # newest commit of main that has an image.
           main = event == "workflow_run" or (event == "workflow_dispatch" and os.environ["REF"] == "refs/heads/main")
           events = {"pull_request"} if pull_request else {"push", "workflow_dispatch"}
           trigger = None
@@ -368,9 +332,9 @@ jobs:
                        commit=sha if main else "", **ids)
           PY
 
-  # On a pull request, always (it is the check of the scripts under review);
-  # otherwise only when there is something to release, so that an evaluation
-  # that says "not yet" takes one short job and no more.
+  # Only when there is something to release, so that an evaluation that
+  # says "not yet" takes one short job and no more. (The pull_request part
+  # is from when that event started this workflow; it no longer does.)
   lint:
     name: Lint the release scripts
     needs: await
@@ -398,9 +362,9 @@ jobs:
     if: ${{ needs.await.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    # One release at a time per branch or ref: on main, a newer commit's
-    # release replaces an older one still in progress, as a newer push did
-    # before. Evaluations are not in this group and cancel nothing here.
+    # One release at a time per ref. A run by hand is never cancelled: a
+    # second one waits. Evaluations are not in this group and cancel nothing
+    # here.
     concurrency:
       group: release-job-${{ github.event_name }}-${{ github.event.workflow_run.head_branch || github.ref }}
       cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
@@ -412,9 +376,8 @@ jobs:
       statuses: write   # the commit status "release" on the released commit
     env:
       # Publishing: only with TUR_PUBLISH=1, never for a rehearsal, and only
-      # for main: a run that a push to main started (workflow_run: github.ref
-      # is main for every such event, so the run that finished is asked what
-      # it was), or a run started by hand on main. Never on a pull request.
+      # for a run started by hand on main. Never on another branch. (The
+      # workflow_run part is from when that event started this workflow.)
       PUBLISH: ${{ vars.TUR_PUBLISH == '1' && needs.await.outputs.rehearsal != 'true' && ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && '1' || '0' }}
       OUT: out/release
       LOCAL: localhost:5000/tur
