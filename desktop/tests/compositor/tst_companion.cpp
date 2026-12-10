@@ -795,8 +795,12 @@ private Q_SLOTS:
 
     void dragged_it_moves_along_the_bar_and_stays()
     {
-        const QImage before = captureUntil([&](const QImage &image) { return characterIn(image, band()); });
+        // Whatever the test before left it doing, a drag changes nothing of
+        // it (run 48664602631: it was still telling).
+        const QString wasDoing = state();
+        const QImage before = captureSettled(band());
         const QRectF was = goldBox(before, band());
+        const double anchoredAt = anchor().value(QStringLiteral("x")).toDouble();
         const QPointF from = was.center();
         m_input->requestPointerMoveAbsolute(from);
         m_connection->flush();
@@ -820,15 +824,27 @@ private Q_SLOTS:
         report(QStringLiteral("dragged 240 to the left: the character went from %1 to %2").arg(describe(was), describe(is)));
         QVERIFY2(std::abs(is.center().x() - (from.x() - 240)) <= 6, qPrintable(describe(is)));
         QVERIFY2(std::abs(is.center().y() - was.center().y()) <= 2, "it stays in the bar's row");
-        const bool followed = QTest::qWaitFor(
-            [&] { return std::abs(anchor().value(QStringLiteral("x")).toDouble() - is.center().x()) <= 4; }, 5000);
-        report(QStringLiteral("after the drag Anchor says x %1; the gold's middle is at %2")
+        // Anchor is the middle of the character's box; the gold is not
+        // centred in it when the character leans or shows a mark (telling:
+        // 4 px to the right at 1x, 4.33 at 1.5x, run 48664602631). So Anchor
+        // moved as far as the gold did, and is within the gold.
+        const auto anchorFollowed = [&] {
+            const double at = anchor().value(QStringLiteral("x")).toDouble();
+            return std::abs((at - anchoredAt) - (is.center().x() - was.center().x())) <= 4 && at >= is.left()
+                   && at <= is.right();
+        };
+        const bool followed = QTest::qWaitFor(anchorFollowed, 5000);
+        report(QStringLiteral("after the drag Anchor says x %1 (before: %2); the gold's middle is at %3 (before: %4); "
+                              "state %5 (before: %6)")
                    .arg(anchor().value(QStringLiteral("x")).toDouble())
-                   .arg(is.center().x()));
+                   .arg(anchoredAt)
+                   .arg(is.center().x())
+                   .arg(was.center().x())
+                   .arg(state(), wasDoing));
         QVERIFY2(followed, "Anchor follows it");
-        // A drag is not a press: nothing opened.
+        // A drag is not a press: nothing opened, and it does what it did.
         QCOMPARE(property(windowService, windowPath, QStringLiteral("Mode")).toString(), QString());
-        QCOMPARE(state(), QStringLiteral("noticing"));
+        QCOMPARE(state(), wasDoing);
     }
 
     void hidden_it_is_gone_and_it_comes_back()

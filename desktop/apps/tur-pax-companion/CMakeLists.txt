@@ -58,6 +58,8 @@ qt_add_qml_module(turpaxcompanion
         src/healsource.cpp
         src/companionservice.h
         src/companionservice.cpp
+        src/strippointer.h
+        src/strippointer.cpp
     QML_FILES ${companion_qml}
 )
 target_include_directories(turpaxcompanion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

@@ -8,7 +8,7 @@ class CompanionService;
 class QQuickWindow;
 
 // Makes the character's two windows layer-shell surfaces under Wayland
-// (docs/architecture/tur-pax-companion.md, section 2), and keeps four things
+// (docs/architecture/tur-pax-companion.md, section 2), and keeps five things
 // true of the strip the character lives in:
 //
 //  - Only the character and what is open above it take a click: the
@@ -20,6 +20,8 @@ class QQuickWindow;
 //    person wants it to stay there or P@x acts, sees or waits; otherwise on
 //    the top layer, which a full-screen window covers as it covers the bar.
 //  - org.tur.PaxCompanion1.Anchor says where the character is.
+//  - A press goes where the pointer is, also when the strip grew or shrank
+//    under a pointer that stayed still (StripPointer).
 //
 // The probe is one transparent column on the background layer that takes no
 // input and respects the bar's exclusive zone: the compositor's answer to
@@ -36,10 +38,6 @@ public:
     Surfaces(QObject *root, CompanionService *service, QObject *parent = nullptr);
 
     bool layerShell() const { return m_layerShell; }
-
-protected:
-    // With TUR_COMPANION_TRACE set: the presses the strip is given.
-    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private Q_SLOTS:
     void applyMask();

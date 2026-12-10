@@ -2,12 +2,12 @@
 #include "surfaces.h"
 
 #include "companionservice.h"
+#include "strippointer.h"
 
 #include <LayerShellQt/window.h>
 
 #include <QGuiApplication>
 #include <QJSValue>
-#include <QMouseEvent>
 #include <QTextStream>
 #include <QQuickWindow>
 #include <QRectF>
@@ -71,8 +71,11 @@ Surfaces::Surfaces(QObject *root, CompanionService *service, QObject *parent)
         layer->setScope(QStringLiteral("tur-pax-companion-probe"));
     }
 
-    if (m_trace && m_strip)
-        m_strip->installEventFilter(this);
+    // A press after the strip grew or shrank under a pointer that stayed
+    // still goes where the pointer is (StripPointer; run 48664602631). With
+    // TUR_COMPANION_TRACE, the pointer's events are written down.
+    if (m_layerShell && m_strip)
+        m_strip->installEventFilter(new StripPointer(m_strip, m_trace, this));
     connect(root, SIGNAL(hitRectsChanged()), this, SLOT(applyMask()));
     connect(root, SIGNAL(attendedChanged()), this, SLOT(applyKeyboard()));
     connect(root, SIGNAL(raisedChanged()), this, SLOT(applyLayer()));
@@ -106,22 +109,6 @@ void Surfaces::applyMask()
             out << ' ' << rect.x() << ',' << rect.y() << ' ' << rect.width() << 'x' << rect.height();
         out << '\n';
     }
-}
-
-bool Surfaces::eventFilter(QObject *watched, QEvent *event)
-{
-    const QEvent::Type type = event->type();
-    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease
-        || type == QEvent::MouseButtonDblClick) {
-        const auto *mouse = static_cast<QMouseEvent *>(event);
-        QTextStream(stderr) << "tur-pax-companion: trace: "
-                            << (type == QEvent::MouseButtonPress     ? "press"
-                                : type == QEvent::MouseButtonRelease ? "release"
-                                                                     : "double click")
-                            << " at " << mouse->position().x() << ',' << mouse->position().y() << " in a strip "
-                            << m_strip->width() << " x " << m_strip->height() << '\n';
-    }
-    return QObject::eventFilter(watched, event);
 }
 
 void Surfaces::applyKeyboard()

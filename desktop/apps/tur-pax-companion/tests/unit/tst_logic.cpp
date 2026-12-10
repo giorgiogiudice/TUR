@@ -13,12 +13,15 @@
 #include "companionsettings.h"
 #include "healsource.h"
 #include "placement.h"
+#include "strippointer.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMouseEvent>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -63,6 +66,25 @@ struct Bench {
         companion.setMoodSeconds(0);
         companion.setPaxOn(true);
         companion.setServiceState(QStringLiteral("idle"));
+    }
+};
+
+// A stand-in for the strip: as high as its property "height" says, and it
+// writes down where each press and release it is given is.
+class StripStandIn : public QObject
+{
+public:
+    StripStandIn() { setProperty("width", 1280); }
+    QList<QPointF> presses;
+
+protected:
+    bool event(QEvent *event) override
+    {
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
+            presses.append(static_cast<QMouseEvent *>(event)->position());
+            return true;
+        }
+        return QObject::event(event);
     }
 };
 
@@ -818,6 +840,56 @@ private Q_SLOTS:
         place.setRightToLeft(true);
         QCOMPARE(place.alongAt(20), 1.0);
         QCOMPARE(place.alongAt(1220), 0.0);
+    }
+
+    // The strip grows upwards from the screen's edge when the bubble opens,
+    // and the compositor says nothing to a pointer that stays still: the
+    // next press is given where the pointer was on the strip before it grew
+    // (run 48664602631) and goes where the pointer is.
+    void a_press_goes_where_the_pointer_is_after_the_strip_grew()
+    {
+        StripStandIn strip;
+        strip.setProperty("height", 56);
+        StripPointer pointer(&strip);
+        strip.installEventFilter(&pointer);
+        const auto give = [&](QEvent::Type type, const QPointF &at, Qt::MouseButtons buttons) {
+            QMouseEvent event(type, at, at, at, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons,
+                              Qt::NoModifier);
+            QCoreApplication::sendEvent(&strip, &event);
+        };
+        const auto pressAt = [&](const QPointF &at) {
+            give(QEvent::MouseButtonPress, at, Qt::LeftButton);
+            give(QEvent::MouseButtonRelease, at, Qt::NoButton);
+        };
+
+        // Never placed on it: nothing is moved.
+        QCOMPARE(pointer.shift(), 0.0);
+        // The pointer is put on the character, in the strip 56 high.
+        give(QEvent::MouseMove, QPointF(1252, 24), Qt::NoButton);
+        pressAt(QPointF(1252, 24));
+        QCOMPARE(strip.presses, (QList<QPointF> { QPointF(1252, 24), QPointF(1252, 24) }));
+
+        // The bubble opens: the strip is 249 high and the character 193
+        // lower in it. The press is given where the pointer was.
+        strip.presses.clear();
+        strip.setProperty("height", 249);
+        QCOMPARE(pointer.shift(), 193.0);
+        pressAt(QPointF(1252, 24));
+        QCOMPARE(strip.presses, (QList<QPointF> { QPointF(1252, 217), QPointF(1252, 217) }));
+
+        // The pointer moves: the compositor says where it is, and nothing is
+        // moved.
+        strip.presses.clear();
+        give(QEvent::MouseMove, QPointF(1250, 217), Qt::NoButton);
+        QCOMPARE(pointer.shift(), 0.0);
+        pressAt(QPointF(1250, 217));
+        QCOMPARE(strip.presses, (QList<QPointF> { QPointF(1250, 217), QPointF(1250, 217) }));
+
+        // The bubble goes: the strip shrinks, and the press goes up with it.
+        strip.presses.clear();
+        strip.setProperty("height", 56);
+        pressAt(QPointF(1250, 217));
+        QCOMPARE(strip.presses, (QList<QPointF> { QPointF(1250, 24), QPointF(1250, 24) }));
     }
 
     void without_a_bar_it_rests_above_the_screens_edge()

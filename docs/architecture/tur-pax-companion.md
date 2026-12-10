@@ -143,6 +143,10 @@ by P@x's window and indicator:
   row and what is open above it. Its input region is the character's box
   and what is open, nothing else, so every other pixel of it lets a click
   through to the bar or the window under it. It asks for no keyboard.
+  Growing upwards moves the character down in the strip's own coordinates,
+  and KWin tells a pointer that stays still nothing: a press after the
+  strip grew or shrank is moved by as much (`src/strippointer.cpp`; the
+  second press of the KWin test landed in the bubble, run 48664602631).
 - **The probe** finds the bar's thickness with nothing of Plasma's. It is
   one transparent column on the background layer, anchored to the top and
   bottom edges, that takes no input and has exclusive zone 0, which in the
@@ -665,6 +669,9 @@ What the job measured is in the report.
   delivers motion to a small input region**; not measured on a real pointer.
 - **The 12 s after which a bubble folds** is not paused while the pointer is
   on it.
+- **The lean under the pointer** follows the strip only when the pointer
+  moves: after the strip grew under a pointer that stayed still, presses go
+  where the pointer is but the character does not lean until it moves.
 
 **Ideas kept, not built:**
 
