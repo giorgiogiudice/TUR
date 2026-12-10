@@ -91,6 +91,7 @@ class Bench:
         self.device = json.loads((pathlib.Path(args.run_dir) / "ready").read_text())
         self.index: list[dict] = []
         self.counter = 0
+        self.stopped = ""
 
     def overlay(self, sc) -> None:
         pe = kh.wine_pe_dir()
@@ -132,7 +133,8 @@ class Bench:
         lines = twd.read(sc.dir / f"{name}.out").splitlines()
         return [l for l in lines[1:] if not l.startswith("(killed after")]
 
-    def session(self, sc, number: int, title: str, steps: list[Step], boot: bool) -> None:
+    def session(self, sc, number: int, title: str, steps: list[Step], boot: bool) -> tuple[int, int, int]:
+        """Runs one session; returns (actions whose output was wrong, actions, packets captured)."""
         stem = f"session-{number:02d}"
         pcap = self.out / "captures" / f"{stem}.pcapng"
         cap = usbmon.Capture(self.device["bus"], self.device["dev"], str(pcap), self.application).start()
@@ -146,6 +148,7 @@ class Bench:
             timeline.append({"from": round(a - t0, 3), "to": round(time.time() - t0, 3),
                              "did": "started the computer with the gadget plugged in (Windows loaded its driver)",
                              "shown": []})
+        wrong = 0
         for i, step in enumerate(steps, 1):
             self.counter += 1
             name = f"{stem}-{i:02d}-{step.args[0]}"
@@ -171,7 +174,9 @@ class Bench:
                 ok, detail = step.check(lines, state)
             else:
                 ok, detail = lines == step.expect, f"{lines!r}" + ("" if lines == step.expect else f" expected {step.expect!r}")
-            sc.check(f"{name}:output", ok and rc == step.exit, f"exit {rc}; {detail}")
+            right = ok and rc == step.exit
+            sc.check(f"{name}:output", right, f"exit {rc}; {detail}")
+            wrong += not right
             if step.state:
                 bad = {k: (state.get(k), v) for k, v in step.state.items() if state.get(k) != v}
                 sc.check(f"{name}:device-state", not bad, f"device {bad}" if bad else f"device has {step.state}")
@@ -184,6 +189,23 @@ class Bench:
         (self.out / "captures" / f"{stem}.txt").write_text(usbmon.text(str(pcap), t0, f"{stem}.pcapng",
                                                                        spdx=not self.args.neutral))
         self.write_timeline(stem, number, title, timeline, packets)
+        return wrong, len(steps), packets
+
+    def run_sessions(self, sc) -> None:
+        """Every session, unless the first one shows that nothing works: every action's
+        output wrong and not one USB packet captured means the Windows side never reached
+        the device (each failing action costs its full time-out), so the capture stops."""
+        for number, (title, actions) in enumerate(self.dev.SESSIONS, 1):
+            print(f"===== session {number}: {title}", flush=True)
+            wrong, total, packets = self.session(sc, number, title, actions, boot=(number == 1))
+            if number == 1 and total and wrong == total and packets == 0:
+                message = (f"session 1: all {total} actions failed and no USB packet was captured: the Windows "
+                           f"driver never reached the device; the remaining {len(self.dev.SESSIONS) - 1} sessions "
+                           "are not run (see the driver host's log in the evidence)")
+                sc.check("first-session-reached-the-device", False, message)
+                print(f"STOPPED: {message}", flush=True)
+                self.stopped = message
+                return
 
     def write_timeline(self, stem: str, number: int, title: str, timeline: list, packets: int) -> None:
         doc = {"session": number, "title": title, "capture": f"{stem}.pcapng", "text": f"{stem}.txt",
@@ -203,9 +225,7 @@ class Bench:
         self.k.install_runtime(sc)
         self.k.install_package(sc, self.dev.DRIVER_INF)
         try:
-            for number, (title, actions) in enumerate(self.dev.SESSIONS, 1):
-                print(f"===== session {number}: {title}", flush=True)
-                self.session(sc, number, title, actions, boot=(number == 1))
+            self.run_sessions(sc)
         finally:
             logs = sc.logs()
             for step in self.dev.DRIVER_LOG_STEPS:
