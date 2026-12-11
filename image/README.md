@@ -180,9 +180,12 @@ How the stage works:
   linked against the C and C++ libraries, OpenMP and the Vulkan loader the
   image has. The compilers, CMake, Ninja, `glslc` and the Vulkan and SPIR-V
   headers are installed in that stage from the base's own package
-  repositories, with the versions they hold on the day of the build, and stay
-  there: only `/out` is copied into the image. The build log lists their
-  versions.
+  repositories, at the versions pinned in `llama-cpp.lock`
+  (`LLAMA_CPP_BUILD_TOOLS`), and stay there: only `/out` is copied into the
+  image. The stage fails if another version is installed, or if `glslc` is
+  not the version of the base's SPIR-V Tools library (`spirv-tools-libs`),
+  whose optimizer it runs: a newer `glslc` alone broke the build in December
+  2026. The build log lists the versions.
 - **One step has network access** (`llama-cpp.sh fetch`): the build tools and
   the source archive, checked against its SHA-256. **The compile step has no
   network** (`RUN --network=none`).
