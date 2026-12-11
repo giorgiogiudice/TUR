@@ -203,6 +203,14 @@ def drive(case_path: str, phase: str) -> int:
         if verb == "esp-backup":
             dest = pathlib.Path(argv[argv.index("--dest") + 1])
             dest.mkdir(parents=True, exist_ok=True)
+            if "--keep" in argv:
+                # BOOTSTAT.DAT as the launcher copies it: 64 KiB, mostly zeros, a few bytes per start.
+                kept = dest / "files" / argv[argv.index("--keep") + 1]
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                status = bytearray(65536)
+                status[0:4] = b"\x02\x00\x00\x00"
+                status[0x800:0x804] = len(lines("machines")).to_bytes(4, "little")
+                kept.write_bytes(bytes(status))
             files = {"EFI/Microsoft/Boot/bootmgfw.efi": {"sha256": "aa", "bytes": 1},
                      "EFI/Microsoft/Boot/BCD": {"sha256": "bb", "bytes": 1}}
             # The boot configuration changes once this machine has run (and stays changed).
@@ -267,6 +275,8 @@ def drive(case_path: str, phase: str) -> int:
                 return None
             if self.machine.stay:
                 return None
+            if self.machine.name in knobs.get("stalled", []) and not getattr(self.machine, "poked", False):
+                return None                          # resumed, but silent until a key press (run 48674813843)
             if self.machine.name in knobs.get("never_ready", []):
                 self.machine.alive_ = False         # QEMU ends: the wait ends at once
                 return None
@@ -275,7 +285,7 @@ def drive(case_path: str, phase: str) -> int:
         def ps(self, script, timeout=180, alive=None):
             m = self.machine
             if script.strip() == "'alive'":
-                return "alive\n" if m.stay and m.alive_ else ""
+                return "alive\n" if (m.stay or getattr(m, "poked", False)) and m.alive_ else ""
             if script == gs.LOCK_SCREEN:
                 return "logonui=1\n"
             if script.startswith("shutdown"):
@@ -480,7 +490,8 @@ def drive(case_path: str, phase: str) -> int:
             return None, (knobs.get("screen_text") or {}).get(self.name, self.firmware_text)
 
         def key(self, name):
-            pass
+            self.poked = True                       # a key press wakes a `stalled` stand-in (report 5.22)
+            record("keys", {"machine": self.name, "key": name})
 
         def seconds(self):
             return round(time.time() - self.started, 1)
@@ -530,6 +541,7 @@ def drive(case_path: str, phase: str) -> int:
     # The firmware variable stores are real edk2 stores (make_store), changed by the launcher's own writer.
     experiment.END_SIGN_AFTER_S = 0.5              # an end request without effect: half a second, not two minutes
     experiment.POWER_BUTTON_AFTER_REQUEST_S = 0.5
+    experiment.SEPARATING_WAIT_S = knobs.get("separating_wait", experiment.SEPARATING_WAIT_S)
     if knobs.get("end_timeout"):                   # end()'s own limit for a request through the agent (420 s)
         experiment.Experiment.end.__defaults__ = ("shutdown", knobs["end_timeout"])
     time.sleep = lambda seconds: None
@@ -610,10 +622,12 @@ class Phased(unittest.TestCase):
     def test_all_phases_in_order(self):
         import experiment
         run = self.make()
-        codes = {name: run.phase(name) for name in experiment.PHASES}
+        # Every phase but the separating run's own (test_separating_run): arm A, then the three measured before.
+        names = [p for p in experiment.PHASES if p not in ("states-a", "swap", "states-b", "locked-guest")]
+        codes = {name: run.phase(name) for name in names}
         self.assertEqual(set(codes.values()), {0}, run.stdout[-3000:])
         results, state = run.results(), run.state()
-        self.assertEqual(list(results["phases"]), experiment.PHASES)
+        self.assertEqual(list(results["phases"]), names)
         self.assertEqual({p["status"] for p in results["phases"].values()}, {"ran"}, results["phases"])
         # Cumulative: every phase's sessions are there, from separate processes, in order.
         tags = [s["tag"] for s in results["sessions"]]
@@ -832,14 +846,17 @@ class Phased(unittest.TestCase):
         self.assertEqual([r["method"] for r in api].count("POST"), 1)
         self.assertEqual(api[0]["method"], "POST")
         self.assertTrue(all(r["url"].endswith("/check-runs/4242") for r in api[1:]))
-        self.assertGreaterEqual(len(api), 2 * len(experiment.PHASES))
+        self.assertGreaterEqual(len(api), 2 * len(names))
         self.assertEqual(api[0]["body"]["conclusion"], "neutral")
         last = api[-1]["body"]["output"]["summary"]
         self.assertIn(" trip-3: ", last)              # earlier phases' lines are still in the last summary
         self.assertIn(" controller: ", last)
         self.assertLessEqual(len(state["heartbeat_history"]), 40)
         monitor = (run.out / "host-monitor.jsonl").read_text().splitlines()
-        self.assertEqual({json.loads(line)["phase"] for line in monitor}, set(experiment.PHASES))
+        self.assertEqual({json.loads(line)["phase"] for line in monitor}, set(names))
+        self.assertTrue(any(json.loads(line).get("host") for line in monitor))       # the host, once per phase
+        self.assertIn("## The host", markdown)
+        self.assertEqual(list((run.out / "boot-state").glob("*-bootstat.json")), [])   # only in the separating run
         self.assert_no_secrets(run)
         # The cleanup touched only what is ours.
         calls = [" ".join(c) for c in run.lines("cleanup")]
@@ -1404,6 +1421,118 @@ class Phased(unittest.TestCase):
         from dualrunlib import ovmfvars
         self.assertIn("Boot00D0", ovmfvars.current((run.work / "vm" / "vars-pc.fd").read_bytes()))
 
+    # -- the separating run (report 5.22, 5.23) ----------------------------------------------------
+
+    def test_separating_run(self):
+        import experiment
+        run = self.make()
+        self.assertEqual(experiment.SEPARATING_PHASES,
+                         ["install", "native0", "native0b", "states-a", "swap", "states-b", "locked-guest", "final"])
+        codes = {name: run.phase(name) for name in experiment.SEPARATING_PHASES}
+        self.assertEqual(set(codes.values()), {0}, run.stdout[-3000:])
+        results, state = run.results(), run.state()
+        self.assertEqual(list(results["phases"]), experiment.SEPARATING_PHASES)
+        self.assertEqual({p["status"] for p in results["phases"].values()}, {"ran"})
+        sessions = {s["tag"]: s for s in results["sessions"]}
+        a, b = results["scenarios"]["states-a"], results["scenarios"]["states-b"]
+        # The same scenario twice, its starts named per pass; TUR's entry first in a, Windows' in b.
+        for name, record, first in (("a", a, "00D0"), ("b", b, "0003")):
+            self.assertEqual(record["entry_first_in_the_pcs_boot_order"], first, name)
+            self.assertEqual(record["waits_given_up_after_s"], {"end_request": 180, "resume": 180})
+            self.assertTrue(record["fast_startup_refused"] and record["hibernation_refused"] and record["ends_clean"])
+            for tag in ("state-prepare", "state-fast", "state-after-fast", "state-resume"):
+                self.assertEqual(sessions[f"{tag}-{name}"]["firmware_loaded"]["number"], first, (tag, name))
+            self.assertEqual(sessions[f"state-fast-anyway-{name}"]["firmware_loaded"]["number"], "0003")
+            self.assertNotIn("locked_guest", record)                       # its own phase here
+        swap = results["scenarios"]["swap"]
+        self.assertTrue(swap["write"]["written"], swap)
+        self.assertEqual((swap["write"]["boot_order_before"], swap["write"]["boot_order_after"]),
+                         (["00D0", "0003", "0002", "0000"], ["0003", "00D0", "0002", "0000"]))
+        self.assertEqual(sessions["native-swap"]["firmware_loaded"]["number"], "0003")
+        self.assertEqual(state["swap"]["stage"], "done")
+        by = {e["after"]: e for e in results["boot_state"]}
+        self.assertEqual(by["swap-written"]["pc_vars_changed"], ["BootOrder"])
+        self.assertEqual({k: by["native-swap"]["tur_entry"][k] for k in ("exists", "same_value", "position")},
+                         {"exists": True, "same_value": True, "position": 1})
+        self.assertEqual(results["scenarios"]["locked-guest"]["locked_guest"]["power_button_obeyed"], True)
+        # Report 5.22's instruments: BOOTSTAT.DAT per snapshot of the instrumented phases (TUR's JSON, never the
+        # file), every variable's name, screens while the resume is waited for; the host.
+        kept = sorted((run.out / "boot-state").glob("*-bootstat.json"))
+        self.assertTrue(any("state-resume-a" in p.name for p in kept) and any("native-swap" in p.name for p in kept))
+        self.assertFalse(any("native-0" in p.name for p in kept))         # not in the phases before
+        first = json.loads(kept[0].read_text())
+        self.assertEqual((first["bytes"], first["nonzero_runs"][0]["offset"]), (65536, 0))
+        self.assertTrue(any(json.loads(p.read_text())["changed_since_previous_snapshot"] for p in kept[1:]))
+        self.assertIn(f"BootOrder-{experiment.ovmfvars.GLOBAL}", by["native-swap"]["pc_vars_names"])
+        guard = subprocess.run([sys.executable, "-B", str(CI / "artifact-guard.py"), str(run.out)],
+                               capture_output=True, text=True)
+        self.assertEqual(json.loads((run.out / "artifact-guard.json").read_text())["removed"], [], guard.stdout)
+        markdown = (run.out / "results.md").read_text()
+        self.assertIn("## `states`, per pass", markdown)
+        self.assertIn("| states-a | 00D0 |", markdown)
+        self.assertIn("| states-b | 0003 |", markdown)
+        self.assertNotIn("guest-guest-1", [m["name"] for m in run.lines("machines")])     # no trips
+
+    def test_hangs_are_given_up_and_a_key_press_is_tried(self):
+        # As run 48674813843 on the AMD host: the Fast Startup shutdown does not finish; the resume stays silent.
+        run = self.make({"shutdown_ignored": ["pc-state-fast-a"], "power_button_ignored": ["pc-state-fast-a"],
+                         "stalled": ["pc-state-resume-a"], "separating_wait": 0.5,
+                         "shutdown_locked": ["pc-state-resume-a"]})
+        for name in ("install", "native0", "native0b", "states-a"):
+            self.assertEqual(run.phase(name), 0)
+        sessions = {s["tag"]: s for s in run.results()["sessions"]}
+        fast = sessions["state-fast-a"]
+        self.assertTrue(fast["forced_off"])
+        self.assertEqual(fast["stall_pokes"][0]["why"], "hybrid not done")
+        resume = sessions["state-resume-a"]
+        self.assertIsNone(resume["start_to_agent_s"])
+        self.assertTrue(resume["stall_pokes"][0]["agent_answers"])
+        self.assertTrue(resume["woken_by_a_key_press"])
+        # Woken, then the full shutdown: 1271 on the locked Windows, asked again with /f.
+        self.assertEqual(resume["locked_at_end"]["first_answer"]["exit"], 1271)
+        self.assertEqual([k["machine"] for k in run.lines("keys") if isinstance(k, dict)].count("pc-state-resume-a"), 1)
+        # Screens while the hybrid shutdown and the resume were waited for (every 30 s; the first at once).
+        for tag, what in (("state-fast-a", "hybrid"), ("state-resume-a", "resume")):
+            screens = [json.loads(line) for line in
+                       (run.out / "sessions" / tag / "wait-screens.jsonl").read_text().splitlines()]
+            self.assertIn(what, [s["waiting_for"] for s in screens], tag)
+            self.assertIn("qemu_cpu_s", screens[0])
+        a = run.results()["scenarios"]["states-a"]
+        self.assertEqual(a["forced_off"], ["state-fast-a"])
+        self.assertIn("cleaning_start", a)
+        self.assertEqual(a["cleaning_start"]["start"], "state-clean-a")
+        self.assertTrue(a["ends_clean"])
+
+    def test_swap_is_refused_when_windows_is_not_clean(self):
+        run = self.make({"shutdown_ignored": ["pc-state-clean-a", "pc-native-swap-clean"],
+                         "power_button_ignored": ["pc-state-clean-a", "pc-native-swap-clean"],
+                         "never_ready": ["pc-state-resume-a"]})
+        for name in ("install", "native0", "native0b", "states-a", "swap", "states-b", "locked-guest", "final"):
+            self.assertEqual(run.phase(name), 0)
+        results = run.results()
+        self.assertFalse(results["scenarios"]["states-a"]["ends_clean"])
+        swap = results["scenarios"]["swap"]
+        self.assertEqual(swap["cleaning_start"]["start"], "native-swap-clean")
+        self.assertTrue(swap["result"].startswith("refused: Windows is not shut down cleanly"))
+        self.assertNotIn("write", swap)
+        self.assertTrue(results["scenarios"]["states-b"]["not_run"].startswith("not started: the order was not swapped"))
+        self.assertIn("not_run", results["scenarios"]["locked-guest"]["locked_guest"])
+        from dualrunlib import ovmfvars
+        self.assertEqual(ovmfvars.boot_entries((run.work / "vm" / "vars-pc.fd").read_bytes())["boot_order"][0], "00D0")
+
+    def test_swap_whose_start_fails_puts_the_order_back(self):
+        run = self.make({"never_ready": ["pc-native-swap"]})
+        for name in ("install", "native0", "native0b", "states-a", "swap", "states-b"):
+            self.assertEqual(run.phase(name), 0)
+        results, state = run.results(), run.state()
+        swap = results["scenarios"]["swap"]
+        self.assertTrue(swap["restore"]["restored"])
+        self.assertTrue(swap["result"].endswith("states-b is not run"))
+        self.assertEqual(state["swap"]["stage"], "restored")
+        self.assertIn("not_run", results["scenarios"]["states-b"])
+        from dualrunlib import ovmfvars
+        self.assertEqual(ovmfvars.boot_entries((run.work / "vm" / "vars-pc.fd").read_bytes())["boot_order"][0], "00D0")
+
     def test_remoteapp_is_never_run(self):
         run = self.make()
         self.assertEqual(run.phase("install"), 0)
@@ -1561,6 +1690,25 @@ class TurEntry(unittest.TestCase):
         self.assertTrue(record["put_back"])
         self.assertIn("not as intended when read back", record["error"])
         self.assertEqual(self.store.read_bytes(), original)
+
+    def test_boot_order_swap_written_and_refused(self):
+        # Phase swap's writer (report 5.22): the new order must hold exactly the old entries; nothing else changes.
+        from dualrunlib import ovmfvars
+        self.assertTrue(self.ex.write_tur_entry(self.store, ESP)["written"])
+        before = self.store.read_bytes()
+        bad = self.ex.write_boot_order(self.store, ["0003", "00D0", "0002"])          # 0000 dropped
+        self.assertFalse(bad["written"])
+        self.assertIn("exactly the old one's entries", bad["error"])
+        self.assertEqual(self.store.read_bytes(), before)
+        record = self.ex.write_boot_order(self.store, ["0003", "00D0", "0002", "0000"])
+        self.assertTrue(record["written"], record)
+        old, new = ovmfvars.current(before), ovmfvars.current(self.store.read_bytes())
+        self.assertEqual({k for k in set(old) | set(new) if old.get(k) != new.get(k)}, {"BootOrder"})
+        self.assertEqual(ovmfvars.boot_entries(self.store.read_bytes())["boot_order"], ["0003", "00D0", "0002", "0000"])
+        with mock.patch.object(self.ex.ovmfvars, "current", side_effect=[ovmfvars.current(self.store.read_bytes()),
+                                                                          {}, {}]):
+            put_back = self.ex.write_boot_order(self.store, ["00D0", "0003", "0002", "0000"])
+        self.assertFalse(put_back["written"])
 
     def test_status_when_windows_renumbers_or_drops_it(self):
         digest = {"boot": {"boot_order": ["0001", "0003"], "entries": {
@@ -1919,11 +2067,14 @@ class Workflow(unittest.TestCase):
         self.assertEqual(default, "240")
         self.assertLessEqual(default_sum, int(default))
         self.assertEqual(default_sum, 223)                    # 65 + 10 + 18 + 15 (native0c) + 5 x 15 + 30 + 10
-        # All fourteen no longer fit the default budget (251): they fit the budget option 315 (job 345).
-        self.assertEqual(all_sum, 251)
-        self.assertLessEqual(all_sum, max(int(b) for b in budgets))
-        self.assertIn(str(all_sum if str(all_sum) in budgets else min(int(b) for b in budgets if int(b) >= all_sum)),
-                      re.search(r"budget_minutes:\n\s+description: \"([^\"]*)\"", self.text).group(1))
+        separating = install + sum(experiment.PHASE_MINUTES[n] for n in experiment.SEPARATING_PHASES[1:])
+        self.assertEqual(separating, 190)                     # 65 + 10 + 18 + 30 + 15 + 30 + 12 + 10
+        self.assertLessEqual(separating, int(default))
+        # All eighteen are never selected together (states twice over): 338, past every budget offered.
+        self.assertEqual(all_sum, 338)
+        description = re.search(r"budget_minutes:\n\s+description: \"([^\"]*)\"", self.text).group(1)
+        for figure in ("223", "190", "338"):
+            self.assertIn(figure, description)
         # Final's limit is kept back from the phases before it, and each phase ends itself before its limit.
         self.assertGreater(experiment.PHASE_MINUTES["final"], experiment.PHASE_MARGIN_MINUTES)
         self.assertTrue(experiment.final_follows("states", ",".join(experiment.DEFAULT_PHASES)))
@@ -1998,6 +2149,7 @@ class Workflow(unittest.TestCase):
         description = re.search(r"phases:\n\s+description: \"([^\"]*)\"", self.text).group(1)
         self.assertIn(",".join(experiment.PHASES), description)
         self.assertIn("Empty: the default selection, " + ",".join(experiment.DEFAULT_PHASES), description)
+        self.assertIn("The separating run of report 5.23: " + ",".join(experiment.SEPARATING_PHASES), description)
         for excluded in ("guest-hv-basic", "guest-hv-full", "controller"):
             self.assertNotIn(excluded, experiment.DEFAULT_PHASES)
         self.assertNotIn("remoteapp", experiment.PHASES)

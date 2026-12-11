@@ -85,7 +85,9 @@ def build(cfg: dict) -> list[str]:
     cpus = int(cfg.get("cpus", 2))
     args = [
         cfg.get("binary", "qemu-system-x86_64"),
-        "-name", cfg.get("name", "tur-dualrun"),
+        # debug-threads=on names QEMU's threads ("CPU 0/KVM", ...), so that the host monitor can read each virtual
+        # processor's time (report 5.22); nothing the guest sees changes.
+        "-name", f"{_escape(cfg.get('name', 'tur-dualrun'))},debug-threads=on",
         "-nodefaults", "-no-user-config",
         "-machine", "q35,accel=kvm,smm=on",
         "-cpu", cpu,

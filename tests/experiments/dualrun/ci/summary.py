@@ -161,6 +161,31 @@ def end_steps(s: dict) -> str:
     return "; ".join(steps)
 
 
+def host_section(meta: dict, out: pathlib.Path) -> list[str]:
+    """The host, prominently (report 5.22: the `states` failures of run 48674813843 came on an AMD host, the two
+    successes before on Intel): processor, kernel, its virtualisation flags, and the steal the monitor saw."""
+    steal = []
+    path = out / "host-monitor.jsonl"
+    if path.exists():
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                value = json.loads(line).get("host_steal_pct")
+            except ValueError:
+                continue
+            if isinstance(value, (int, float)):
+                steal.append(value)
+    lines = ["## The host", ""]
+    lines += table(["Item", "Value"], [
+        ["Processor", f"{meta.get('cpu')} ({meta.get('cpu_vendor') or '?'}), {meta.get('host_cpus')} processors, "
+                      f"{meta.get('host_memory_mb')} MiB"],
+        ["Kernel", meta.get("kernel")],
+        ["Virtualisation flags", " ".join(meta.get("cpu_flags_of_interest") or []) or meta.get("host")],
+        ["Steal (host monitor, every 30 s)", f"most {max(steal)} %, mean {round(sum(steal) / len(steal), 2)} %, "
+                                             f"{len(steal)} samples" if steal else "not sampled"],
+    ])
+    return lines
+
+
 def monitor_digest(out: pathlib.Path) -> list[str]:
     """The host monitor (ci/heartbeat.py) in a few figures: the least memory, the most swap, load and QEMU."""
     path = out / "host-monitor.jsonl"
@@ -190,6 +215,9 @@ def monitor_digest(out: pathlib.Path) -> list[str]:
         ["Most processor stall, some avg10 (%)", extreme("cpu_some10", max)],
         ["Most steal time (%)", extreme("host_steal_pct", max)],
         ["Most QEMU resident memory (MiB)", extreme("qemu_rss_mib", max)],
+        ["Most share of one processor of a single QEMU vCPU",
+         max((v for r in records for v in (r.get("qemu_vcpu_share") or {}).values() if isinstance(v, (int, float))),
+             default=None)],
         ["Least free on the work disk, on / (GiB)", f"{extreme('free_work_gib', min)}, {extreme('free_root_gib', min)}"],
         ["Kernel lines that name a cause", alarms[-5:] or "none"],
         ["Heartbeat to GitHub (last sample)", records[-1].get("api")],
@@ -214,6 +242,8 @@ def write(out: pathlib.Path) -> None:
         ["Device-mapper targets", ", ".join(meta.get("dm_targets", []))],
         ["Firmware", meta.get("firmware")],
     ])
+
+    lines += host_section(meta, out)
 
     if phases:
         lines += ["## Phases (one workflow step each)", ""]
@@ -289,6 +319,28 @@ def write(out: pathlib.Path) -> None:
         lines += table(["Trip", "Identity, TPM, enlightenments", "Guest closed by", "Guest to agent (s)", "Guest end (s)",
                         "Writes outside Windows' partitions", "Check-list after the guest", "Native to agent (s)",
                         "Native end (s)", "Boot drivers as the baseline", "H1 kill criterion"], rows)
+
+    passes = [(name, scenarios[name]) for name in ("states", "states-a", "states-b") if name in scenarios]
+    if passes:
+        lines += ["## `states`, per pass (report 5.22: TUR's entry first in states-a, Windows' first in states-b)", ""]
+        rows = []
+        for name, record in passes:
+            if "not_run" in record:
+                rows.append([name, f"NOT RUN: {record['not_run']}"] + [""] * 8)
+                continue
+            fast = next((e for e in record.get("ends") or [] if str(e.get("start")).startswith("state-fast")
+                         and "anyway" not in str(e.get("start"))), {})
+            resume = record.get("native_resume") or {}
+            rows.append([name, record.get("entry_first_in_the_pcs_boot_order"),
+                         f"{fast.get('end')}, {fast.get('end_seconds')} s" + (", FORCED OFF" if fast.get("forced_off") else ""),
+                         record.get("fast_startup_left_on_disk"), record.get("fast_startup_refused"),
+                         record.get("hibernation_refused"),
+                         resume.get("start_to_agent_s") if resume else "not started",
+                         (record.get("shutdown_after_resume") or {}).get("locked_at_end") is not None,
+                         record.get("forced_off"), record.get("ends_clean")])
+        lines += table(["Pass", "First in the PC's BootOrder", "Fast Startup shutdown (end, s)",
+                        "Left on disk", "Fast Startup refused", "Hibernation refused", "Resume to agent (s)",
+                        "Shutdown after resume answered 1271", "Forced off", "Ends clean"], rows)
 
     store_rows = guest_store_rows(sessions)
     if store_rows:

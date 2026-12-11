@@ -83,6 +83,8 @@ LAYERS_GIB = 4           # layers of protected sessions (at most one at a time) 
 MARGIN_GIB = 3           # logs, screenshots, answer medium, firmware variables, TPM state, ESP copies
 EXTRA_GIB = {            # scenarios that write more (none of the phases does beyond LAYERS_GIB)
     "states": 3,         # a full hibernation file (Windows' default: 40% of the PC's memory)
+    "states-a": 3,       # the same, for the separating run's two passes (report 5.22)
+    "states-b": 3,
     "savedstate": 5,     # the guest's memory saved to a file (up to 6 GiB, zero pages compressed)
     "layers": 3,         # 640 MiB of kept files, committed, undone, and their layers
     "faults": 1,

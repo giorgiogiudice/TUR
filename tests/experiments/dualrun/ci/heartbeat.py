@@ -114,6 +114,38 @@ def process_ticks(proc: pathlib.Path, pid: int) -> int | None:
         return None
 
 
+def thread_ticks(proc: pathlib.Path, pid: int) -> dict[str, int]:
+    """Processor time (user + system jiffies) of each of a process's threads, by thread name (QEMU names its
+    virtual processors' threads "CPU 0/KVM", "CPU 1/KVM", ...); threads of the same name are added up."""
+    out: dict[str, int] = {}
+    try:
+        tasks = list((proc / str(pid) / "task").iterdir())
+    except OSError:
+        return out
+    for task in tasks:
+        stat = _read(task / "stat")
+        if not stat:
+            continue
+        try:
+            name = stat[stat.index("(") + 1:stat.rindex(")")]
+            fields = stat[stat.rindex(")") + 2:].split()
+            out[name] = out.get(name, 0) + int(fields[11]) + int(fields[12])
+        except (ValueError, IndexError):
+            continue
+    return out
+
+
+def host_line(proc: pathlib.Path = pathlib.Path("/proc")) -> str:
+    """The host in one line: processor model, kernel, whether it is itself a virtual machine and which hardware
+    virtualisation it offers (report 5.22: the `states` failures of run 48674813843 came on an AMD host)."""
+    info = _read(proc / "cpuinfo") or ""
+    model = next((line.split(":", 1)[1].strip() for line in info.splitlines() if line.startswith("model name")), "?")
+    flags = set(next((line.split(":", 1)[1].split() for line in info.splitlines() if line.startswith("flags")), []))
+    shown = [f for f in ("hypervisor", "vmx", "svm", "x2apic", "tsc_deadline_timer", "constant_tsc", "nonstop_tsc",
+                         "invtsc", "npt", "ept", "avic", "vgif") if f in flags]
+    return f"{model}, {os.cpu_count()} processors, kernel {os.uname().release}, flags: {' '.join(shown) or '-'}"
+
+
 def process_rss_mib(proc: pathlib.Path, pid: int) -> float | None:
     for line in (_read(proc / str(pid) / "status") or "").splitlines():
         if line.startswith("VmRSS:"):
@@ -203,6 +235,11 @@ class Heartbeat:
         self.api_accepted = 0
         self.last_api = "not tried" if self.enabled else "print only (no token, repository or commit)"
         self._prev_qemu: tuple | None = None    # (pid, ticks, wall)
+        self._prev_threads: tuple | None = None  # (pid, {thread: ticks}, wall)
+        try:
+            self.host = host_line(self.proc)
+        except Exception:  # noqa: BLE001
+            self.host = "not read"
         self._prev_cpu: tuple | None = None     # (all jiffies, steal jiffies)
         self._dmesg_argv: list[str] | None = None
         self._dmesg_last: float | None = None
@@ -305,6 +342,20 @@ class Heartbeat:
                 if previous and previous[0] == pid and now > previous[2]:
                     sample["qemu_cpu_share"] = round((ticks - previous[1]) / _hz() / (now - previous[2]), 3)
                 self._prev_qemu = (pid, ticks, now)
+                sample["qemu_cpu_s"] = round(ticks / _hz(), 2)
+            # Per thread (report 5.22): each virtual processor's time, cumulative and its share since the last
+            # sample, so that "idle" and "busy" are visible per phase of a wait; the other threads together.
+            threads = thread_ticks(self.proc, pid)
+            if threads:
+                vcpus = {name: value for name, value in threads.items() if name.startswith("CPU ")}
+                sample["qemu_vcpu_s"] = {name: round(value / _hz(), 2) for name, value in sorted(vcpus.items())}
+                sample["qemu_other_threads_s"] = round(sum(v for n, v in threads.items() if n not in vcpus) / _hz(), 2)
+                previous = self._prev_threads
+                if previous and previous[0] == pid and now > previous[2]:
+                    sample["qemu_vcpu_share"] = {
+                        name: round((value - previous[1].get(name, 0)) / _hz() / (now - previous[2]), 3)
+                        for name, value in sorted(vcpus.items())}
+                self._prev_threads = (pid, threads, now)
         info = meminfo(self.proc)
         if "MemAvailable" in info:
             sample["mem_available_gib"] = round(info["MemAvailable"] / 1024 ** 2, 2)
@@ -366,6 +417,8 @@ class Heartbeat:
             if not first and kernel.get("dmesg_alarm"):
                 self.alarm = kernel["dmesg_alarm"][-1][:160]
             record["heartbeat_errors"] = self.errors
+            if first:
+                record["host"] = self.host              # once per phase, with the first sample
             record["api"] = self.last_api
             with open(self.out / "host-monitor.jsonl", "a") as handle:
                 handle.write(self.redact(json.dumps(record, default=str)) + "\n")
@@ -404,7 +457,8 @@ class Heartbeat:
         if not self.enabled or not self.history:
             return
         output = {"title": (("KERNEL: " + self.alarm[:60] + " | ") if self.alarm else "") + self.history[-1][:200],
-                  "summary": "Latest first line is the title. Written by ci/heartbeat.py; times are UTC.\n\n```text\n"
+                  "summary": "Latest first line is the title. Written by ci/heartbeat.py; times are UTC.\n\n"
+                             + f"Host: {self.redact(self.host)}\n\n```text\n"
                              + "\n".join(self.history[-SUMMARY_LINES:]) + "\n```\n"}
         self.api_calls += 1
         try:

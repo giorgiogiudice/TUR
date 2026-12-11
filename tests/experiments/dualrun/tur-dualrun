@@ -146,7 +146,7 @@ def cmd_esp_backup(args) -> int:
                     store = bcd.listing(bcd.read_store(data))
                 except Exception as error:  # noqa: BLE001  (an unreadable store is recorded, never fatal)
                     store = {"error": f"{type(error).__name__}: {error}"[:200]}
-            if not args.manifest_only:
+            if not args.manifest_only or path.lower() in {k.lower() for k in (args.keep or [])}:
                 target = dest / "files" / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
@@ -318,6 +318,7 @@ def main() -> int:
         p.set_defaults(func=cmd_layer)
     p = sub.add_parser("esp-backup"); common(p)
     p.add_argument("--dest", required=True); p.add_argument("--manifest-only", action="store_true")
+    p.add_argument("--keep", action="append", help="with --manifest-only: still copy this file (path as listed)")
     p.set_defaults(func=cmd_esp_backup)
     p = sub.add_parser("vars")
     p.add_argument("--session"); p.add_argument("--out", required=True); p.add_argument("--template")

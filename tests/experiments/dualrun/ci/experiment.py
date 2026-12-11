@@ -188,12 +188,33 @@ HOST_RESERVE_MB = 4096          # what the host must keep beside the stand-in PC
 # states (30): measured 10.9 in run 48649937193, including a power cut 181.7 s after the shutdown request and a
 # cleaning start; the forced shutdown after exit 1271 (end()) and the guest at its lock screen (about 3 to 4.5
 # minutes, states_locked_guest) keep it near 12 to 15 of the 27 it may use.
+# The separating run (report 5.22, 5.23): states-a with TUR's stand-in entry first, swap (Windows' own entry
+# first, TUR's second, written as native0b writes and checked by one native start with native0b's safety net),
+# states-b with Windows' entry first, then the guest at its lock screen as its own phase. Sizes from run
+# 48674813843 (AMD EPYC 7763, the slower host): states took 21.9 minutes there with a Fast Startup shutdown that
+# hung (power cut at 481.8 s) and a resume that stalled (248.9 s without the agent, then 90 s of power button).
+# In these two passes every such wait ends after SEPARATING_WAIT_S with the evidence taken (the hang is a known
+# outcome now), so one pass takes about 11 to 14 minutes when nothing hangs and about 21 when both hang; the same
+# 30 as `states` (the same code, the same limits; it ends itself at 27). swap: one native start, about 2.5;
+# its safety net about 11; 15, as native0c. locked-guest: a protected guest start (32.7 s on that host), 20 s,
+# the lock, at most 120 s of power button, then `shutdown` (1271, then /f, at most 300 s), the discard and a
+# snapshot: about 4 to 5, worst about 9; 12 (it ends itself at 9).
+# Separating selection: 65 + 10 + 18 + 30 + 15 + 30 + 12 + 10 = 190, inside the default budget 240 (job 270).
 PHASES = ["install", "native0", "native0b", "native0c", "trip-1", "trip-2", "trip-3", "trip-4", "trip-5", "states",
-          "final", "guest-hv-basic", "guest-hv-full", "controller"]
-DEFAULT_PHASES = PHASES[:11]    # the workflow's selection when its input `phases` is empty
+          "states-a", "swap", "states-b", "locked-guest", "final", "guest-hv-basic", "guest-hv-full", "controller"]
+# The workflow's selection when its input `phases` is empty: arm A's eleven, unchanged.
+DEFAULT_PHASES = ["install", "native0", "native0b", "native0c", "trip-1", "trip-2", "trip-3", "trip-4", "trip-5",
+                  "states", "final"]
+# Dispatched by naming them in `phases` (report 5.23).
+SEPARATING_PHASES = ["install", "native0", "native0b", "states-a", "swap", "states-b", "locked-guest", "final"]
 PHASE_MINUTES = {"native0": 10, "native0b": 18, "native0c": 15, "trip-1": 15, "trip-2": 15, "trip-3": 15,
-                 "trip-4": 15, "trip-5": 15, "states": 30, "final": 10, "guest-hv-basic": 8, "guest-hv-full": 8,
-                 "controller": 12}
+                 "trip-4": 15, "trip-5": 15, "states": 30, "states-a": 30, "swap": 15, "states-b": 30,
+                 "locked-guest": 12, "final": 10, "guest-hv-basic": 8, "guest-hv-full": 8, "controller": 12}
+# The phases that carry report 5.22's extra instruments (wait_screen, stall_poke, BOOTSTAT.DAT per snapshot).
+INSTRUMENTED_PHASES = {"states-a", "swap", "states-b", "locked-guest"}
+SEPARATING_WAIT_S = 180         # states-a/states-b: an end request or a resume is given up after this long
+WAIT_SCREEN_EVERY_S = 30        # a screenshot while an end, a hibernation or a resume is waited for
+BOOTSTAT = "EFI/Microsoft/Boot/BOOTSTAT.DAT"
 INSTALL_DEFAULT_MINUTES = 45    # the workflow's default install_minutes (Setup took 12 in run 48592965021)
 INSTALL_EXTRA_MINUTES = 20      # the install step's limit: --install-minutes plus this (sign-in, facts, shutdown, partition)
 INSTALL_NEEDS_MINUTES = 30      # the installation is not started with less of the budget left
@@ -496,6 +517,70 @@ def write_tur_entry(path: pathlib.Path, esp: dict, description: str = TUR_ENTRY_
     return record
 
 
+def write_boot_order(path: pathlib.Path, order: list[str]) -> dict:
+    """A new BootOrder (`order`, four-digit numbers) in a firmware variable store, with write_tur_entry's care
+    (phase swap, report 5.22): every number must name an entry of the store and every entry of the old order
+    must be in the new one; checked in memory, written to a new file that replaces the store atomically, read
+    back and checked again (BootOrder as asked, every other variable as before, none added or removed); if
+    either check fails the store is left (or put back) as it was. Never raises for a store it cannot change."""
+    record: dict = {"order_asked": list(order), "written": False}
+    try:
+        original = path.read_bytes()
+        before = ovmfvars.current(original)
+        old = [f"{n:04X}" for n in _boot_order(before.get("BootOrder"))]
+        record["boot_order_before"] = old
+        missing = [n for n in order if f"Boot{n}" not in before]
+        if missing or sorted(order) != sorted(old):
+            record["error"] = (f"not written: the new order must hold exactly the old one's entries "
+                               f"(old {old}, asked {order}, without an entry: {missing})")
+            return record
+        value = struct.pack(f"<{len(order)}H", *[int(n, 16) for n in order])
+        data = bytearray(original)
+        ovmfvars.set_variable(data, "BootOrder", value)
+    except Exception as error:  # noqa: BLE001  (ovmfvars.VarsError: not a store, or full)
+        record["error"] = f"not written: {type(error).__name__}: {error}"[:300]
+        return record
+
+    def problems_of(data: bytes) -> list[str]:
+        try:
+            now = ovmfvars.current(data)
+        except Exception as error:  # noqa: BLE001
+            return [f"the store cannot be read back: {type(error).__name__}: {error}"[:200]]
+        found = []
+        if now.get("BootOrder") != value:
+            found.append(f"BootOrder is not {order}")
+        others = sorted(k for k in set(now) | set(before) if k != "BootOrder" and now.get(k) != before.get(k))
+        if others:
+            found.append(f"other variables differ: {others[:5]}")
+        return found
+
+    problems = problems_of(bytes(data))
+    if problems:
+        record["error"] = "not written: the change made in memory is not as intended: " + "; ".join(problems)
+        return record
+    temporary = path.with_name(path.name + ".new")
+    try:
+        with open(temporary, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        problems = problems_of(path.read_bytes())
+    except OSError as error:
+        problems = [f"{type(error).__name__}: {error}"[:200]]
+    if problems:
+        try:
+            path.write_bytes(original)
+            record["put_back"] = path.read_bytes() == original
+        except OSError as error:
+            record["put_back"] = f"failed: {error}"[:200]
+        record["error"] = "written, but not as intended when read back: " + "; ".join(problems)
+        return record
+    record.update(written=True, boot_order_after=ovmfvars.boot_entries(path.read_bytes())["boot_order"],
+                  verified="read back from the file: BootOrder as asked, every other variable as before")
+    return record
+
+
 def tur_entry_status(digest: dict | None, tur: dict | None) -> dict | None:
     """Where TUR's entry stands in a store's digest (Experiment.vars_digest): whether it still exists with the
     value written, its position in BootOrder, and what is first."""
@@ -648,9 +733,15 @@ class Experiment:
         self.open_loops: set[str] = set()   # loop devices of attached views (no snapshot while one is open)
         self.esp_error: str | None = None
         self.esp_bcd: dict | None = None
+        self.esp_bootstat: bytes | None = None
         self.windows_ok = self.state.get("windows_ok", True)
         self.hb: heartbeat.Heartbeat | None = None
         self.phase_failures: list[str] = []  # a measured failure that fails the phase's step (restart_guest)
+        self.instruments = self.phase in INSTRUMENTED_PHASES
+        # How long `states` waits for an end request and for a resume (states-a/states-b: SEPARATING_WAIT_S).
+        separating = self.phase in ("states-a", "states-b")
+        self.end_wait_s = SEPARATING_WAIT_S if separating else 420
+        self.resume_wait_s = SEPARATING_WAIT_S if separating else NATIVE_TIMEOUT_S
 
     # -- bookkeeping --------------------------------------------------------
 
@@ -724,6 +815,14 @@ class Experiment:
         meta["cpu"] = next((line.split(":", 1)[1].strip() for line in pathlib.Path("/proc/cpuinfo").read_text().splitlines()
                             if line.startswith("model name")), "")
         meta["host_cpus"] = os.cpu_count()
+        meta["host"] = heartbeat.host_line()       # model, processors, kernel, virtualisation flags (report 5.22)
+        flags = set(next((line.split(":", 1)[1].split() for line in pathlib.Path("/proc/cpuinfo").read_text()
+                          .splitlines() if line.startswith("flags")), []))
+        meta["cpu_vendor"] = next((line.split(":", 1)[1].strip() for line in pathlib.Path("/proc/cpuinfo").read_text()
+                                   .splitlines() if line.startswith("vendor_id")), "")
+        meta["cpu_flags_of_interest"] = sorted(flags & {"hypervisor", "vmx", "svm", "x2apic", "tsc_deadline_timer",
+                                                       "constant_tsc", "nonstop_tsc", "npt", "ept", "avic", "vgif",
+                                                       "tsc_known_freq", "rdtscp"})
         meta["host_memory_mb"] = int(next(line.split()[1] for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
                                           if line.startswith("MemTotal"))) // 1024
         for name in ("media.json", "terms.json"):
@@ -881,6 +980,8 @@ class Experiment:
             hello = m.agent.wait_hello(min(s.early.seconds_to_next(15), max(1, deadline - time.time())), m.alive)
             if hello:
                 break
+            if expect_resume or m.seconds() > 60:
+                self.wait_screen(s, "resume" if expect_resume else "agent")
             if expect_resume and m.seconds() > 40:
                 try:
                     if m.agent.ps("'alive'", timeout=10).strip().endswith("alive"):
@@ -1143,6 +1244,9 @@ class Experiment:
             try:
                 started = s.end_started = time.time()
                 s.info["end_requested_after_s"] = m.seconds()
+                if not s.ready and how != "kill" and self.stall_poke(s, "no agent"):
+                    s.ready = True                      # a key press brought the agent back: end it as asked
+                    s.info["woken_by_a_key_press"] = True
                 if not s.ready and how != "kill":
                     how, timeout = "powerdown", 90      # no agent to ask: the power button, briefly, then off
                 if m.qmp is None:
@@ -1168,6 +1272,7 @@ class Experiment:
                         if not exited and m.alive():
                             self.log(f"  {s.tag}: {how} not done after {time.time() - started:.0f} s; "
                                      "the ACPI power button, then a screenshot, then the power cut")
+                            self.stall_poke(s, f"{how} not done")
                             self._ask_end(s, "powerdown", started, step="the power button after the request")
                             exited = self._wait_end(s, "powerdown", POWER_BUTTON_AFTER_REQUEST_S)
                             s.info["power_button_after_request"] = {
@@ -1355,6 +1460,103 @@ class Experiment:
             return False
         return True
 
+    # -- report 5.22's instruments (INSTRUMENTED_PHASES) ------------------------------------------
+
+    def wait_screen(self, s: Session, what: str) -> None:
+        """While an end, a hibernation or a resume is waited for: every WAIT_SCREEN_EVERY_S a screenshot, its
+        pixel hash, the text read from it and QEMU's processor time, into OUT/sessions/<start>/wait-screens.jsonl.
+        The picture is kept (a PNG, which the artifact guard allows) only when it differs from the last one kept."""
+        m = s.machine
+        if not self.instruments or m is None or not m.alive():
+            return
+        now = time.time()
+        if now - getattr(s, "wait_screen_at", 0.0) < WAIT_SCREEN_EVERY_S:
+            return
+        s.wait_screen_at = now
+        picture, text = m.screenshot(f"wait-{what}", keep=True)
+        digest = watchdog.screen_hash(picture) if picture is not None else None
+        kept = picture is not None and digest != getattr(s, "wait_screen_kept", None)
+        if kept:
+            s.wait_screen_kept = digest
+        elif picture is not None:
+            picture.unlink(missing_ok=True)
+        record = {"t": m.seconds(), "waiting_for": what, "screen": digest[:16] if digest else None,
+                  "text": " ".join(text.split())[:200], "picture": picture.name if kept else None,
+                  "qemu_cpu_s": m.cpu_seconds()}
+        try:
+            with open(m.out / "wait-screens.jsonl", "a") as handle:
+                handle.write(json.dumps(record) + "\n")
+        except OSError:
+            pass
+        s.info["wait_screens"] = s.info.get("wait_screens", 0) + 1
+
+    def stall_poke(self, s: Session, why: str) -> bool:
+        """Report 5.22: before the power button for a start that seems stalled, one key press, 10 s, a screenshot,
+        and whether the agent answers then (the power button "woke" the stalled resume of run 48674813843). The
+        record goes into s.info["stall_pokes"]. Returns True if the agent answered."""
+        m = s.machine
+        if not self.instruments or m is None or not m.alive() or m.qmp is None:
+            return False
+        before_cpu = m.cpu_seconds()
+        _, before = m.screenshot("stall-before-key", keep=True)
+        m.key("shift")
+        time.sleep(10)
+        picture, after = m.screenshot("stall-after-key", keep=True)
+        record = {"why": why, "at_s": m.seconds(), "key": "shift", "screen_before": " ".join(before.split())[:160],
+                  "screen_10s_after": " ".join(after.split())[:160],
+                  "qemu_cpu_s_in_the_10s": (round(m.cpu_seconds() - before_cpu, 2)
+                                            if isinstance(before_cpu, (int, float)) and m.cpu_seconds() is not None
+                                            else None)}
+        try:
+            record["agent_answers"] = m.agent.ps("'alive'", timeout=10, alive=m.alive).strip().endswith("alive")
+        except AgentError as error:
+            record["agent_answers"] = False
+            record["agent_error"] = str(error)[:120]
+        s.info.setdefault("stall_pokes", []).append(record)
+        self.log(f"  {s.tag}: a key press ({why}); agent answers afterwards: {record['agent_answers']}")
+        return bool(record["agent_answers"])
+
+    def keep_bootstat(self, name: str, data: bytes | None) -> dict | None:
+        """BOOTSTAT.DAT, Windows' boot status log on its boot partition (65,536 bytes in run 48649937193), kept for
+        this snapshot as a JSON file TUR writes (boot-state/NN-<after>-bootstat.json): its size and SHA-256, its
+        non-zero runs as hexadecimal, and the byte ranges changed since the previous snapshot. Not as the file
+        itself: the artifact guard removes every `.dat` file, as it removes event logs, whose content the harness
+        keeps as JSON too. No BCD hive and nothing else of the partition is kept."""
+        if data is None:
+            return None
+        runs, at = [], 0
+        while at < len(data):
+            if data[at] == 0:
+                at += 1
+                continue
+            end = at
+            while end < len(data) and (data[end] != 0 or any(data[end:end + 16])):
+                end += 1
+            runs.append({"offset": at, "hex": data[at:end].hex()})
+            at = end
+        previous_path = self.vm / "bootstat-previous.bin"
+        changed = None
+        try:
+            previous = previous_path.read_bytes()
+            changed, i = [], 0
+            while i < max(len(previous), len(data)):
+                if (previous[i:i + 1] or b"") != (data[i:i + 1] or b""):
+                    j = i
+                    while j < max(len(previous), len(data)) and (previous[j:j + 1] or b"") != (data[j:j + 1] or b""):
+                        j += 1
+                    changed.append([i, j])
+                    i = j
+                else:
+                    i += 1
+        except OSError:
+            pass
+        previous_path.write_bytes(data)
+        record = {"path": BOOTSTAT, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                  "nonzero_runs": runs, "changed_since_previous_snapshot": changed}
+        (self.out / "boot-state").mkdir(exist_ok=True)
+        (self.out / name).write_text(json.dumps(record) + "\n")
+        return {"file": name, "bytes": len(data), "changed_ranges": None if changed is None else len(changed)}
+
     def _cut_if_running(self, s: Session, started: float) -> None:
         """The last resort: a screenshot (kept), then the power cut, both recorded with their times."""
         m = s.machine
@@ -1444,6 +1646,7 @@ class Experiment:
         while time.time() < deadline:
             if m.wait_exit(min(3.0, max(0.1, deadline - time.time()))):
                 return True
+            self.wait_screen(s, how)
             if how in self.AGENT_ENDS and s.ready and "restarted_instead" not in s.info:
                 hello = m.agent.wait_hello(1, m.alive)
                 if hello:
@@ -1543,18 +1746,24 @@ class Experiment:
         {} when it could not be read; the reason is in self.esp_error."""
         self.esp_error = None
         self.esp_bcd = None
+        self.esp_bootstat = None
         loop = sh("sudo", "losetup", "--find", "--show", "--partscan", "--direct-io=on", str(self.disk)).stdout.strip()
         sh("sudo", "udevadm", "settle", check=False)
         dest = self.vm / f"esp-{tag}"
         shutil.rmtree(dest, ignore_errors=True)
         try:
-            code, _, err = tool("esp-backup", loop, "--dest", str(dest), "--manifest-only")
+            keep = ["--keep", BOOTSTAT] if self.instruments else []
+            code, _, err = tool("esp-backup", loop, "--dest", str(dest), "--manifest-only", *keep)
             sh("sudo", "chown", "-R", f"{self.uid}", str(dest), check=False)
             if code != 0:
                 self.esp_error = f"esp-backup exit {code}: {err[-200:]}"
                 return {}
             manifest = json.loads((dest / "manifest.json").read_text())
             self.esp_bcd = manifest.get("bcd")
+            kept = next((p for p in (dest / "files").rglob("*") if p.is_file()
+                         and str(p.relative_to(dest / "files")).lower() == BOOTSTAT.lower()), None) \
+                if keep and (dest / "files").exists() else None
+            self.esp_bootstat = kept.read_bytes() if kept is not None else None
             return manifest["files"]
         except (OSError, ValueError, KeyError) as error:
             self.esp_error = f"{type(error).__name__}: {error}"[:200]
@@ -1575,9 +1784,16 @@ class Experiment:
     def digest_store(data: bytes) -> dict:
         """vars_digest of a store already read."""
         try:
+            # `all`: every valid variable of the store, of any vendor GUID, so that a variable written by a vendor
+            # driver or by Windows under its own GUID is seen too (report 5.22; `variables` holds the global ones).
+            every = {}
+            for v in ovmfvars.variables(data):
+                if v["valid"]:
+                    every[f"{v['name']}-{v['guid']}"] = hashlib.sha256(v["data"]).hexdigest()[:16]
             return {"boot": ovmfvars.boot_entries(data),
                     "variables": {name: hashlib.sha256(value).hexdigest()[:16]
-                                  for name, value in sorted(ovmfvars.current(data).items())}}
+                                  for name, value in sorted(ovmfvars.current(data).items())},
+                    "all": dict(sorted(every.items()))}
         except Exception as error:  # noqa: BLE001
             return {"error": f"{type(error).__name__}: {error}"[:200]}
 
@@ -1623,6 +1839,11 @@ class Experiment:
             va, vb = a["variables"], b["variables"]
             changed = sorted(set(va) ^ set(vb) | {k for k in va if k in vb and va[k] != vb[k]})
             out[f"{store}_changed"] = changed
+            if "all" in a and "all" in b:
+                xa, xb = a["all"], b["all"]
+                every = sorted(set(xa) ^ set(xb) | {k for k in xa if k in xb and xa[k] != xb[k]})
+                if set(every) != {f"{name}-{ovmfvars.GLOBAL}" for name in changed}:
+                    out[f"{store}_all_changed"] = every          # only when a non-global variable changed too
             if a.get("boot") != b.get("boot"):
                 out[f"{store}_boot_before"], out[f"{store}_boot_after"] = a.get("boot"), b.get("boot")
         return out
@@ -1648,6 +1869,8 @@ class Experiment:
         number = int(self.state.get("boot_state_count", 0)) + 1
         name = f"boot-state/{number:02d}-{after}.json"
         record = dict(snapshot, esp_error=self.esp_error)
+        if self.esp_bootstat is not None:
+            record["bootstat"] = self.keep_bootstat(f"boot-state/{number:02d}-{after}-bootstat.json", self.esp_bootstat)
         tur = tur_entry_status(snapshot["pc_vars"], self.state.get("tur_entry"))
         if tur is not None:
             record["tur_entry"] = tur
@@ -1657,6 +1880,10 @@ class Experiment:
         (self.out / name).write_text(json.dumps(record, sort_keys=True) + "\n")
         previous = self.state.get("boot_state_previous")
         entry: dict = {"after": after, "file": name, "esp_files": len(manifest)}
+        if record.get("bootstat"):
+            entry["bootstat"] = record["bootstat"]
+        if snapshot["pc_vars"] and "all" in snapshot["pc_vars"]:
+            entry["pc_vars_names"] = sorted(snapshot["pc_vars"]["all"])      # every name, every vendor
         if self.esp_error:
             entry["esp_error"] = self.esp_error
         if tur is not None:
@@ -1860,14 +2087,25 @@ class Experiment:
                 return state.get("hibernation")
         return None
 
-    def scenario_states(self, out: dict) -> None:
+    def scenario_states(self, out: dict, suffix: str = "", locked_guest: bool = True) -> None:
         """What a real Windows leaves on its disk after Fast Startup and after hibernation, and what the
         check-list says; a Fast Startup volume started anyway, on a layer that is thrown away. The stand-in
         PC offers S3 and S4 (run 48592965021: hibernation and Fast Startup offered, Fast Startup on); TUR's
         guest offers neither. Ends with Windows shut down by itself and accepted by the check-list, after a
-        cleaning start if need be (states_leave_clean), or records that it could not."""
+        cleaning start if need be (states_leave_clean), or records that it could not.
+
+        The phases states-a and states-b (report 5.22) run this same code with `suffix` "-a"/"-b" on every
+        start's name, without the locked guest (its own phase there), and with end requests and the resume
+        given up after SEPARATING_WAIT_S (self.end_wait_s, self.resume_wait_s) instead of 420 and 240 s."""
         def native(tag: str, **kwargs) -> Session:
-            return self.start_native(tag, timeout=NATIVE_TIMEOUT_S, **kwargs)
+            kwargs.setdefault("timeout", NATIVE_TIMEOUT_S)
+            return self.start_native(tag + suffix, **kwargs)
+
+        def state(tag: str) -> str:
+            return tag + suffix
+
+        out["entry_first_in_the_pcs_boot_order"] = (self.firmware_entries(self.pc_vars).get("boot_order") or [None])[0]
+        out["waits_given_up_after_s"] = {"end_request": self.end_wait_s, "resume": self.resume_wait_s}
 
         refusing = ("TUR-DUALRUN-010", "TUR-DUALRUN-011")
         # 1. Hibernation on with a full hibernation file (a reduced one serves Fast Startup only), Fast
@@ -1885,11 +2123,11 @@ class Experiment:
             except AgentError as error:
                 out["hibernation_setup"] = f"error: {error}"
         self.end(s, "shutdown")
-        self.boot_state("state-prepare", s)
+        self.boot_state(state("state-prepare"), s)
         out["after_full_shutdown"] = self.volume_and_check()
         if not s.ready:
             out["stopped"] = "the first start of this scenario did not reach the agent"
-            self.states_leave_clean(out, starts)
+            self.states_leave_clean(out, starts, suffix)
             return
 
         # 2. A Fast Startup shutdown (shutdown /s /hybrid): must be refused.
@@ -1897,8 +2135,8 @@ class Experiment:
         starts.append(s)
         if s.ready:
             self.facts(s)
-        self.end(s, "hybrid")
-        self.boot_state("state-fast", s)
+        self.end(s, "hybrid", timeout=self.end_wait_s)
+        self.boot_state(state("state-fast"), s)
         out["after_fast_startup_shutdown"] = self.volume_and_check()
         out["fast_startup_left_on_disk"] = self.system_hibernation(out["after_fast_startup_shutdown"]["volume"])
         refused = out["after_fast_startup_shutdown"]["check"]["refusals"]
@@ -1906,7 +2144,7 @@ class Experiment:
 
         # 3. What Windows does if it is started anyway as TUR's guest: only in a protected session, thrown
         #    away. Its resume loader may stop at a menu (watchdog pattern resume-failed): a finding.
-        g = self.start_guest("state-fast-anyway", mode="protected", allow_hibernated=True,
+        g = self.start_guest(state("state-fast-anyway"), mode="protected", allow_hibernated=True,
                              timeout=TRIP_GUEST_TIMEOUT_S, hyperv="full", balloon=True)
         starts.append(g)
         if g.machine:
@@ -1916,7 +2154,7 @@ class Experiment:
             self.end(g, "shutdown")
             self.finish_layer(g, "discard")
             self.close_layer_session(g)
-            self.boot_state("state-fast-anyway", g, session_vars=self.vm / "vars-state-fast-anyway.fd")
+            self.boot_state(state("state-fast-anyway"), g, session_vars=self.vm / f"vars-{state('state-fast-anyway')}.fd")
         else:
             self.results["sessions"].append(g.info)
         # Its store: a mirror of the PC's with BootNext, built for this session into its own throw-away file
@@ -1939,8 +2177,8 @@ class Experiment:
                                                  "boot_type": (s.info.get("facts") or {}).get("boot_type"),
                                                  "no_agent": s.info.get("no_agent")}
         hibernated = s.ready
-        self.end(s, "hibernate")
-        self.boot_state("state-after-fast", s)
+        self.end(s, "hibernate", timeout=self.end_wait_s)
+        self.boot_state(state("state-after-fast"), s)
         out["after_hibernation"] = self.volume_and_check()
         out["hibernation_left_on_disk"] = self.system_hibernation(out["after_hibernation"]["volume"])
         refused = out["after_hibernation"]["check"]["refusals"]
@@ -1949,23 +2187,24 @@ class Experiment:
         # 5. Windows resumes by itself (TUR's agent was running when it hibernated: no new hello, so it is
         #    asked whether it is alive), then a FULL shutdown.
         if hibernated:
-            s = native("state-resume", expect_resume=True)
+            s = native("state-resume", expect_resume=True, timeout=self.resume_wait_s)
             starts.append(s)
             out["native_resume"] = {"start_to_agent_s": s.info.get("start_to_agent_s"), "hello": s.info.get("hello"),
                                     "no_agent": s.info.get("no_agent")}
             if s.ready:
                 self.facts(s)
-            self.end(s, "shutdown")
-            self.boot_state("state-resume", s)
+            self.end(s, "shutdown", timeout=self.end_wait_s)
+            self.boot_state(state("state-resume"), s)
             out["after_resume_and_full_shutdown"] = self.volume_and_check()
             # The full shutdown after the resume: the first answer (1271 in run 48649937193), and, if Windows
             # was locked, the answer to the request with /f and how long Windows then took (_ask_end).
             out["shutdown_after_resume"] = {k: s.info.get(k) for k in ("end_requests", "locked_at_end", "end_seconds",
                                                                         "end_probe", "forced_off")}
-        self.states_leave_clean(out, starts)
-        self.states_locked_guest(out)
+        self.states_leave_clean(out, starts, suffix)
+        if locked_guest:
+            self.states_locked_guest(out)
 
-    def states_locked_guest(self, out: dict) -> None:
+    def states_locked_guest(self, out: dict, into: dict | None = None, tag: str = "state-locked-guest") -> None:
         """Report 5.19's open point: is the ACPI power button obeyed by a GUEST at its lock screen? (On the locked
         native start after the resume it was not, in run 48649937193; in four guest sessions, each unlocked
         after a fresh start, it was.) One protected guest session after the scenario has left Windows shut down
@@ -1976,16 +2215,16 @@ class Experiment:
         LOCKED_GUEST_NEEDS_MINUTES of the phase left: run 48649937193's states took 10.9 of its 27 minutes, a
         protected guest start about 2.5 to 4.5 more (agent 24.3 s, 20 s, the lock, at most 120 s of power button,
         a forced shutdown, the discard)."""
+        target = out if into is None else into
         if not out.get("ends_clean"):
-            out["locked_guest"] = {"not_run": "Windows was not left shut down cleanly by the scenario"}
+            target["locked_guest"] = {"not_run": "Windows was not left shut down cleanly by the scenario"}
             return
         if self.minutes_left() < LOCKED_GUEST_NEEDS_MINUTES:
-            out["locked_guest"] = {"not_run": f"{self.minutes_left():.1f} minutes left of the phase; "
-                                              f"{LOCKED_GUEST_NEEDS_MINUTES} needed"}
+            target["locked_guest"] = {"not_run": f"{self.minutes_left():.1f} minutes left of the phase; "
+                                                 f"{LOCKED_GUEST_NEEDS_MINUTES} needed"}
             return
         record: dict = {"why": "is the ACPI power button obeyed by a guest at its lock screen (report 5.19)"}
-        g = self.start_guest("state-locked-guest", mode="protected", timeout=TRIP_GUEST_TIMEOUT_S, hyperv="full",
-                             balloon=True)
+        g = self.start_guest(tag, mode="protected", timeout=TRIP_GUEST_TIMEOUT_S, hyperv="full", balloon=True)
         if g.machine:
             if g.ready:
                 self.settle(g, 20)
@@ -1998,7 +2237,7 @@ class Experiment:
             self.end(g, "powerdown", timeout=POWER_BUTTON_WAIT_S)
             self.finish_layer(g, "discard")
             self.close_layer_session(g)
-            self.boot_state("state-locked-guest", g, session_vars=self.vm / "vars-state-locked-guest.fd")
+            self.boot_state(tag, g, session_vars=self.vm / f"vars-{tag}.fd")
         else:
             self.results["sessions"].append(g.info)
         record.update({k: g.info.get(k) for k in (
@@ -2008,7 +2247,7 @@ class Experiment:
             and not g.info.get("forced_off") if g.machine else None
         record["discard"] = {k: (g.info.get("discard") or {}).get(k) for k in ("exit", "discarded",
                                                                                "layer_outside_windows")}
-        out["locked_guest"] = record
+        target["locked_guest"] = record
         self.save()
 
     @staticmethod
@@ -2019,7 +2258,7 @@ class Experiment:
                 "power_button_after_request": s.info.get("power_button_after_request"),
                 "no_sign_of_going_down": (s.info.get("end_probe") or {}).get("going_down") is False}
 
-    def states_leave_clean(self, out: dict, starts: list | None = None) -> None:
+    def states_leave_clean(self, out: dict, starts: list | None = None, suffix: str = "") -> None:
         """Windows must leave this scenario shut down by itself and accepted by the check-list. Two verdicts,
         and `ends_clean` only if both hold (run 48619184277 computed it from the check-list alone and called
         a power cut clean, anomaly 1):
@@ -2048,12 +2287,7 @@ class Experiment:
         why = "; ".join(filter(None, [f"forced off: {', '.join(forced)}" if forced else "",
                                       "" if out["checklist_accepts_at_end"] else "the check-list does not accept the disk"]))
         self.doing(f"states: {why}; a cleaning start (Windows by itself, then a full shutdown)")
-        s = self.start_native("state-clean", timeout=NATIVE_TIMEOUT_S, expect_resume=True)
-        s.info["purpose"] = f"cleaning start before final ({why})"
-        if s.ready:
-            self.facts(s)
-        self.end(s, "shutdown")
-        self.boot_state("state-clean", s)
+        s = self.cleaning_start(f"state-clean{suffix}", f"cleaning start before final ({why})")
         out["after_cleaning_start"] = self.volume_and_check()
         out["cleaning_start"] = {"why": why, "start_to_agent_s": s.info.get("start_to_agent_s"),
                                  "no_agent": s.info.get("no_agent"), "previous_end": s.info.get("previous_end"),
@@ -2069,6 +2303,23 @@ class Experiment:
             out["not_clean_because"] = {"check": out["after_cleaning_start"]["check"],
                                         "hibernation": self.system_hibernation(out["after_cleaning_start"]["volume"]),
                                         "cleaning_start_forced_off": not cleaned_itself}
+
+    def cleaning_start(self, tag: str, purpose: str) -> Session:
+        """Windows by itself, then a full shutdown, and the snapshot: what `states` runs when it cannot leave
+        Windows shut down cleanly (states_leave_clean), and what swap runs before it changes the order."""
+        s = self.start_native(tag, timeout=NATIVE_TIMEOUT_S, expect_resume=True)
+        s.info["purpose"] = purpose
+        if s.ready:
+            self.facts(s)
+        self.end(s, "shutdown")
+        self.boot_state(tag, s)
+        return s
+
+    @staticmethod
+    def clean_disk(look: dict | None) -> bool:
+        """The check-list says "may start" and the hibernation file is not a saved session (states_leave_clean)."""
+        return bool(look) and look["check"]["exit"] == 0 and \
+            Experiment.system_hibernation(look["volume"]) in ("none", "empty", "used")
 
     def scenario_faults(self, out: dict) -> None:
         """Power cuts: QEMU killed at chosen moments; the launcher killed; Windows' own check afterwards."""
@@ -2877,6 +3128,137 @@ class Experiment:
                              "not run, final still runs")
         self.boot_state(f"{tag}-restored", n)
 
+    # -- the separating run (report 5.22): states with TUR's entry first, then with Windows' first ---------
+
+    def phase_states_a(self, out: dict) -> None:
+        """`states` with TUR's stand-in entry first (as native0b left it): every native start through it."""
+        self.scenario_states(out, suffix="-a", locked_guest=False)
+
+    def phase_states_b(self, out: dict) -> None:
+        """`states` again, the same code and limits, after swap: Windows' own entry first, TUR's second."""
+        self.scenario_states(out, suffix="-b", locked_guest=False)
+
+    SWAP_BACKUP = "vars-pc.before-swap.fd"         # under WORK/vm: never under OUT, removed with WORK
+
+    def phase_swap(self, out: dict) -> None:
+        """Between states-a and states-b (report 5.22): the stand-in PC's BootOrder changed to Windows' own entry
+        first and TUR's second, the rest as it was (write_boot_order: the launcher's writer, checked in memory,
+        replaced atomically, read back), then one ordinary native start, as native0b, with native0b's safety net:
+        if it does not reach the agent, the store from before the swap is put back and verified by one more
+        start (native-swap-restored), and states-b is not run (it would repeat states-a).
+
+        Refused, and recorded, unless TUR's entry is in place and Windows is shut down cleanly: if the disk is
+        not clean (the check-list, the hibernation file, or states-a's own verdict), a cleaning start runs first
+        (cleaning_start) and the disk is looked at again; still not clean: no swap, states-b not run."""
+        tur = self.state.get("tur_entry") or {}
+        self.state["swap"] = {"stage": "not started"}
+        if tur.get("stage") != "in place for the trips" or not tur.get("number"):
+            out["result"] = f"refused: TUR's entry is not in place (stage {tur.get('stage')!r}); nothing to swap"
+            self.state["swap"]["why"] = out["result"]
+            return
+        out["before"] = self.volume_and_check()
+        left = self.state.get("left_not_shut_down")
+        if left or not self.clean_disk(out["before"]):
+            why = left or "the check-list does not accept the disk"
+            s = self.cleaning_start("native-swap-clean", f"cleaning start before the swap ({why})")
+            out["cleaning_start"] = {"why": why, **self.how_it_ended(s)}
+            out["after_cleaning_start"] = self.volume_and_check()
+            if s.info.get("forced_off") or not self.clean_disk(out["after_cleaning_start"]):
+                out["result"] = "refused: Windows is not shut down cleanly, even after a cleaning start"
+                self.state["swap"]["why"] = out["result"]
+                return
+            self.state.pop("left_not_shut_down", None)
+        data = self.pc_vars.read_bytes()
+        try:
+            windows = ovmfvars.windows_entry(data, exclude=[tur["number"]])["number"]
+        except ovmfvars.VarsError as error:
+            out["result"] = f"refused: no Windows entry in the PC's BootOrder ({error})"[:400]
+            self.state["swap"]["why"] = out["result"]
+            return
+        old = [f"{n:04X}" for n in _boot_order(ovmfvars.current(data).get("BootOrder"))]
+        order = [windows, tur["number"]] + [n for n in old if n not in (windows, tur["number"])]
+        backup = self.vm / self.SWAP_BACKUP
+        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        self.state["swap"] = {"stage": "writing", "backup": str(backup), "order": order}
+        self.save_state()
+        write = write_boot_order(self.pc_vars, order)
+        out["write"] = write
+        if not write.get("written"):
+            if self.pc_vars.read_bytes() != backup.read_bytes():
+                out["restore"] = self.restore_before_swap("the order was not written as intended")
+            self.state["swap"].update(stage="not written", why=write.get("error"))
+            out["result"] = f"not written ({write.get('error')}); states-b is not run"
+            return
+        self.state["swap"]["stage"] = "starting"
+        self.save_state()
+        out["boot_state_written"] = self.boot_state("swap-written")
+        s = self.start_native("native-swap", timeout=NATIVE_TIMEOUT_S)
+        out["start_to_agent_s"] = s.info.get("start_to_agent_s")
+        out["firmware_loaded"] = s.info.get("firmware_loaded")
+        if s.ready:
+            self.settle(s, 20)
+            self.facts(s)
+            out["previous_end"] = s.info.get("previous_end")
+            self.end(s, "shutdown")
+            out["end"] = self.how_it_ended(s)
+            after = self.boot_state("native-swap", s)
+            out["boot_state_after"] = after
+            out["pc_vars_changed_by_this_start"] = (after or {}).get("pc_vars_changed")
+            out["boot_order_after"] = ((after or {}).get("pc_vars_boot_after") or {}).get("boot_order") or \
+                self.firmware_entries(self.pc_vars).get("boot_order")
+            self.state["swap"]["stage"] = "done"
+            out["result"] = f"Windows' entry {windows} first, TUR's {tur['number']} second; Windows started by itself"
+            return
+        out["no_agent"] = s.info.get("no_agent")
+        self.end(s, "shutdown")
+        self.boot_state("native-swap", s)
+        out["restore"] = self.restore_before_swap("native-swap did not reach the agent")
+        n = self.start_native("native-swap-restored", timeout=NATIVE_TIMEOUT_S)
+        n.info["purpose"] = "verifies the stand-in PC's variables as they were before the swap"
+        out["verify_start"] = {"start_to_agent_s": n.info.get("start_to_agent_s"), "no_agent": n.info.get("no_agent")}
+        if n.ready:
+            self.settle(n, 20)
+            self.facts(n)
+            self.end(n, "shutdown")
+            out["result"] = "native-swap did not reach the agent; with the order from before Windows started: states-b " \
+                            "is not run"
+        else:
+            self.end(n, "shutdown")
+            self.windows_ok = False
+            out["result"] = "native-swap did not reach the agent, nor native-swap-restored: Windows does not start " \
+                            "by itself; states-b and locked-guest are not run, final still runs"
+        self.boot_state("native-swap-restored", n)
+
+    def restore_before_swap(self, why: str) -> dict:
+        """The stand-in PC's store as it was before the swap (TUR's entry first), checked byte for byte."""
+        swap = self.state.setdefault("swap", {})
+        record: dict = {"why": why}
+        try:
+            original = pathlib.Path(swap["backup"]).read_bytes()
+            temporary = self.pc_vars.with_name(self.pc_vars.name + ".new")
+            temporary.write_bytes(original)
+            os.replace(temporary, self.pc_vars)
+            record["restored"] = self.pc_vars.read_bytes() == original
+        except (OSError, KeyError) as error:
+            record["restored"] = False
+            record["error"] = f"{type(error).__name__}: {error}"[:200]
+        swap.update(stage="restored" if record["restored"] else "restore failed", restored_because=why)
+        self.save_state()
+        return record
+
+    def phase_locked_guest(self, out: dict) -> None:
+        """The guest at its lock screen closed by the power button (report 5.19), as its own phase (report 5.22),
+        so that it runs whatever `states` leaves of its time. Needs Windows shut down cleanly (a protected session
+        is attached only to a disk the check-list accepts)."""
+        if self.state.get("left_not_shut_down"):
+            out["locked_guest"] = {"not_run": f"Windows was not left shut down cleanly: {self.state['left_not_shut_down']}"}
+            return
+        self.states_locked_guest(dict(out, ends_clean=True), into=out, tag="locked-guest")
+
     def phase_trip(self, out: dict, number: int) -> None:
         """One registered round trip of H1: the disk as TUR's guest in DIRECT mode, then Windows by itself.
 
@@ -3048,8 +3430,12 @@ class Experiment:
             return "the installation did not finish (or did not run in this job)"
         if not self.windows_ok and name != "final":
             return "Windows no longer starts; see the earlier phases"
-        if (name.startswith("trip-") or name == "states") and self.state.get("trips_stopped"):
+        if (name.startswith("trip-") or name.startswith("states")) and self.state.get("trips_stopped"):
             return f"not started: {self.state['trips_stopped']}"
+        if name == "states-b" and (self.state.get("swap") or {}).get("stage") != "done":
+            swap = self.state.get("swap") or {}
+            return (f"not started: the order was not swapped (swap: {swap.get('stage', 'not run')}"
+                    f"{'; ' + str(swap['why'])[:200] if swap.get('why') else ''}); states-b would repeat states-a")
         if name == "install":
             need, reserve = INSTALL_NEEDS_MINUTES, 0
         else:
