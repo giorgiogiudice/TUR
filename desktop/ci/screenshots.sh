@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 #
 # Render every page of the gallery, the toolchain proof, TUR's colour schemes, every state of the
-# application centre and of the settings, the states of P@x's overlay and
-# of P@x's window (tur-pax-ui), twice, and compare the pictures with the references in
+# application centre and of the settings, the states of P@x's overlay, of
+# P@x's window (tur-pax-ui) and of P@x's character on the bar
+# (tur-pax-companion), twice, and compare the pictures with the references in
 # desktop/tests/screenshots.
 # Runs inside the builder, after build.sh.
 #
@@ -23,6 +24,7 @@ centre=$build/apps/tur-centre/tests/tst_centre
 settings=$build/apps/tur-settings/tests/tst_settings
 overlay=$build/apps/tur-pax-overlay/tests/tst_pax_overlay
 paxui=$build/apps/tur-pax-ui/tests/tst_paxui
+companion=$build/apps/tur-pax-companion/tests/tst_pax_companion
 rm -rf "$out"
 mkdir -p "$out/actual" "$out/repeat" "$out/logs" "$out/empty-config"
 
@@ -39,12 +41,17 @@ python3 desktop/ci/compare_screenshots.py --self-test
 # render DIRECTORY SCALE INPUT [RUNNER]
 render() {
     name=$(basename "$3" .qml)-$2-$(basename "$1")
-    if ! TUR_SCREENSHOT_DIR="$1" QT_SCALE_FACTOR="$2" "${4:-$runner}" -input "$3" > "$out/logs/$name.log" 2>&1; then
+    started=$(date +%s)
+    # When last measured, all renders took 14 s (docs/reports/desktop-1.md)
+    # and the settings 21 s (desktop-3.md); 300 s ends one that hangs and
+    # leaves the others time.
+    if ! TUR_SCREENSHOT_DIR="$1" QT_SCALE_FACTOR="$2" timeout 300 "${4:-$runner}" -input "$3" > "$out/logs/$name.log" 2>&1; then
         status=1
-        echo "::error::rendering failed: $name"
+        echo "::error::rendering failed (or passed its 300 s limit): $name"
         grep -E -A 8 '^(FAIL!|QFATAL|QWARN)' "$out/logs/$name.log" | head -n 120 || tail -n 60 "$out/logs/$name.log"
     fi
     grep -E '^Totals|TUR-ENV' "$out/logs/$name.log" | sed -E 's/^QINFO +: [^ ]+ //' || true
+    echo "$name: $(($(date +%s) - started)) s" | tee -a "$out/logs/timings.txt"
 }
 
 for pass in actual repeat; do
@@ -62,6 +69,9 @@ for pass in actual repeat; do
     # P@x's window, against the stand-in for org.tur.Agent1 that its test
     # runner starts on a private bus, at a scale of 1.
     render "$out/$pass" 1 desktop/apps/tur-pax-ui/tests/shots/render_paxui.qml "$paxui"
+    # P@x's character on the bar: every state and what opens above it, over
+    # a stand-in bar, and one sheet of the states, at a scale of 1.
+    render "$out/$pass" 1 desktop/apps/tur-pax-companion/tests/shots/render_companion.qml "$companion"
 done
 
 python3 desktop/ci/compare_screenshots.py \
