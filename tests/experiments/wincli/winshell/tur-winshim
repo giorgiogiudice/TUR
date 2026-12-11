@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+"""The Linux side of win32/turshim.c: NAME ARGS. See turwinshell.shim_main."""
+import os
+import sys
+
+
+def _announce() -> str:
+    """With TURSHIM_TRAILER=1 (started by turshim.exe, whose temporary file is
+    our standard output), before anything else: lock one byte of standard
+    output, at offset 2^40, for as long as this process lives (the kernel
+    drops the lock however it ends; turshim.exe tries the same byte through
+    Wine to learn whether we still run, since Wine gives it no process to
+    wait for), then write the start marker. Failures are ignored: turshim
+    then reports what it sees. Returns what happened to the lock, for the
+    diagnostic line."""
+    if os.environ.get("TURSHIM_TRAILER") != "1":
+        return "not asked"
+    try:
+        import fcntl
+        try:
+            fcntl.lockf(1, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 1 << 40, os.SEEK_SET)
+            lock = "exclusive"
+        except OSError as first:
+            # A descriptor not open for writing cannot take a write lock; a
+            # read lock still conflicts with turshim's exclusive probe.
+            try:
+                fcntl.lockf(1, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, 1 << 40, os.SEEK_SET)
+                lock = f"shared (exclusive failed: {type(first).__name__} {first.errno})"
+            except OSError as second:
+                lock = f"failed: {type(second).__name__} {second.errno}"
+    except (ImportError, ValueError, OverflowError) as err:
+        lock = f"failed: {type(err).__name__}"
+    try:
+        os.write(1, b"\x1eTURSHIM-UP\x1e")
+    except OSError:
+        pass
+    return lock
+
+
+def _diagnose(lock: str, stderr: str = "not asked") -> None:
+    """With TURSHIM_DIAG set (the wincli harness), one line per start: what
+    this helper's standard input, output and error are, and its session.
+    Run 43557334087 saw every TUR command reached through turshim.exe end
+    with 253 and no output, as if the helper's output went nowhere."""
+    target = os.environ.get("TURSHIM_DIAG")
+    if not target:
+        return
+    fds = {}
+    for n in (0, 1, 2):
+        try:
+            fds[n] = os.readlink(f"/proc/self/fd/{n}")
+        except OSError as err:
+            fds[n] = f"<{type(err).__name__}>"
+    try:
+        with open(target, "a", encoding="utf-8") as log:
+            log.write(f"pid={os.getpid()} ppid={os.getppid()} sid={os.getsid(0)} pgid={os.getpgrp()} "
+                      f"fd0={fds[0]} fd1={fds[1]} fd2={fds[2]} lock={lock} stderr={stderr} argv={sys.argv[1:4]}\n")
+    except OSError:
+        pass
+
+
+# turshim.exe tells us what it wants with leading arguments, not with
+# variables (turshimargs.py): Wine gives a Linux program Wine's own Unix
+# environment, not the Windows process's (run 48325848305: TURSHIM_TRAILER,
+# set with SetEnvironmentVariableW just before CreateProcessW, never arrived;
+# Wine's fork_and_exec execs with the Unix environment), and maps only the
+# standard input and output handles, never the standard error handle
+# (report exp-wincli-1, section 5). So:
+#   --turshim-trailer          the start marker, the lock and the trailer;
+#   --turshim-cmdline=<hex>    turshim's command line after its name,
+#                              verbatim (`find /c /v ""` needs the empty
+#                              argument, which Wine's split loses);
+#   --turshim-stderr=<hex>     the Windows path of the file turshim made for
+#                              our standard error: it becomes descriptor 2
+#                              before anything else runs, and turshim copies
+#                              it to its own standard error (which cmd.exe has
+#                              pointed at NUL, a file or the console) at the
+#                              end. So `2>nul`, `2>err.txt` and `2>&1` work;
+#                              the limit is that standard error arrives after
+#                              all of standard output, not interleaved.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import turshimargs  # noqa: E402
+
+_opts, _rest = turshimargs.parse(sys.argv[1:])
+sys.argv[1:] = _rest
+if _opts["trailer"]:
+    os.environ["TURSHIM_TRAILER"] = "1"
+_raw = _opts["cmdline"]
+_stderr = turshimargs.redirect_stderr(_opts["stderr"])
+_diagnose(_announce(), _stderr)
+import turwinshell  # noqa: E402
+
+sys.exit(turwinshell.shim_main(sys.argv[1:], _raw))
