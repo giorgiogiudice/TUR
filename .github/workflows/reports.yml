@@ -212,6 +212,7 @@ jobs:
         # The image that passed the test above, for deployment
         # (docs/guides/deploy-report-receiver.md). Kept for 14 days.
         run: |
+          set -o pipefail  # a failed save must not leave a small, valid gzip behind
           docker save tur-report-receiver:ci | gzip -9 > "$WORK/tur-report-receiver-image.tar.gz"
           sha256sum "$WORK/tur-report-receiver-image.tar.gz" | tee "$WORK/tur-report-receiver-image.tar.gz.sha256"
 
