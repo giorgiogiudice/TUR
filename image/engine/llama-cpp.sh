@@ -6,7 +6,8 @@
 # "engine" of image/Containerfile, never on a development machine (AGENTS.md).
 #
 #   llama-cpp.sh fetch   with network: the compilers and the Vulkan headers
-#                        from the base image's own package repositories, and
+#                        from the base image's own package repositories, at
+#                        the versions pinned in llama-cpp.lock, and
 #                        the source archive, checked against its SHA-256.
 #                        Nothing is compiled.
 #   llama-cpp.sh build   without network: compile llama-server with every
@@ -42,17 +43,34 @@ prefix=/usr/libexec/tur/llama.cpp
 licences=/usr/share/licenses/llama.cpp
 apache="${here}/../third-party-licensed/llama.cpp/Apache-2.0.txt"
 
-# What the build needs from the base's repositories. The image itself gets
-# none of it: only /out is copied out of this stage.
-packages="gcc gcc-c++ cmake ninja-build glslc vulkan-headers vulkan-loader-devel spirv-headers-devel"
+# What the build needs from the base's repositories, at the versions pinned
+# in llama-cpp.lock. The image itself gets none of it: only /out is copied
+# out of this stage.
+packages="${LLAMA_CPP_BUILD_TOOLS}"
 
 fetch() {
-    echo "== build tools, from the base image's repositories"
-    # shellcheck disable=SC2086  # a list of package names, split on purpose
+    echo "== build tools, from the base image's repositories, as pinned"
+    # shellcheck disable=SC2086  # a list of package versions, split on purpose
     dnf -y --setopt=install_weak_deps=False install ${packages}
+    for package in ${packages}; do
+        rpm -q "${package}" > /dev/null || {
+            echo "llama-cpp.lock pins ${package}; installed: $(rpm -q "${package%-*-*}" || true)" >&2
+            exit 1
+        }
+    done
+    # glslc runs SPIR-V Tools' optimizer from the base's spirv-tools-libs: a
+    # glslc newer than that library emits capabilities the optimizer rejects.
+    glslc_version="$(rpm -q --qf '%{VERSION}' glslc)"
+    tools_version="$(rpm -q --qf '%{VERSION}' spirv-tools-libs)"
+    if [ "${glslc_version}" != "${tools_version}" ]; then
+        echo "glslc ${glslc_version} with spirv-tools-libs ${tools_version}: pin glslc to the base's version" >&2
+        exit 1
+    fi
+    # Every package the compile uses, for the build log (a drift is a diff).
     # shellcheck disable=SC2086
     rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' ${packages} binutils glibc-devel libstdc++-devel \
-        vulkan-loader glibc libstdc++ libgomp
+        vulkan-loader glibc libstdc++ libgomp spirv-tools-libs
+    rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' libshaderc glslang cmake-data kernel-headers || true
 
     echo "== llama.cpp ${LLAMA_CPP_VERSION}: ${LLAMA_CPP_URL}"
     mkdir -p "${source_dir}"

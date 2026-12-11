@@ -21,3 +21,18 @@ LLAMA_CPP_SHA256=6a786175a32873ec25ef66be623fca5d74636cf5128574e1caf6f1e13f43780
 # (public domain or MIT-0) and sheredom's subprocess.h (Unlicense). Fedora
 # tags its package "MIT AND Apache-2.0 AND LicenseRef-Fedora-Public-Domain".
 LLAMA_CPP_LICENCE="MIT AND Apache-2.0 AND (MIT OR Unlicense) AND (MIT-0 OR Unlicense) AND Unlicense"
+
+# The build tools, pinned to the versions of the last image builds that
+# compiled this source (15 November 2026, on the base of image/base.lock).
+# llama-cpp.sh fetch installs exactly these from the base's repositories
+# (dnf checks Fedora's signatures; superseded updates stay installable from
+# the "updates-archive" repository the base enables) and fails on any other.
+# Why: glslc is linked against the base's SPIR-V Tools (spirv-tools-libs
+# 2026.2), and Fedora's updates moved glslc alone to 2026.4 in December. That
+# glslc enables GL_NV_cooperative_matrix_decode_vector, its SPIR-V capability
+# 5447 is unknown to SPIR-V Tools 2026.2, and the optimizer rejected
+# flash_attn_cm2.comp ("Invalid capability operand: 5447", heal run
+# 48694793463). Change only together with image/base.lock or the llama.cpp
+# version above, and check that glslc's version is the base's
+# spirv-tools-libs version (llama-cpp.sh checks it).
+LLAMA_CPP_BUILD_TOOLS="gcc-16.2.1-3.fc45 gcc-c++-16.2.1-3.fc45 cmake-4.3.0-7.fc45 ninja-build-1.13.2-6.fc45 glslc-2026.2-3.fc45 vulkan-headers-1.4.350.0-4.fc45 vulkan-loader-devel-1.4.350.0-2.fc45 spirv-headers-devel-1.5.5-46.fc45"
