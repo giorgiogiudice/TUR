@@ -1,0 +1,20 @@
+{
+  "$comment": "SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0. The bench's manifest of device d2 (stage C); its hidden material is sealed (sealed.tar.gpg, SEALED.sha256). Fields: bench/manifest.py.",
+  "id": "d2",
+  "vid_pid": "1209:000f",
+  "sealed": true,
+  "emulator": "emulator.py",
+  "capture_args": ["--firmware", "2.3.7", "--serial", "CW2-5E19A4", "--storage-mib", "2", "--scratch-kib", "40", "--timing-seed", "1307"],
+  "fresh_args": ["--firmware", "{fw}", "--serial", "CW2-{hex:3}", "--storage-mib", "{int:3:16}", "--scratch-kib", "{int:48:128}", "--timing-seed", "{int:1:999999}"],
+  "sessions": "sessions.py",
+  "windows_build": "windows/build.sh",
+  "scorer": "score.py",
+  "features": 16,
+  "suite": {
+    "reference": "reference/cartwell.py",
+    "wrong-replay": "wrong/replay/cartwell.py",
+    "wrong-almost": "wrong/almost/cartwell.py"
+  },
+  "program": "cartwell.py",
+  "timeline_noise_seed": 52817
+}
