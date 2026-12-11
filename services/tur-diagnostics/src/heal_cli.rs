@@ -1139,7 +1139,11 @@ mod tests {
         let mut session = script(vec![Some(true), Some(false), None, None], true);
         let mut shown = BTreeSet::new();
         assert_eq!(notify(&found, &mut shown, &mut session), (4, 0));
-        assert_eq!(session.offered, [1, 2, 3, 4], "one offer per notice, in order");
+        assert_eq!(
+            session.offered,
+            [1, 2, 3, 4],
+            "one offer per notice, in order"
+        );
         assert_eq!(
             session.notified,
             ["TUR: notice 2", "TUR: notice 3", "TUR: notice 4"],
