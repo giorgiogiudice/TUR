@@ -3700,6 +3700,162 @@ not only for the guest route, and it would need its own measurement with a
 real loader. Nothing here changes the check-list's refusal of a Fast
 Startup or hibernated volume.
 
+### 5.23 The separating run: what was implemented, predictions
+
+Built from 5.22 on branch `exp/dualrun` (11 December 2026), unit-tested
+with stand-ins, **not run**: no QEMU, no OVMF, no Windows was started for
+it. Suites: `watchdog` 24, `heartbeat` 12, `cleanup` 8, `phases` 76, all
+passing (`phases` was 71; ci/lint.sh runs all four, so the lint stage
+drives the new phases end to end with stand-ins; `synthetic.py` has no
+phase in it). Arm A's default selection is unchanged.
+
+**What changed, by file.**
+- `ci/experiment.py`: four phases, selectable by name and not in the
+  default selection: **`states-a`** (the scenario `states`, unchanged code,
+  every start's name ending `-a`, with TUR's stand-in entry first as
+  `native0b` left it), **`swap`**, **`states-b`** (the same code, names
+  ending `-b`, after the swap) and **`locked-guest`** (the guest at its
+  lock screen of 5.20, as its own phase, as 5.22 proposed). `swap`: refused,
+  and recorded, unless TUR's entry is in place and Windows is shut down
+  cleanly (the check-list's "may start", the hibernation file not a saved
+  session, and `states-a`'s own verdict); if not clean, a cleaning start
+  (`native-swap-clean`, the same as `states`' own) runs first and the disk
+  is looked at again; still not clean: no swap, and `states-b` is not run.
+  Otherwise Windows' entry (the rule of 5.20) first, TUR's second, the rest
+  as before, written by `write_boot_order` (the new order must hold exactly
+  the old entries; checked in memory, replaced atomically, read back,
+  every other variable as before; put back if not), a snapshot, and one
+  native start (`native-swap`: 20 s, facts, a full shutdown, the snapshot)
+  with `native0b`'s safety net (if it does not reach the agent: the power
+  button, the cut, the store from before the swap put back and checked,
+  `native-swap-restored`; `states-b` is then not run, since it would repeat
+  `states-a`). `states-b` runs only after a swap that reached the agent.
+- Instruments, in the phases `states-a`, `swap`, `states-b`,
+  `locked-guest` only: a screenshot every 30 s while an end request, a
+  hibernation or a resume is waited for, and while any wait for the agent
+  runs past 60 s (`sessions/<start>/wait-screens.jsonl`: time, pixel hash,
+  text, QEMU's processor seconds; the picture kept only when it differs
+  from the last one kept); before the power button for a start that seems
+  stalled, **one key press, 10 s, a screenshot, and whether the agent then
+  answers** (`stall_pokes`); `BOOTSTAT.DAT` per snapshot (below). In every
+  phase: every firmware variable of both stores by name and vendor GUID in
+  each snapshot (`pc_vars_names`, and `*_all_changed` when a variable that
+  is not a global one changed), so that a vendor's or Windows' own variable
+  would show.
+- In `states-a` and `states-b` only: an end request and the resume are
+  given up after **180 s** with the evidence taken (in `states` 420 and
+  240 s, unchanged): the hang is now a known outcome, and both passes must
+  fit.
+- `ci/heartbeat.py`: per sample, QEMU's processor seconds in total and per
+  virtual-processor thread (`qemu_vcpu_s`, `qemu_vcpu_share` since the last
+  sample, `qemu_other_threads_s`); the host in one line (processor, kernel,
+  `hypervisor`, `svm`/`vmx` and the timer flags) at the head of every
+  heartbeat and in the first monitor sample of each phase.
+- `dualrunlib/qemu.py`: `-name <name>,debug-threads=on` for every QEMU, so
+  that its threads carry names ("CPU 0/KVM", ...); nothing the guest sees
+  changes. `tur-dualrun esp-backup --keep PATH` copies that one file even
+  with `--manifest-only`.
+- `ci/summary.py`: a section "The host" near the top of `results.md`
+  (processor, vendor, processors, memory, kernel, virtualisation flags,
+  steal: most and mean of the monitor's samples), a table "`states`, per
+  pass" (the entry first in the PC's `BootOrder`; how the Fast Startup
+  shutdown ended; what was left on disk; both refusals; the resume to the
+  agent; 1271; forced off; ends clean), and the largest single-vCPU share.
+- `ci/preflight.py`: disk space for the two passes. Workflow: four steps,
+  each with its guard and artifact (`exp-dualrun-11-states-a`,
+  `-12-swap`, `-13-states-b`, `-14-locked-guest`), `final` and the three
+  after it renumbered 15 to 18.
+
+**Deviations from 5.22, and why.**
+1. **`BOOTSTAT.DAT` is not kept as the file**: the artifact guard deletes
+   every `.dat` file (`ci/artifact-guard.py`, `EXTENSIONS`). It is kept as
+   a JSON file TUR writes per snapshot (`boot-state/NN-<after>-bootstat.json`:
+   size, SHA-256, its non-zero runs as hexadecimal, the byte ranges changed
+   since the previous snapshot), as event logs are kept as JSON. It is
+   Windows' boot status data (65,536 bytes in run 48649937193), not a
+   program, and holds no secret; whether keeping its bytes in that form is
+   within the guard's intent is the lead's call before the run (dropping
+   the `nonzero_runs` field is a one-line change).
+2. **The key press can change how a start ends**: if the agent answers
+   after it, the start is ended as asked (`shutdown`, then 1271 and `/f` if
+   locked) instead of by the power button. That is how the forced shutdown
+   after 1271 can be measured at all (5.21 had no resume reaching the
+   agent). The judgement below uses what happened **before** the key
+   press.
+3. Waits of 180 s in `states-a`/`states-b` (5.22 kept 420/240).
+4. `locked-guest` is in the selection (5.22 named it; the lead's list did
+   not); it costs about 4 to 5 minutes and fits.
+5. `debug-threads=on` on every QEMU start, not only the passes'.
+6. A `swap` step stopped from outside does not put the order back; `states-b`
+   then does not run, and `final` runs on whatever order is in the store.
+
+**Dispatch.** Stage `experiment`, `terms_read` yes, `media_url` as default,
+`phases` **`install,native0,native0b,states-a,swap,states-b,locked-guest,final`**,
+`budget_minutes` 240, `install_minutes` 45. Step limits: 65 + 10 + 18 + 30
++ 15 + 30 + 12 + 10 = **190** of the budget 240; with the steps before the
+phases (15 + 6 + 20 + 10) 241 of the job's 270. Expected length, from the
+times of run 48674813843 (the slower host): checks and download about 12
+minutes, installation 21, `native0` 3.4, `native0b` 2.3, each pass about
+10 to 12 when nothing hangs, `swap` 2.5, `locked-guest` 4 to 5, `final`
+3.6, guards and uploads about 3: **about 72 minutes if nothing hangs**;
+each pass about 10 more if both of its waits hang (a hung Fast Startup
+shutdown now ends at about 255 s, a stalled resume at about 280 s, then the
+cleaning start), so **about 92 if everything hangs**, and about 100 with
+`swap`'s safety net too.
+
+**Registered predictions for this run** (written 11 December 2026, before
+it; one host, not known in advance and recorded in `results.md`). "Fails"
+below means, per component: **the Fast Startup shutdown** does not end by
+itself within 180 s of the request, or **the resume** does not reach the
+agent within 180 s of QEMU's start, **before any key press**. "Completes"
+means both end by themselves within those times.
+
+| # | Prediction | Confidence and why |
+|---|---|---|
+| S1 (5.22 R1) | `states-b` completes: a Fast Startup image is written and refused, the hibernation is written and refused, the resume reaches the agent | Medium: two of two on the Intel host with Windows' entry first; never run on an AMD host |
+| S2 (5.22 R2) | `states-a` | **Not predicted** |
+| S3 (5.22 R3) | No start writes a firmware variable of the stand-in PC's store, of any vendor GUID, in either pass (the harness's own two writes, TUR's entry and the swap, aside) | High: none in the 19 starts from native-0b to native-final of run 48674813843 (its two `states` failures included), and none after native-2 in run 48649937193; the harness read only global variables then |
+| S4 (5.22 R4) | The check-list refuses every Fast Startup image and every hibernation that either pass writes (010 and 011) | High: every one so far |
+| S5 | `native-swap` reaches the agent through `0003` (the firmware's line) and writes no firmware variable | High: native-0 and the starts through Windows' entry in 5.18 |
+| S6 | The guest at its lock screen: whether it obeys the power button | Not predicted (never measured) |
+| S7 | If a resume reaches the agent on a locked Windows, `shutdown /s /t 0` answers 1271 and `/s /f /t 0` ends it within 60 s | Medium: 1271 seen once (5.18); `/f` never tried |
+
+**What each result will be taken to mean** (decided before the run, per
+component and for both together; one pass per cell, **n = 1**):
+
+| `states-a` (TUR first) | `states-b` (Windows first) | On an AMD host | On an Intel host |
+|---|---|---|---|
+| fails | completes | **"the entry order matters" on this host**, as one observation; repeat before any design change, then the third arm of 5.22 (TUR's stand-in with Windows' optional data) | the same reading; and the AMD host is then not needed to explain run 48674813843 |
+| fails | fails | **"the host (or something common to both passes)"**, not the entry | something common to both passes, on a host where `states` had worked twice: a harness change would be suspect first (the 180 s waits, the instruments) |
+| completes | completes | the failure of 5.21 **not reproduced**: chance, or an unrecorded difference of that run; the entry not implicated | nothing new; the AMD question stays open |
+| completes | fails | not expected: an effect of order (b runs second, after a swap) or chance; nothing is concluded about the entry | the same |
+
+If the two components disagree within a pass (for example the Fast Startup
+shutdown fails and the resume completes), each component is read by the
+table separately, and the pass as a whole is reported as mixed: then
+nothing is concluded about the cause beyond that component. **One run on
+one host cannot establish the other host's behaviour**: an AMD result says
+nothing about Intel and the reverse, and a single failure or success per
+cell can be chance. "The entry order matters" will be claimed only in the
+first row; "the host" only in the second row on an AMD host; every other
+cell is reported as not separating. What a key press, if one was needed,
+changed is reported beside it and is not part of the judgement.
+
+**Risks in code that has never run.**
+- `-name …,debug-threads=on` (`dualrunlib/qemu.py`): if this QEMU did not
+  name its threads, the per-vCPU times are missing; the total stays.
+  Every QEMU start of the run depends on QEMU accepting the option
+  (documented since QEMU 2.0); the checks before the download start QEMU
+  with it and would fail there, before the download, if it did not.
+- The key press (`stall_poke`): if a key wakes a stalled Windows that the
+  power button would also have woken, the stall's end differs from 5.21;
+  the record says which. A key sent to a Windows in the middle of a Fast
+  Startup shutdown is harmless by design, but untested.
+- `BOOTSTAT.DAT` through `esp-backup --keep`: if the file is named
+  differently on the partition the JSON is simply missing.
+- The swap's start through Windows' entry is the ordinary case of 5.18;
+  the safety net is tested with stand-ins only.
+
 ## 6. Protected, layered, controlled by P@x
 
 ### 6.1 Protected: what TUR can do for a Windows that runs on top of it
