@@ -71,11 +71,11 @@ on:
         required: false
         default: "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us"
       phases:
-        description: "experiment only: comma-separated phases, run in this fixed order whatever the order given: install,native0,native0b,native0c,trip-1,trip-2,trip-3,trip-4,trip-5,states,final,guest-hv-basic,guest-hv-full,controller. Empty: the default selection, install,native0,native0b,native0c,trip-1,trip-2,trip-3,trip-4,trip-5,states,final (the last three are measured already and not in it). install is required for any other."
+        description: "experiment only: comma-separated phases, run in this fixed order whatever the order given: install,native0,native0b,native0c,trip-1,trip-2,trip-3,trip-4,trip-5,states,states-a,swap,states-b,locked-guest,final,guest-hv-basic,guest-hv-full,controller. Empty: the default selection, install,native0,native0b,native0c,trip-1,trip-2,trip-3,trip-4,trip-5,states,final (the last three are measured already and not in it). The separating run of report 5.23: install,native0,native0b,states-a,swap,states-b,locked-guest,final. install is required for any other."
         required: false
         default: ""
       budget_minutes:
-        description: "experiment only: the harness's time budget across all phases (a phase is not started without its limit left, plus final's); the job is stopped at budget + 30. The step limits are ceilings: the default selection's add up to 223 (install_minutes 45), inside the default 240; all fourteen phases' to 251, inside 315; the third complete run took about 69 minutes."
+        description: "experiment only: the harness's time budget across all phases (a phase is not started without its limit left, plus final's); the job is stopped at budget + 30. The step limits are ceilings: the default selection's add up to 223 (install_minutes 45) and the separating run's (report 5.23) to 190, both inside the default 240; all eighteen phases are never selected together (338). The fourth complete run took about 91 minutes."
         type: choice
         options: ["60", "90", "120", "150", "180", "240", "315"]
         default: "240"
@@ -211,7 +211,7 @@ jobs:
                  "then dispatch with terms_read=yes." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          all="install native0 native0b native0c trip-1 trip-2 trip-3 trip-4 trip-5 states final guest-hv-basic guest-hv-full controller"
+          all="install native0 native0b native0c trip-1 trip-2 trip-3 trip-4 trip-5 states states-a swap states-b locked-guest final guest-hv-basic guest-hv-full controller"
           default="install native0 native0b native0c trip-1 trip-2 trip-3 trip-4 trip-5 states final"
           read -ra asked <<< "$(printf '%s' "$PHASES" | tr ',' ' ')"
           for phase in "${asked[@]}"; do
@@ -601,7 +601,145 @@ jobs:
           if-no-files-found: warn
           overwrite: true
 
-      - name: "Phase 11, final: Windows' disk check, chkdsk, boot records, the boot partition and boot drivers against before"
+      # The separating run (report 5.22, 5.23): not in the default selection; dispatched with
+      # phases=install,native0,native0b,states-a,swap,states-b,locked-guest,final. states-a and states-b are
+      # the same code as states with the same limit, 30: measured 21.9 minutes in run 48674813843 on the slower
+      # (AMD) host with a hung Fast Startup shutdown (482 s) and a stalled resume (249 + 90 s); in these passes
+      # such waits are given up after 180 s with the evidence taken, so a pass takes about 11 to 14 minutes,
+      # about 21 if both hang; it ends itself at 27.
+      - name: "Phase 11, states-a: states with TUR's stand-in entry first in the PC's BootOrder (the separating run)"
+        id: states_a
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.states_a == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 30
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase states-a \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 11: results.md again, then the artifact guard"
+        id: guard11
+        if: ${{ always() && steps.states_a.outcome != 'skipped' }}
+        timeout-minutes: 5
+        run: |
+          # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-11-states-a"
+        if: ${{ always() && steps.guard11.outcome == 'success' }}
+        timeout-minutes: 10
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-11-states-a
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      # swap: Windows' entry first, TUR's second, then one native start (native0b took 2.3 minutes on that host);
+      # 15 covers native0b's safety net (about 11 minutes) and the 3 the phase keeps to end itself, as native0c.
+      - name: "Phase 12, swap: Windows' own entry first, TUR's second, then one native start with native0b's safety net"
+        id: swap
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.swap == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase swap \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 12: results.md again, then the artifact guard"
+        id: guard12
+        if: ${{ always() && steps.swap.outcome != 'skipped' }}
+        timeout-minutes: 5
+        run: |
+          # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-12-swap"
+        if: ${{ always() && steps.guard12.outcome == 'success' }}
+        timeout-minutes: 10
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-12-swap
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 13, states-b: states again, the same code, with Windows' own entry first"
+        id: states_b
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.states_b == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 30
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase states-b \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 13: results.md again, then the artifact guard"
+        id: guard13
+        if: ${{ always() && steps.states_b.outcome != 'skipped' }}
+        timeout-minutes: 5
+        run: |
+          # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-13-states-b"
+        if: ${{ always() && steps.guard13.outcome == 'success' }}
+        timeout-minutes: 10
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-13-states-b
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      # locked-guest: one protected guest start (32.7 s to the agent on that host), the lock, at most 120 s of
+      # power button, then shutdown (1271, then /f, at most 300 s), the discard: about 4 to 5 minutes, worst 9; 12.
+      - name: "Phase 14, locked-guest: a guest at its lock screen closed by the ACPI power button"
+        id: locked_guest
+        if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.locked_guest == 'yes' && steps.install.outputs.installed == 'yes' }}
+        timeout-minutes: 12
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u "$DR_CI/experiment.py" --phase locked-guest \
+            --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
+            --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
+            --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
+
+      - name: "Evidence 14: results.md again, then the artifact guard"
+        id: guard14
+        if: ${{ always() && steps.locked_guest.outcome != 'skipped' }}
+        timeout-minutes: 5
+        run: |
+          # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out" || true
+          python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
+          python3 "$DR_CI/artifact-guard.py" "$WORK/out"
+
+      - name: "Upload: exp-dualrun-14-locked-guest"
+        if: ${{ always() && steps.guard14.outcome == 'success' }}
+        timeout-minutes: 10
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: exp-dualrun-14-locked-guest
+          path: ${{ env.WORK }}/out/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: "Phase 15, final: Windows' disk check, chkdsk, boot records, the boot partition and boot drivers against before"
         id: final
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.final == 'yes' && steps.install.outputs.installed == 'yes' }}
         timeout-minutes: 10
@@ -613,8 +751,8 @@ jobs:
             --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
             --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
 
-      - name: "Evidence 11: results.md again, then the artifact guard"
-        id: guard11
+      - name: "Evidence 15: results.md again, then the artifact guard"
+        id: guard15
         if: ${{ always() && steps.final.outcome != 'skipped' }}
         run: |
           # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
@@ -622,16 +760,16 @@ jobs:
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
-      - name: "Upload: exp-dualrun-11-final"
-        if: ${{ always() && steps.guard11.outcome == 'success' }}
+      - name: "Upload: exp-dualrun-15-final"
+        if: ${{ always() && steps.guard15.outcome == 'success' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: exp-dualrun-11-final
+          name: exp-dualrun-15-final
           path: ${{ env.WORK }}/out/
           if-no-files-found: warn
           overwrite: true
 
-      - name: "Phase 12, guest-hv-basic: (not in the default selection) a protected guest session with the basic enlightenment set"
+      - name: "Phase 16, guest-hv-basic: (not in the default selection) a protected guest session with the basic enlightenment set"
         id: guest_hv_basic
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.guest_hv_basic == 'yes' && steps.install.outputs.installed == 'yes' }}
         timeout-minutes: 8
@@ -643,8 +781,8 @@ jobs:
             --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
             --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
 
-      - name: "Evidence 12: results.md again, then the artifact guard"
-        id: guard12
+      - name: "Evidence 16: results.md again, then the artifact guard"
+        id: guard16
         if: ${{ always() && steps.guest_hv_basic.outcome != 'skipped' }}
         run: |
           # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
@@ -652,16 +790,16 @@ jobs:
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
-      - name: "Upload: exp-dualrun-12-guest-hv-basic"
-        if: ${{ always() && steps.guard12.outcome == 'success' }}
+      - name: "Upload: exp-dualrun-16-guest-hv-basic"
+        if: ${{ always() && steps.guard16.outcome == 'success' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: exp-dualrun-12-guest-hv-basic
+          name: exp-dualrun-16-guest-hv-basic
           path: ${{ env.WORK }}/out/
           if-no-files-found: warn
           overwrite: true
 
-      - name: "Phase 13, guest-hv-full: (not in the default selection) a protected guest session with the full set and Hyper-V's memory device"
+      - name: "Phase 17, guest-hv-full: (not in the default selection) a protected guest session with the full set and Hyper-V's memory device"
         id: guest_hv_full
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.guest_hv_full == 'yes' && steps.install.outputs.installed == 'yes' }}
         timeout-minutes: 8
@@ -673,8 +811,8 @@ jobs:
             --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
             --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
 
-      - name: "Evidence 13: results.md again, then the artifact guard"
-        id: guard13
+      - name: "Evidence 17: results.md again, then the artifact guard"
+        id: guard17
         if: ${{ always() && steps.guest_hv_full.outcome != 'skipped' }}
         run: |
           # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
@@ -682,16 +820,16 @@ jobs:
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
-      - name: "Upload: exp-dualrun-13-guest-hv-full"
-        if: ${{ always() && steps.guard13.outcome == 'success' }}
+      - name: "Upload: exp-dualrun-17-guest-hv-full"
+        if: ${{ always() && steps.guard17.outcome == 'success' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: exp-dualrun-13-guest-hv-full
+          name: exp-dualrun-17-guest-hv-full
           path: ${{ env.WORK }}/out/
           if-no-files-found: warn
           overwrite: true
 
-      - name: "Phase 14, controller: (not in the default selection) AHCI, and Secure Boot enforced, on layers"
+      - name: "Phase 18, controller: (not in the default selection) AHCI, and Secure Boot enforced, on layers"
         id: controller
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.controller == 'yes' && steps.install.outputs.installed == 'yes' }}
         timeout-minutes: 12
@@ -703,8 +841,8 @@ jobs:
             --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
             --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES"
 
-      - name: "Evidence 14: results.md again, then the artifact guard"
-        id: guard14
+      - name: "Evidence 18: results.md again, then the artifact guard"
+        id: guard18
         if: ${{ always() && steps.controller.outcome != 'skipped' }}
         run: |
           # A file root wrote under OUT must not stop the guard (it reads and may delete every file).
@@ -712,11 +850,11 @@ jobs:
           python3 "$DR_CI/summary.py" "$WORK/out" || echo "results.md could not be regenerated"
           python3 "$DR_CI/artifact-guard.py" "$WORK/out"
 
-      - name: "Upload: exp-dualrun-14-controller"
-        if: ${{ always() && steps.guard14.outcome == 'success' }}
+      - name: "Upload: exp-dualrun-18-controller"
+        if: ${{ always() && steps.guard18.outcome == 'success' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: exp-dualrun-14-controller
+          name: exp-dualrun-18-controller
           path: ${{ env.WORK }}/out/
           if-no-files-found: warn
           overwrite: true
