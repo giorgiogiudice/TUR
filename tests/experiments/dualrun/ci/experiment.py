@@ -1518,10 +1518,10 @@ class Experiment:
 
     def keep_bootstat(self, name: str, data: bytes | None) -> dict | None:
         """BOOTSTAT.DAT, Windows' boot status log on its boot partition (65,536 bytes in run 48649937193), kept for
-        this snapshot as a JSON file TUR writes (boot-state/NN-<after>-bootstat.json): its size and SHA-256, its
-        non-zero runs as hexadecimal, and the byte ranges changed since the previous snapshot. Not as the file
-        itself: the artifact guard removes every `.dat` file, as it removes event logs, whose content the harness
-        keeps as JSON too. No BCD hive and nothing else of the partition is kept."""
+        this snapshot as a JSON file TUR writes (boot-state/NN-<after>-bootstat.json): its size and SHA-256, where
+        its non-zero runs are and how long (offsets and lengths only), and the byte ranges changed since the
+        previous snapshot. Never its content: nothing of Windows' disk is uploaded, in any encoding (the artifact
+        guard removes every `.dat` file for that reason). No BCD hive and nothing else of the partition is kept."""
         if data is None:
             return None
         runs, at = [], 0
@@ -1532,7 +1532,7 @@ class Experiment:
             end = at
             while end < len(data) and (data[end] != 0 or any(data[end:end + 16])):
                 end += 1
-            runs.append({"offset": at, "hex": data[at:end].hex()})
+            runs.append({"offset": at, "bytes": end - at})
             at = end
         previous_path = self.vm / "bootstat-previous.bin"
         changed = None

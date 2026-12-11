@@ -3767,15 +3767,13 @@ phase in it). Arm A's default selection is unchanged.
   after it renumbered 15 to 18.
 
 **Deviations from 5.22, and why.**
-1. **`BOOTSTAT.DAT` is not kept as the file**: the artifact guard deletes
-   every `.dat` file (`ci/artifact-guard.py`, `EXTENSIONS`). It is kept as
-   a JSON file TUR writes per snapshot (`boot-state/NN-<after>-bootstat.json`:
-   size, SHA-256, its non-zero runs as hexadecimal, the byte ranges changed
-   since the previous snapshot), as event logs are kept as JSON. It is
-   Windows' boot status data (65,536 bytes in run 48649937193), not a
-   program, and holds no secret; whether keeping its bytes in that form is
-   within the guard's intent is the lead's call before the run (dropping
-   the `nonzero_runs` field is a one-line change).
+1. **`BOOTSTAT.DAT` is not kept, in any form**: the artifact guard deletes
+   every `.dat` file, and nothing of Windows' disk is uploaded in any
+   encoding. Per snapshot the harness writes a JSON file of its own with
+   the file's size, its SHA-256, where its non-zero runs are and how long
+   (offsets and lengths, no content) and the byte ranges changed since the
+   previous snapshot. (The first implementation kept the non-zero runs as
+   hexadecimal; the lead removed that before the run.)
 2. **The key press can change how a start ends**: if the agent answers
    after it, the start is ended as asked (`shutdown`, then 1271 and `/f` if
    locked) instead of by the power button. That is how the forced shutdown
