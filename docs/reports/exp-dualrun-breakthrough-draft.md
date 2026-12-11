@@ -4,16 +4,18 @@
 A proposal for the owner, not part of the site. **The owner decides whether
 it goes on the page at all.** Nothing below is published until then.
 
-What the result is: in three CI runs (48592965021, 48619184277 and
-48649937193, 10 December 2026), a Windows 11 installed on one virtual
-machine configuration (standing in for a PC) was started from the same
-disk as TUR's guest, through TUR's view of the disk with TUR's own
-partition hidden, and then started by itself again: eleven round trips in
-all, ten of them the plan registered before measuring (run twice), with no
-repair in either direction and with Windows' own checks clean. The
-check-list refused a real Fast Startup shutdown and a real hibernation, in
-two runs. The third run also found a risk: Windows moved TUR's own boot
-entry from first to third in the virtual PC's firmware.
+What the result is: in four CI runs (48592965021, 48619184277,
+48649937193 and 48674813843, 10 and 11 December 2026), a Windows 11
+installed on one virtual machine configuration (standing in for a PC) was
+started from the same disk as TUR's guest, through TUR's view of the disk
+with TUR's own partition hidden, and then started by itself again: sixteen
+round trips in all, fifteen of them the plan registered before measuring
+(run three times), with no repair in either direction and with Windows'
+own checks clean. The check-list refused a real Fast Startup shutdown and
+a real hibernation. The third run found a risk: Windows moved TUR's own
+boot entry from first to third in the virtual PC's firmware. The fourth
+tested a remedy, which held for five round trips, and found a new open
+point.
 
 What it is not: **a virtual-machine result** (both "PC" and guest are
 QEMU/KVM virtual machines on a CI runner; nothing was run on a real
@@ -28,9 +30,9 @@ QEMU/KVM). What is new is narrower: the safety checks around it, measured.
 Placement, if the owner wants it: a dated section like "Re-hosting", after
 it and before "5. A system that heals itself", with no row in the table at
 the top (it is not one of the five bets; it serves "Every application, one
-desktop"). Every number is from runs 48592965021, 48619184277 and
-48649937193 and [the report](exp-dualrun-1.md), sections "Prior art", 5.12
-to 5.19.
+desktop"). Every number is from runs 48592965021, 48619184277,
+48649937193 and 48674813843 and [the report](exp-dualrun-1.md), sections
+"Prior art", 5.12 to 5.22.
 
 ---
 
@@ -57,13 +59,13 @@ What was shown ([report](reports/exp-dualrun-1.md)), in virtual machines
 on a CI server:
 
 - **Windows started as TUR's guest from the same disk, and by itself
-  again, eleven times.** Microsoft's Windows 11 Enterprise evaluation was
+  again, sixteen times.** Microsoft's Windows 11 Enterprise evaluation was
   installed unattended on a virtual "PC" (its own firmware, identity, TPM
   and NVMe disk). The same disk then started directly as TUR's guest: with
   another machine identity, and with the PC's identity carried over; with
   its own TPM, and without one; shut down from inside and with the power
   button. After every guest session Windows started by itself again, as
-  fast as before or faster. All 22 starts of the round trips reached
+  fast as before or faster. All 32 starts of the round trips reached
   TUR's test agent.
 - **Nothing was damaged that Windows' own checks could see.** Windows'
   disk check was clean in every guest session and at the end, and
@@ -71,30 +73,47 @@ on a CI server:
   "PC"; drive letters and labels the same on both sides; TUR's partition
   byte for byte unchanged after every session; Windows wrote nothing
   outside its own partitions in any session where that was counted. In the
-  third run the screen was also read about every five seconds from the
-  beginning of every start: no sample showed a repair or recovery screen.
+  third and fourth runs the screen was also read about every five seconds
+  from the beginning of every start: no sample showed a repair or recovery
+  screen.
 - **The boot partition, checked after every start**: Windows changes the
   same three boot files on every start, guest or not, and nothing else.
 - **The check-list said no when it must.** After a real Fast Startup
   shutdown and after a real hibernation it refused, by two independent
-  signs, in both runs that tried. Started anyway on a throw-away layer,
+  signs (the hibernation in three runs, the Fast Startup shutdown in the
+  two runs where Windows completed one). Started anyway on a throw-away layer,
   Windows discarded its saved session, which is exactly what the refusal
   prevents; because the layer was thrown away, Windows then resumed its
   saved session by itself as if nothing had happened.
 
-**A risk the experiment found, and what is proposed.** On a computer with
-TUR and Windows, TUR's boot entry is normally first in the firmware's boot
-order, so the computer starts TUR. The third run wrote such an entry into
-the virtual PC's firmware. A start of Windows by itself left it alone. But
-after the first two round trips Windows had written two entries of its own
-ahead of it, and from then on the virtual PC started Windows, not the
-entry that stood for TUR. The likely reason, inferred and not shown: the
-guest had a firmware store of its own that did not match the PC's, and
-Windows "corrected" whichever one it found different. The proposed remedy
-is to give the guest a copy of the PC's own boot entries and to start
-Windows in it through a one-time boot choice that does not change the boot
-order. It is a proposal, not yet built or measured, and it is tested
-first in virtual machines.
+**A risk the experiment found, a remedy that held once, and a new open
+point.** On a computer with TUR and Windows, TUR's boot entry is normally
+first in the firmware's boot order, so the computer starts TUR. The third
+run wrote such an entry into the virtual PC's firmware. A start of Windows
+by itself left it alone. But after the first two round trips Windows had
+written two entries of its own ahead of it, and from then on the virtual
+PC started Windows, not the entry that stood for TUR. The likely reason,
+inferred and not shown: the guest had a firmware store of its own that
+did not match the PC's, and Windows wrote its own entry into whichever
+store lacked it where it expected it.
+
+The fourth run tested a remedy: the guest gets a copy of the PC's own boot
+entries before every start, and Windows is started in it through a
+one-time boot choice (`BootNext`) that does not change the boot order. In
+that run TUR's entry **stayed first through five round trips and every
+later start, and Windows wrote nothing into the PC's firmware.** That is a
+measured result in virtual machines, once, with an entry that stands in
+for TUR's but points at Windows' own boot manager; it is not yet shown for
+a real TUR entry or a real PC.
+
+The same run found something new and unexplained: with every start of the
+virtual PC going through that stand-in entry, Windows' Fast Startup
+shutdown never finished, and Windows resumed from hibernation but then
+stalled. In the two earlier runs, where the PC started through Windows'
+own entry, both worked. But the fourth run also ran on a different kind
+of server processor, so the entry and the server cannot be told apart
+yet; the next run is designed to separate them. Until then the remedy is
+not recommended.
 
 **Limits, plainly.**
 
@@ -105,12 +124,15 @@ first in virtual machines.
 - The evaluation copy of Windows was never activated, so this says nothing
   about what a change of machine identity does to activation on a real,
   activated Windows. No BitLocker was involved; Secure Boot was off.
-- Until the remedy above is shown to work, starting Windows inside TUR may
-  change which system the computer starts by default.
-- After a resume from hibernation, Windows was locked and refused to shut
-  down when asked, and it did not obey the power button either; it had to
-  be powered off. No guest session had touched the disk since. Why the
-  power button was not obeyed is not known.
+- Without the remedy, starting Windows inside TUR changed which system the
+  virtual PC started by default; with it, it did not, once, in virtual
+  machines.
+- The Fast Startup and hibernation failures of the fourth run are not
+  explained (see above).
+- After a resume from hibernation in the third run, Windows was locked and
+  refused to shut down when asked, and it did not obey the power button
+  either; it had to be powered off. No guest session had touched the disk
+  since. Why the power button was not obeyed is not known.
 - Carrying the PC's identity into the guest reached Windows as intended;
   it spared Windows only a pair of devices it would otherwise add once.
 - Faults injected into a running guest, keeping a protected session, and
@@ -118,5 +140,7 @@ first in virtual machines.
 - Not in TUR's image, and not offered to anyone, before the legal review
   and before it has passed on real hardware.
 
-**Next.** Build and measure the mirrored boot entries, then injected
-faults, keeping and undoing protected sessions, and the owner's own PC.
+**Next.** Separate the cause of the Fast Startup and hibernation failures,
+then test the remedy with an entry that does not point at Windows' own
+file, then injected faults, keeping and undoing protected sessions, and
+the owner's own PC.
