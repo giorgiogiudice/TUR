@@ -1,0 +1,477 @@
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+#
+# Research spike `windiff` (docs/reports/exp-windiff-1.md): can a machine
+# find and close the differences between Wine and Windows by itself?
+#
+# Small test programs (tests/experiments/windiff/checks, C, built once with
+# mingw-w64) print what the public Windows API did, one JSON line per
+# check. The same binaries run
+#   - on GitHub's hosted Windows machine (real Windows, the oracle; allowed
+#     for testing by the ADR-0015 amendment of 12 November 2026),
+#   - under Fedora 45's Wine in a Fedora 45 container (the Wine TUR ships),
+#   - under Wine's master branch built here, before and after the fix queue
+#     in tests/experiments/windiff/wine-patches.
+# diff.py then classes every check per Wine: same, different, crash,
+# missing export, timeout; the triage file says which differences are
+# already recorded upstream.
+#
+# Windows is observed only as a black box through its documented API. No
+# Microsoft binary is downloaded, copied or kept: the Windows job runs
+# programs built here and uploads only the text they print.
+#
+# Every job is green when it produced its evidence; a difference from
+# Windows is a finding in the report, not a failed job.
+name: exp-windiff
+
+# Started by hand only (AGENTS.md: heavy jobs run by manual dispatch, one
+# at a time).
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Comma-separated programs or program.group names (empty: all)"
+        required: false
+        default: ""
+      scope:
+        description: "reduced: Windows, Fedora's Wine and the harvest; full: also Wine master, the fix queue and its tests on Windows"
+        type: choice
+        options:
+          - reduced
+          - full
+        default: reduced
+      queue:
+        description: "With scope full: all applies the fix queue (wine-patches/series); none measures Wine master alone"
+        type: choice
+        options:
+          - all
+          - none
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exp-windiff-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Fedora 45's container image, by digest (tag 45 on 13 November 2026); the
+  # same pin as windows-drivers.yml.
+  FEDORA_IMAGE: registry.fedoraproject.org/fedora:45@sha256:fa773d10382c082ff2cccaf7982a5c162f11f296f91274b994357f2d3d473770
+  WINDIFF_ONLY: ${{ github.event.inputs.only }}
+  WINDIFF_QUEUE: ${{ github.event.inputs.queue }}
+
+jobs:
+  build:
+    name: Check programs (mingw-w64)
+    runs-on: ubuntu-24.04
+    # About 1 minute (run 48320467667: 42 s).
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Build in Fedora 45
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/bin:/out" "$FEDORA_IMAGE" bash -c '
+            dnf -y --setopt=install_weak_deps=False install mingw64-gcc mingw64-binutils mingw64-headers mingw64-crt >/out/dnf.log 2>&1 ||
+              { tail -n 40 /out/dnf.log; exit 1; }
+            bash /src/tests/experiments/windiff/checks/build.sh /out; status=$?
+            chmod -R a+rwX /out; exit $status'
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windiff-bin
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
+
+  windows:
+    name: Windows (the oracle)
+    needs: build
+    runs-on: windows-latest
+    # About 2 minutes (run 48320467667: 1 min 39 s); the step's limit leaves
+    # time to upload what was measured.
+    timeout-minutes: 20
+    steps:
+      # Only this experiment's directory, and by hand: the repository holds
+      # a file name Windows cannot create (a device-manager fixture with ':'
+      # in it, issue 130), and git on Windows refuses the whole checkout
+      # over it, sparse or not, unless core.protectNTFS is off. The file is
+      # never written: it is outside the sparse set. Same as exp-wincli.yml.
+      - name: Check out this experiment's directory only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git config core.protectNTFS false
+          git config core.autocrlf false
+          git sparse-checkout set tests/experiments/windiff
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${auth}" fetch -q --depth=1 --filter=blob:none origin "${GITHUB_SHA}"
+          git -c "http.https://github.com/.extraheader=${auth}" checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+          ls tests/experiments/windiff
+
+      # By name: the artifact's files land directly in path (manifest.txt
+      # at its top, as run.py expects).
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windiff-bin
+          path: ${{ runner.temp }}/bin
+
+      - name: Which Windows this is
+        shell: pwsh
+        run: |
+          $ev = "$env:RUNNER_TEMP\evidence"
+          New-Item -ItemType Directory -Force $ev | Out-Null
+          $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          $fs = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
+          $lines = @(
+            "runner image: $env:ImageOS $env:ImageVersion",
+            "product: $($cv.ProductName)",
+            "display version: $($cv.DisplayVersion)",
+            "build: $($cv.CurrentBuildNumber).$($cv.UBR)",
+            "edition: $($cv.EditionID) ($($cv.InstallationType))",
+            "ver: $((cmd /c ver | Out-String).Trim())",
+            "file system of C: $((Get-Volume -DriveLetter C).FileSystem)",
+            "8.3 names: $((fsutil 8dot3name query C: | Out-String).Trim() -replace '\s+', ' ')",
+            "LongPathsEnabled: $($fs.LongPathsEnabled)",
+            "NtfsDisable8dot3NameCreation: $($fs.NtfsDisable8dot3NameCreation)",
+            "code pages: ACP $([System.Text.Encoding]::Default.CodePage), OEM $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP)",
+            "python: $((python --version | Out-String).Trim())"
+          )
+          $lines | Tee-Object "$ev\windows-version.txt"
+          # Keep the antivirus out of the scratch directories: it opens new
+          # files and would change sharing results.
+          try { Add-MpPreference -ExclusionPath 'C:\wd','C:\wdbin' -ErrorAction Stop; "defender exclusion: set" } catch { "defender exclusion: not set ($($_.Exception.Message))" }
+          '### Windows' >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          $lines >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+
+      # Below the job's limit, so that a hang still leaves time to upload
+      # what was measured (run.py rewrites its results after every group).
+      - name: Run the checks on Windows
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $only = @()
+          if ($env:WINDIFF_ONLY) { $only = @('--only', $env:WINDIFF_ONLY) }
+          python -I tests/experiments/windiff/run.py --bin "$env:RUNNER_TEMP\bin" --root 'C:\' `
+            --out "$env:RUNNER_TEMP\evidence\results-windows.json" --label windows @only
+          Compress-Archive -Path "$env:RUNNER_TEMP\evidence\results-windows.json.logs" -DestinationPath "$env:RUNNER_TEMP\evidence\logs-windows.zip"
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\evidence\results-windows.json.logs"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windiff-windows
+          path: ${{ runner.temp }}/evidence/
+
+  wine-fedora:
+    name: Fedora 45's Wine
+    needs: build
+    runs-on: ubuntu-24.04
+    # About 7 minutes (run 48320467667: 6 min 28 s without the console
+    # groups); a console group that hangs costs run.py's --timeout once.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windiff-bin
+          path: ${{ runner.temp }}/wf/bin
+
+      - name: Run the checks under Fedora 45's Wine
+        timeout-minutes: 25
+        run: |
+          docker run --rm -e WINDIFF_ONLY -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/wf:/work" \
+            "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/wine-fedora.sh
+          { echo '### Fedora 45 Wine'; echo '```'; cat "$RUNNER_TEMP/wf/evidence/versions-fedora.txt"; tail -n 1 "$RUNNER_TEMP/wf/evidence/run-fedora.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windiff-wine-fedora
+          path: ${{ runner.temp }}/wf/evidence/
+
+  # Wine master, built here at the pin, before and after the fix queue.
+  # One job does it all: the tree is built once (16 minutes cold in run
+  # 43540505208), the queue is applied to that tree and only what it
+  # touches is rebuilt. Run 43540505208 had a separate job for the tree and
+  # handed it over through the cache; its save took 6 s and wine-master
+  # built everything again (an inference from the times: the logs expired).
+  # The tree and its compiler cache are still saved at the end, for the
+  # next run.
+  wine-master:
+    name: Wine master, before and after the fix queue
+    needs: build
+    if: inputs.scope == 'full'
+    runs-on: ubuntu-24.04
+    # Realistic about 45 minutes, cold: build 16-20, checks 7 (twice), the
+    # queue's two incremental builds and test runs 8, cache save 3-5. The
+    # step's limit leaves time for the uploads and the cache.
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windiff-bin
+          path: ${{ runner.temp }}/wm/bin
+
+      # The unpatched build tree of the pinned Wine and its compiler cache;
+      # an older tree (another pin or build script) still brings ccache.
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: tree
+        with:
+          path: ${{ runner.temp }}/wm/winebuild
+          key: windiff-wine-${{ hashFiles('tests/experiments/windiff/ci/wine-pin.sh', 'tests/experiments/windiff/ci/wine-build.sh') }}
+          restore-keys: windiff-wine-
+
+      - name: Build Wine master, run the checks, apply the fix queue, run them again
+        timeout-minutes: 90
+        run: |
+          mkdir -p "$RUNNER_TEMP/wm"
+          # The step runs with -e: a failing docker run must not skip the
+          # chown and the summary below.
+          status=0
+          docker run --rm --name windiff-wm -e WINDIFF_ONLY -e WINDIFF_QUEUE -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/wm:/work" \
+            "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/wine-master.sh || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/wm" || true
+          cat "$RUNNER_TEMP/wm/evidence/wine-master.md" >> "$GITHUB_STEP_SUMMARY" || true
+          exit $status
+
+      # After a timeout the container would still be running.
+      - name: Stop the container
+        if: always()
+        run: |
+          docker kill windiff-wm 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/wm" || true
+          du -sh "$RUNNER_TEMP/wm/winebuild"/* 2>/dev/null || true
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windiff-wine-master
+          path: |
+            ${{ runner.temp }}/wm/evidence/
+            !${{ runner.temp }}/wm/evidence/winetests/*.exe
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windiff-winetests
+          path: ${{ runner.temp }}/wm/evidence/winetests/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: always() && steps.tree.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        with:
+          path: ${{ runner.temp }}/wm/winebuild
+          key: windiff-wine-${{ hashFiles('tests/experiments/windiff/ci/wine-pin.sh', 'tests/experiments/windiff/ci/wine-build.sh') }}
+
+  winetests-windows:
+    name: The queue's conformance tests on Windows
+    needs: wine-master
+    if: inputs.scope == 'full'
+    runs-on: windows-latest
+    # A few minutes: four of Wine's test programs (kernel32's file, process
+    # and environ tests and ntdll's file test, whole; at most 180 s each)
+    # and the checkout.
+    timeout-minutes: 25
+    steps:
+      # Only this experiment's directory, and by hand: the repository holds
+      # a file name Windows cannot create (a device-manager fixture with ':'
+      # in it, issue 130), and git on Windows refuses the whole checkout
+      # over it, sparse or not, unless core.protectNTFS is off. The file is
+      # never written: it is outside the sparse set. Same as exp-wincli.yml.
+      - name: Check out this experiment's directory only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git config core.protectNTFS false
+          git config core.autocrlf false
+          git sparse-checkout set tests/experiments/windiff
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${auth}" fetch -q --depth=1 --filter=blob:none origin "${GITHUB_SHA}"
+          git -c "http.https://github.com/.extraheader=${auth}" checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+          ls tests/experiments/windiff
+
+      # By name: the artifact's files land directly in path (tests.txt at
+      # its top).
+      # With queue=none there is no such artifact: the next step says so.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        continue-on-error: true
+        with:
+          name: windiff-winetests
+          path: ${{ runner.temp }}/winetests
+
+      - name: Run Wine's test programs (built from the patched tree) on Windows
+        timeout-minutes: 18
+        run: |
+          dir="$(cygpath -u "$RUNNER_TEMP")/winetests"
+          if [ ! -s "$dir/tests.txt" ]; then
+            mkdir -p "$dir"
+            if [ "${WINDIFF_QUEUE:-all}" = none ]; then
+              echo "queue=none: no conformance tests to run." | tee -a "$GITHUB_STEP_SUMMARY" "$dir/none.txt"
+              exit 0
+            fi
+            # queue=all and no test programs: the queue's tests did not build or
+            # wine-master failed before them (its wine-master.md says which).
+            echo "::error::No test programs from wine-master (artifact windiff-winetests missing or without tests.txt) although queue=all" |
+              tee -a "$GITHUB_STEP_SUMMARY" "$dir/none.txt"
+            exit 1
+          fi
+          # Git's coreutils timeout, never Windows' timeout.exe of the same name.
+          tmo=()
+          [ -x /usr/bin/timeout ] && tmo=(/usr/bin/timeout 180)
+          mkdir -p "$dir/cwd"
+          # The runner's own TEMP is an 8.3 short path (C:\Users\RUNNER~1\...). Wine's
+          # test_GetFinalPathNameByHandleW compares a name built from GetTempPath with
+          # the long name Windows returns, so 14 of its assertions failed here in runs
+          # 48367695435, 48452232023 and 48585448430 for that reason alone, two of
+          # them lines the fix queue touches (report section 22.4). The tests get a
+          # temporary folder whose path has no short form.
+          longtmp='C:\windiff-tmp'
+          mkdir -p "$(cygpath -u "$longtmp")"
+          echo "Temporary folder for the tests: $longtmp (the runner's own: ${TEMP:-unset})" | tee "$dir/temp-folder.txt"
+          while read -r exe name file; do
+            [ -n "$exe" ] || continue
+            out="$dir/$exe.$name.windows.txt"
+            # A test program exits with its number of failures, and the step
+            # runs with -e: keep the status instead of stopping the loop.
+            # stdin from /dev/null: the loop reads tests.txt from it.
+            rc=0
+            (cd "$dir/cwd" && TEMP="$longtmp" TMP="$longtmp" "${tmo[@]}" "../$exe" "$name") < /dev/null > "$out" 2>&1 || rc=$?
+            echo "exit status $rc" >> "$out"
+            tail -n 3 "$out" || true
+          done < "$dir/tests.txt"
+          python -I tests/experiments/windiff/winetest_report.py "$(cygpath -w "$dir")" windows > "$dir/report-windows.md"
+          cat "$dir/report-windows.md" >> "$GITHUB_STEP_SUMMARY"
+          rm -f "$dir"/*.exe
+          rm -rf "$dir/cwd" "$(cygpath -u "$longtmp")"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windiff-winetests-windows
+          path: ${{ runner.temp }}/winetests/
+          if-no-files-found: ignore
+
+  # What TUR's real applications hit in Wine. The result depends only on the
+  # harvest scripts, the Wine pin and the application list, so it is kept
+  # and re-published until one of them changes.
+  harvest:
+    name: What real applications hit in Wine
+    runs-on: ubuntu-24.04
+    # About 3 minutes (run 48320467667); installers have their own limits
+    # in ci/harvest.sh.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: kept
+        with:
+          path: ${{ runner.temp }}/hv/evidence/harvest
+          key: windiff-harvest-${{ hashFiles('tests/experiments/windiff/ci/harvest.sh', 'tests/experiments/windiff/harvest.py', 'tests/experiments/windiff/ci/wine-pin.sh', 'tests/experiments/windiff/ci/wine-common.sh', 'tests/windows-runtime/apps.json') }}
+
+      - name: Install, use and inspect the applications
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/hv"
+          # -e: "cmd; status=$?" would never reach the chown when cmd fails.
+          status=0
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/hv:/work" \
+            "$FEDORA_IMAGE" bash /src/tests/experiments/windiff/ci/harvest.sh || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/hv" || true
+          exit $status
+
+      - name: Summary
+        if: always()
+        run: head -c 60000 "$RUNNER_TEMP/hv/evidence/harvest/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windiff-harvest
+          path: ${{ runner.temp }}/hv/evidence/harvest/
+          if-no-files-found: warn
+
+  report:
+    name: Differences from Windows
+    # Runs whatever the others did; jobs the scope skipped simply have no
+    # results, and the comparison leaves their column out.
+    needs: [windows, wine-fedora, wine-master, winetests-windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        continue-on-error: true
+        with:
+          pattern: windiff-*
+          path: ${{ runner.temp }}/art
+
+      - name: Self-test of the comparison scripts
+        continue-on-error: true
+        run: python3 -I tests/experiments/windiff/test_windiff.py
+
+      - name: Compare
+        run: |
+          art="$RUNNER_TEMP/art"; out="$RUNNER_TEMP/report"; mkdir -p "$out"
+          # With a pattern every artifact gets its own directory (there are
+          # always several here: windiff-bin and windiff-windows at least).
+          ls "$art" || true
+          ref="$art/windiff-windows/results-windows.json"
+          [ -s "$ref" ] || { echo "No Windows results: nothing to compare." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+          args=(--ref "windows=$ref")
+          # Fedora's Wine is whatever dnf installed that day; name it by the
+          # version the job recorded.
+          fv="$(sed -n 's/^wine: wine-\([0-9.]*\).*/\1/p' "$art/windiff-wine-fedora/versions-fedora.txt" 2>/dev/null | head -n 1)" || true
+          [ -s "$art/windiff-wine-fedora/results-fedora.json" ] && args+=(--target "fedora-${fv:-unknown}=$art/windiff-wine-fedora/results-fedora.json")
+          [ -s "$art/windiff-wine-master/results-master.json" ] && args+=(--target "master=$art/windiff-wine-master/results-master.json")
+          [ -s "$art/windiff-wine-master/results-patched.json" ] &&
+            args+=(--target "master+queue=$art/windiff-wine-master/results-patched.json" --base master --fixed "master+queue")
+          # The predictions written before the run, judged against the patches
+          # wine-master.sh kept (a patch it left out is not judged).
+          args+=(--predict tests/experiments/windiff/predictions.tsv --kept "$art/windiff-wine-master/patches-kept.txt")
+          python3 -I tests/experiments/windiff/diff.py "${args[@]}" --triage tests/experiments/windiff/triage.tsv --out "$out" > /dev/null
+          # The step runs with -e -o pipefail: a job the scope skipped has no
+          # files, and a failing cat would fail the step after the report was
+          # written (run 48320467667). Only a missing Windows result above, or
+          # diff.py itself failing, may fail it.
+          {
+            echo "Commit: ${GITHUB_SHA} (run ${GITHUB_RUN_ID}, scope ${{ inputs.scope }}, queue ${{ inputs.queue }})"
+            echo
+            cat "$out/summary.md"
+            echo '### Machines'; echo '```'
+            cat "$art/windiff-windows/windows-version.txt" "$art/windiff-wine-fedora/versions-fedora.txt" 2>/dev/null || true
+            cat "$art/windiff-wine-master/wine-version-build.txt" 2>/dev/null || true
+            echo '```'
+            cat "$art/windiff-wine-master/wine-master.md" 2>/dev/null || true
+            cat "$art/windiff-winetests-windows/report-windows.md" 2>/dev/null || true
+          } | tee "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
+          head -c 400000 "$out/differences.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windiff-report
+          path: ${{ runner.temp }}/report/

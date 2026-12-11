@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Order in which ci/wine-master.sh applies the fix queue to Wine master.
+0001-kernelbase-Do-not-delete-the-file-in-MoveFileWithPro.patch
+0002-server-Require-FILE_WRITE_DATA-to-set-the-end-of-a-f.patch
+0003-kernelbase-Treat-an-unterminated-quote-as-the-end-of.patch
+0004-kernelbase-Copy-the-source-s-attributes-in-CopyFile-.patch
+0005-server-Rename-the-other-handles-of-a-file-opened-thr.patch
+0006-ntdll-Look-for-a-variable-again-after-a-name-that-is.patch

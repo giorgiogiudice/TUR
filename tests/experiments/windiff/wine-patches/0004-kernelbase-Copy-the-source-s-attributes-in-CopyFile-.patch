@@ -1,0 +1,187 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+A patch to Wine (https://gitlab.winehq.org/wine/wine), under Wine's licence;
+see README.md and the COPYING.LIB named there. Applied with `git apply`,
+which ignores these lines. Written from what the windiff checks observed on
+Windows through the documented API, from Microsoft's public documentation
+(CopyFile on Microsoft Learn, [MS-FSA] 2.1.5.15.2, the xattr(7) manual
+page) and from Wine's source; see docs/reports/exp-windiff-1.md, sections
+20 and 21 (the first version of this patch failed the loop: section 21).
+
+From fb89fc9bd2b4033ec1b15f2dc2646ad815ad71ee Mon Sep 17 00:00:00 2001
+From: TUR experiment <tur-experiment@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 12:00:00 +0300
+Subject: [PATCH 4/6] kernelbase: Copy the source's attributes in CopyFile, and
+ keep them when only times are set.
+
+CopyFile() gave the copy only FILE_ATTRIBUTE_READONLY of the source, and
+SetFileTime() (and any FileBasicInformation with FileAttributes 0)
+cleared FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_HIDDEN and
+FILE_ATTRIBUTE_SYSTEM of the file. Wine 8.0 still skipped the attributes
+when FileAttributes was 0; SetFileAttributesW() relies on that and adds
+FILE_ATTRIBUTE_NORMAL "to make sure it's not zero".
+
+A third fault kept FILE_ATTRIBUTE_HIDDEN from reaching the copy: a file
+that is read-only could not be given FILE_ATTRIBUTE_HIDDEN or
+FILE_ATTRIBUTE_SYSTEM at all. Both live in a user extended attribute,
+and Linux changes user extended attributes only while the file may be
+written (xattr(7)); fd_set_file_info() removes the write permission
+first and then sets the attribute, and NtCreateFile() sets it on a file
+the server has already created read-only. The write was refused
+(EACCES) and only logged, so SetFileAttributes(READONLY | HIDDEN) gave
+0x21 and so did the copy. Now the file's owner gets write permission
+back for the change of the extended attribute only.
+
+Windows (Server 2025, observed by the windiff check programs) gives a
+copy of a read-only hidden source both attributes (0x23), after a
+SetFileTime() on the source, and keeps READONLY | HIDDEN | SYSTEM when
+all three are set at once (0x7). Sources: CopyFile's documentation on
+Microsoft Learn ("File attributes for the existing file are copied to
+the new file"); [MS-FSA] 2.1.5.15.2 FileBasicInformation, which changes
+the attributes only "If InputBuffer.FileAttributes != 0" and names the
+attributes that can be set; the xattr(7) manual page ("write permission
+is required to change" an extended user attribute); Wine's own source.
+---
+ dlls/kernel32/tests/file.c | 48 ++++++++++++++++++++++++++++++++++++++
+ dlls/kernelbase/file.c     |  7 ++++--
+ dlls/ntdll/unix/file.c     | 30 ++++++++++++++++++++++--
+ 3 files changed, 81 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/kernel32/tests/file.c b/dlls/kernel32/tests/file.c
+index d7164c2..b2bf134 100644
+--- a/dlls/kernel32/tests/file.c
++++ b/dlls/kernel32/tests/file.c
+@@ -1245,6 +1245,53 @@ static void test_CopyFileEx(void)
+     ok(!ret, "DeleteFileA unexpectedly succeeded\n");
+ }
+ 
++static void test_CopyFile_attributes(void)
++{
++    static const DWORD mask = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN;
++    char temp_path[MAX_PATH], source[MAX_PATH], dest[MAX_PATH];
++    FILETIME ft;
++    HANDLE file;
++    DWORD attrs;
++    BOOL ret;
++
++    GetTempPathA(sizeof(temp_path), temp_path);
++    ret = GetTempFileNameA(temp_path, "cfa", 0, source) != 0;
++    ok(ret, "GetTempFileNameA failed, error %lu\n", GetLastError());
++    ret = GetTempFileNameA(temp_path, "cfa", 0, dest) != 0;
++    ok(ret, "GetTempFileNameA failed, error %lu\n", GetLastError());
++    ret = DeleteFileA(dest);
++    ok(ret, "DeleteFileA failed, error %lu\n", GetLastError());
++
++    ret = SetFileAttributesA(source, mask);
++    ok(ret, "SetFileAttributesA failed, error %lu\n", GetLastError());
++    attrs = GetFileAttributesA(source);
++    ok(attrs != INVALID_FILE_ATTRIBUTES && (attrs & mask) == mask, "source has attributes %#lx after SetFileAttributesA\n", attrs);
++
++    /* The copy gets the attributes of the source, not only FILE_ATTRIBUTE_READONLY. */
++    ret = CopyFileA(source, dest, TRUE);
++    ok(ret, "CopyFileA failed, error %lu\n", GetLastError());
++    attrs = GetFileAttributesA(dest);
++    ok(attrs != INVALID_FILE_ATTRIBUTES && (attrs & mask) == mask, "copy has attributes %#lx\n", attrs);
++    SetFileAttributesA(dest, FILE_ATTRIBUTE_NORMAL);
++    DeleteFileA(dest);
++
++    /* Setting only a time through FileBasicInformation (FileAttributes 0) keeps the attributes. */
++    file = CreateFileA(source, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                       NULL, OPEN_EXISTING, 0, 0);
++    ok(file != INVALID_HANDLE_VALUE, "CreateFileA failed, error %lu\n", GetLastError());
++    ft.dwHighDateTime = 0x01c08d95;
++    ft.dwLowDateTime = 0xc7512000;
++    ret = SetFileTime(file, NULL, NULL, &ft);
++    ok(ret, "SetFileTime failed, error %lu\n", GetLastError());
++    CloseHandle(file);
++    attrs = GetFileAttributesA(source);
++    ok(attrs != INVALID_FILE_ATTRIBUTES && (attrs & mask) == mask, "source has attributes %#lx\n", attrs);
++
++    SetFileAttributesA(source, FILE_ATTRIBUTE_NORMAL);
++    ret = DeleteFileA(source);
++    ok(ret, "DeleteFileA failed, error %lu\n", GetLastError());
++}
++
+ /*
+  *   Debugging routine to dump a buffer in a hexdump-like fashion.
+  */
+@@ -7112,6 +7159,7 @@ START_TEST(file)
+     test_CopyFileW();
+     test_CopyFile2();
+     test_CopyFileEx();
++    test_CopyFile_attributes();
+     test_CreateFile();
+     test_CreateFileA();
+     test_CreateFileW();
+diff --git a/dlls/kernelbase/file.c b/dlls/kernelbase/file.c
+index f2f4c41..0ccd50f 100644
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -599,8 +599,11 @@ static BOOL copy_file( const WCHAR *source, const WCHAR *dest, COPYFILE2_EXTENDE
+     }
+     ret = TRUE;
+ done:
+-    /* Maintain the timestamp of source file to destination file and read-only attribute */
+-    info.FileAttributes &= FILE_ATTRIBUTE_READONLY;
++    /* Maintain the timestamp of source file to destination file, and the attributes
++     * of the source that NtSetInformationFile() can set */
++    info.FileAttributes &= FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
++                           FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_OFFLINE |
++                           FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+     NtSetInformationFile( h2, &io, &info, sizeof(info), FileBasicInformation );
+     HeapFree( GetProcessHeap(), 0, buffer );
+     CloseHandle( h1 );
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index d99a9a1..7bdd12c 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -1411,7 +1411,7 @@ static int fd_get_file_info( HANDLE handle, int fd, unsigned int options,
+ }
+ 
+ 
+-static int fd_set_dos_attrib( int fd, UINT attr, BOOL force_set )
++static int fd_write_dos_attrib( int fd, UINT attr, BOOL force_set )
+ {
+     /* we only store the HIDDEN and SYSTEM attributes */
+     attr &= XATTR_ATTRIBS_MASK;
+@@ -1428,6 +1428,31 @@ static int fd_set_dos_attrib( int fd, UINT attr, BOOL force_set )
+ }
+ 
+ 
++static int fd_set_dos_attrib( int fd, UINT attr, BOOL force_set )
++{
++    struct stat st;
++    int ret, err;
++
++    ret = fd_write_dos_attrib( fd, attr, force_set );
++    /* user extended attributes can only be changed while the file may be written
++     * (xattr(7)): a file that is read-only, because FILE_ATTRIBUTE_READONLY was set
++     * just before or when it was created, gets its owner's write permission back for
++     * the change, or FILE_ATTRIBUTE_HIDDEN and FILE_ATTRIBUTE_SYSTEM would be lost */
++    if (ret == -1 && errno == EACCES)
++    {
++        err = errno;
++        if (!fstat( fd, &st ) && !(st.st_mode & S_IWUSR) && !fchmod( fd, st.st_mode | S_IWUSR ))
++        {
++            ret = fd_write_dos_attrib( fd, attr, force_set );
++            err = errno;
++            fchmod( fd, st.st_mode );
++        }
++        errno = err;
++    }
++    return ret;
++}
++
++
+ /* set the stat info and file attributes for a file (by file descriptor) */
+ static NTSTATUS fd_set_file_info( int fd, UINT attr, BOOL force_set_xattr )
+ {
+@@ -4912,7 +4937,8 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
+             if (atime.QuadPart || mtime.QuadPart)
+                 status = set_file_times( fd, &mtime, &atime );
+ 
+-            if (status == STATUS_SUCCESS)
++            /* zero attributes leave the attributes unchanged */
++            if (status == STATUS_SUCCESS && info->FileAttributes)
+                 status = fd_set_file_info( fd, info->FileAttributes,
+                                            unix_name && is_hidden_file( unix_name ));
+ 
