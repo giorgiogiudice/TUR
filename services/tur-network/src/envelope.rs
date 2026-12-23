@@ -13,14 +13,22 @@
 //! kind keeps a statement made for one purpose from being used for another. A
 //! kind consists of lowercase letters, digits and hyphens only, so the zero
 //! byte after it is always the first one and the two can never run together.
+//!
+//! The signer is a public key. A statement of a node is opened with
+//! [`Envelope::open`] and one of a site with [`Envelope::open_site`]; each
+//! gives the key back as what the caller expects, to be compared with the
+//! node or site the statement is about.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::{NetworkCode, NetworkError};
+use crate::content::ContentId;
 use crate::encoding::{hex_decode_array, hex_encode};
 use crate::files::place;
-use crate::identity::{NodeId, NodeSecret, verify};
+use crate::identity::{NodeId, NodeSecret};
+use crate::keys::{PublicKey, SigningKey};
+use crate::site::{SiteId, SiteSecret};
 
 /// The version of the container.
 pub const ENVELOPE_VERSION: u32 = 1;
@@ -39,12 +47,12 @@ pub struct Envelope {
     v: u32,
     kind: String,
     payload: String,
-    signer: NodeId,
+    signer: PublicKey,
     sig: String,
 }
 
 impl Envelope {
-    /// Signs a statement of this kind.
+    /// Signs a statement of this kind with the key of a node.
     ///
     /// # Errors
     ///
@@ -58,6 +66,27 @@ impl Envelope {
         kind: &str,
         statement: &T,
     ) -> Result<Envelope, NetworkError> {
+        Envelope::seal_with(secret.key(), kind, statement)
+    }
+
+    /// Signs a statement of this kind with the key of a site.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Envelope::seal`].
+    pub fn seal_site<T: Serialize>(
+        secret: &SiteSecret,
+        kind: &str,
+        statement: &T,
+    ) -> Result<Envelope, NetworkError> {
+        Envelope::seal_with(secret.key(), kind, statement)
+    }
+
+    fn seal_with<T: Serialize>(
+        key: &SigningKey,
+        kind: &str,
+        statement: &T,
+    ) -> Result<Envelope, NetworkError> {
         check_kind(kind)?;
         let payload = serde_json::to_string(statement).map_err(|error| {
             NetworkError::new(
@@ -66,18 +95,18 @@ impl Envelope {
             )
         })?;
         check_size(&payload)?;
-        let sig = hex_encode(&secret.sign(&signed_bytes(kind, &payload)));
+        let sig = hex_encode(&key.sign(&signed_bytes(kind, &payload)));
         Ok(Envelope {
             v: ENVELOPE_VERSION,
             kind: kind.to_owned(),
             payload,
-            signer: secret.node_id(),
+            signer: *key.public(),
             sig,
         })
     }
 
-    /// Verifies the envelope and parses the statement in it. Returns the node
-    /// that signed it and the statement.
+    /// Verifies the envelope and parses the statement of a node in it. Returns
+    /// the node that signed it and the statement.
     ///
     /// Whether that node may make the statement is for the caller to decide.
     ///
@@ -91,6 +120,27 @@ impl Envelope {
         &self,
         expected_kind: &str,
     ) -> Result<(NodeId, T), NetworkError> {
+        let (signer, statement) = self.open_any(expected_kind)?;
+        Ok((NodeId::from_bytes(*signer.as_bytes()), statement))
+    }
+
+    /// As [`Envelope::open`], for the statement of a site.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Envelope::open`].
+    pub fn open_site<T: DeserializeOwned>(
+        &self,
+        expected_kind: &str,
+    ) -> Result<(SiteId, T), NetworkError> {
+        let (signer, statement) = self.open_any(expected_kind)?;
+        Ok((SiteId::from_bytes(*signer.as_bytes()), statement))
+    }
+
+    fn open_any<T: DeserializeOwned>(
+        &self,
+        expected_kind: &str,
+    ) -> Result<(PublicKey, T), NetworkError> {
         if self.v != ENVELOPE_VERSION {
             return Err(NetworkError::new(
                 NetworkCode::EnvelopeInvalid,
@@ -112,10 +162,10 @@ impl Envelope {
             )
         })?;
         let signed = signed_bytes(&self.kind, &self.payload);
-        if !verify(&self.signer, &signed, &signature) {
+        if !self.signer.verifies(&signed, &signature) {
             return Err(NetworkError::new(
                 NetworkCode::EnvelopeSignature,
-                format!("the signature is not one of node {}", self.signer),
+                format!("the signature is not one of key {}", self.signer),
             ));
         }
         let statement: T = serde_json::from_str(&self.payload).map_err(|error| {
@@ -132,9 +182,24 @@ impl Envelope {
         &self.kind
     }
 
-    /// The signer the envelope names. Not verified.
+    /// The node the envelope names as its signer. Not verified.
     pub fn claimed_signer(&self) -> NodeId {
-        self.signer
+        NodeId::from_bytes(*self.signer.as_bytes())
+    }
+
+    /// The identifier of exactly this signed statement, for another statement
+    /// to refer to.
+    ///
+    /// It is made of what was signed, the public key and the signature, not of
+    /// the envelope's JSON. An envelope is written anew each time it is
+    /// passed on inside another message, and two programs may escape the same
+    /// text differently.
+    pub fn id(&self) -> ContentId {
+        let mut bytes = signed_bytes(&self.kind, &self.payload);
+        bytes.push(0);
+        bytes.extend_from_slice(self.signer.as_bytes());
+        bytes.extend_from_slice(self.sig.as_bytes());
+        ContentId::of(&bytes)
     }
 }
 
@@ -232,7 +297,7 @@ mod tests {
     #[test]
     fn another_signer_is_refused() {
         let mut envelope = sealed();
-        envelope.signer = secret(2).node_id();
+        envelope.signer = *secret(2).key().public();
         assert_eq!(code_of(&envelope, "test-a"), NetworkCode::EnvelopeSignature);
     }
 
@@ -276,6 +341,37 @@ mod tests {
             let mut envelope = sealed();
             envelope.kind = kind.to_owned();
             assert_eq!(code_of(&envelope, kind), NetworkCode::EnvelopeKind);
+        }
+        // The attack this prevents: part of the payload moved into the kind
+        // leaves the signed bytes the same.
+        assert_eq!(signed_bytes("a", "b\0c"), signed_bytes("a\0b", "c"));
+    }
+
+    #[test]
+    fn a_site_signs_as_a_site() {
+        let site = SiteSecret::from_seed([5; 32]);
+        let envelope = Envelope::seal_site(&site, "test-a", &statement("hello")).expect("sealed");
+        let (signer, opened) = envelope.open_site::<Statement>("test-a").expect("opened");
+        assert_eq!(signer, site.site_id());
+        assert_eq!(opened, statement("hello"));
+    }
+
+    #[test]
+    fn the_identifier_covers_everything() {
+        let first = sealed();
+        assert_eq!(first.id(), sealed().id());
+        let text = serde_json::to_string(&first).expect("serialised");
+        let read: Envelope = serde_json::from_str(&text).expect("parsed");
+        assert_eq!(first.id(), read.id());
+        for change in 0..4 {
+            let mut other = sealed();
+            match change {
+                0 => other.kind = "test-b".to_owned(),
+                1 => other.payload.push(' '),
+                2 => other.signer = *secret(2).key().public(),
+                _ => other.sig = "00".repeat(64),
+            }
+            assert_ne!(first.id(), other.id(), "{change}");
         }
     }
 }

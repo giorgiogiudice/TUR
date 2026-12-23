@@ -61,6 +61,15 @@ pub fn read_optional(path: &Path) -> Result<Option<String>, NetworkError> {
 ///
 /// [`NetworkCode::StateUnwritable`]; the old file is then unchanged.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), NetworkError> {
+    write_atomic_bytes(path, text.as_bytes())
+}
+
+/// As [`write_atomic`], for bytes that need not be text.
+///
+/// # Errors
+///
+/// [`NetworkCode::StateUnwritable`]; the old file is then unchanged.
+pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), NetworkError> {
     let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(NetworkError::new(
             NetworkCode::StateUnwritable,
@@ -75,7 +84,7 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), NetworkError> {
         name.to_string_lossy(),
         std::process::id()
     ));
-    let result = write_synced(&temporary, text.as_bytes())
+    let result = write_synced(&temporary, bytes)
         .and_then(|()| fs::rename(&temporary, path))
         .and_then(|()| File::open(directory)?.sync_all());
     if let Err(error) = result {

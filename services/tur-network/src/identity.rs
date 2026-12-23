@@ -8,20 +8,14 @@
 //! memory when it is dropped.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::str::FromStr;
 
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use zeroize::Zeroize;
 
-use crate::SCHEMA_VERSION;
 use crate::codes::{NetworkCode, NetworkError};
-use crate::encoding::{base32_decode, base32_encode, hex_decode_array, hex_encode};
-use crate::files::{FILE_MODE, create_private_directory, place};
+use crate::encoding::{base32_decode, base32_encode};
+use crate::keys::{KeyKind, PublicKey, SigningKey, load_key, write_new_key};
 
 /// The name of the key file in the state directory.
 pub const KEY_FILE: &str = "node-key.json";
@@ -29,8 +23,14 @@ pub const KEY_FILE: &str = "node-key.json";
 /// The `kind` of the key file.
 pub const KEY_KIND: &str = "tur-network-node-key";
 
-/// The most that is read of a key file. A valid one is far smaller.
-const KEY_FILE_LIMIT: u64 = 4096;
+const NODE_KEY: KeyKind = KeyKind {
+    kind: KEY_KIND,
+    missing: NetworkCode::KeyMissing,
+    exists: NetworkCode::KeyExists,
+    permissions: NetworkCode::KeyPermissions,
+    format: NetworkCode::KeyFormat,
+    seed: NetworkCode::KeySeed,
+};
 
 /// The identifier of a node: its Ed25519 public key.
 ///
@@ -103,46 +103,30 @@ impl<'de> Deserialize<'de> for NodeId {
 ///
 /// It cannot be cloned or serialised, and its debug form shows nothing.
 pub struct NodeSecret {
-    seed: [u8; 32],
-    node: NodeId,
+    key: SigningKey,
 }
 
 impl NodeSecret {
     /// The key pair with this seed. The seed must come from the random
     /// generator of the operating system.
-    ///
-    /// # Panics
-    ///
-    /// Never: every 32 bytes are an Ed25519 seed.
     pub fn from_seed(seed: [u8; 32]) -> NodeSecret {
-        let mut public = [0u8; 32];
-        public.copy_from_slice(key_pair(&seed).public_key().as_ref());
         NodeSecret {
-            seed,
-            node: NodeId(public),
+            key: SigningKey::from_seed(seed),
         }
     }
 
     /// The identifier of the node with this key.
     pub fn node_id(&self) -> NodeId {
-        self.node
+        NodeId(*self.key.public().as_bytes())
     }
 
     /// The Ed25519 signature of a message.
-    ///
-    /// # Panics
-    ///
-    /// Never: every 32 bytes are an Ed25519 seed.
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
-        let mut signature = [0u8; 64];
-        signature.copy_from_slice(key_pair(&self.seed).sign(message).as_ref());
-        signature
+        self.key.sign(message)
     }
-}
 
-impl Drop for NodeSecret {
-    fn drop(&mut self) {
-        self.seed.zeroize();
+    pub(crate) fn key(&self) -> &SigningKey {
+        &self.key
     }
 }
 
@@ -152,30 +136,9 @@ impl fmt::Debug for NodeSecret {
     }
 }
 
-fn key_pair(seed: &[u8; 32]) -> Ed25519KeyPair {
-    // The one reason for this call to fail is a seed of another length.
-    Ed25519KeyPair::from_seed_unchecked(seed).expect("a seed of 32 bytes is accepted")
-}
-
 /// Whether `signature` is the signature of `message` by `node`.
 pub fn verify(node: &NodeId, message: &[u8], signature: &[u8; 64]) -> bool {
-    UnparsedPublicKey::new(&ED25519, node.0)
-        .verify(message, signature)
-        .is_ok()
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KeyFile {
-    schema_version: u32,
-    kind: String,
-    seed: String,
-}
-
-impl Drop for KeyFile {
-    fn drop(&mut self) {
-        self.seed.zeroize();
-    }
+    PublicKey::from_bytes(node.0).verifies(message, signature)
 }
 
 /// Writes the key to a new file that only its owner can open. The directory
@@ -186,58 +149,7 @@ impl Drop for KeyFile {
 /// [`NetworkCode::KeyExists`] if there is a file already: a key is never
 /// replaced. [`NetworkCode::StateUnwritable`] if it cannot be written.
 pub fn write_new(path: &Path, secret: &NodeSecret) -> Result<(), NetworkError> {
-    if let Some(directory) = path.parent() {
-        create_private_directory(directory)?;
-    }
-    let document = KeyFile {
-        schema_version: SCHEMA_VERSION,
-        kind: KEY_KIND.to_owned(),
-        seed: hex_encode(&secret.seed),
-    };
-    let mut text = serde_json::to_string(&document).map_err(|error| {
-        NetworkError::new(
-            NetworkCode::StateUnwritable,
-            format!("cannot write the key as JSON{}", place(&error)),
-        )
-    })?;
-    text.push('\n');
-    let result = write_key_text(path, &text);
-    text.zeroize();
-    result
-}
-
-fn write_key_text(path: &Path, text: &str) -> Result<(), NetworkError> {
-    let opened = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(FILE_MODE)
-        .open(path);
-    let mut file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            return Err(NetworkError::new(
-                NetworkCode::KeyExists,
-                format!("{} exists", path.display()),
-            ));
-        }
-        Err(error) => return Err(key_unwritable(path, &error)),
-    };
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    if let Err(error) = written {
-        // The file was created a moment ago and holds part of a key at most.
-        let _ = fs::remove_file(path);
-        return Err(key_unwritable(path, &error));
-    }
-    Ok(())
-}
-
-fn key_unwritable(path: &Path, error: &io::Error) -> NetworkError {
-    NetworkError::new(
-        NetworkCode::StateUnwritable,
-        format!("cannot write {}: {error}", path.display()),
-    )
+    write_new_key(path, &secret.key, &NODE_KEY)
 }
 
 /// Reads the key from its file.
@@ -250,78 +162,17 @@ fn key_unwritable(path: &Path, error: &io::Error) -> NetworkError {
 /// * [`NetworkCode::KeyFormat`]: it is not a key file of this version.
 /// * [`NetworkCode::KeySeed`]: the seed is not 64 hexadecimal digits.
 pub fn load(path: &Path) -> Result<NodeSecret, NetworkError> {
-    let mut text = read_key_text(path)?;
-    let result = parse_key(&text, path);
-    text.zeroize();
-    result
-}
-
-fn read_key_text(path: &Path) -> Result<String, NetworkError> {
-    let unreadable = |error: &io::Error| {
-        NetworkError::new(
-            NetworkCode::StateUnreadable,
-            format!("cannot read {}: {error}", path.display()),
-        )
-    };
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(NetworkError::new(
-                NetworkCode::KeyMissing,
-                format!("{} does not exist", path.display()),
-            ));
-        }
-        Err(error) => return Err(unreadable(&error)),
-    };
-    // Asked of the open file, so it is about what is read below.
-    let metadata = file.metadata().map_err(|error| unreadable(&error))?;
-    if metadata.mode() & 0o077 != 0 {
-        return Err(NetworkError::new(
-            NetworkCode::KeyPermissions,
-            format!(
-                "{} has mode {:03o}, expected {FILE_MODE:03o}",
-                path.display(),
-                metadata.mode() & 0o777
-            ),
-        ));
-    }
-    let mut text = String::new();
-    file.take(KEY_FILE_LIMIT)
-        .read_to_string(&mut text)
-        .map_err(|error| unreadable(&error))?;
-    Ok(text)
-}
-
-fn parse_key(text: &str, path: &Path) -> Result<NodeSecret, NetworkError> {
-    // The parser's own message can quote the text, so only the place is told.
-    let document: KeyFile = serde_json::from_str(text).map_err(|error| {
-        NetworkError::new(
-            NetworkCode::KeyFormat,
-            format!("{} is not a key file{}", path.display(), place(&error)),
-        )
-    })?;
-    if document.schema_version != SCHEMA_VERSION || document.kind != KEY_KIND {
-        return Err(NetworkError::new(
-            NetworkCode::KeyFormat,
-            format!("{} has another version or kind", path.display()),
-        ));
-    }
-    let mut seed: [u8; 32] = hex_decode_array(&document.seed).ok_or_else(|| {
-        NetworkError::new(
-            NetworkCode::KeySeed,
-            format!("the seed in {} is not usable", path.display()),
-        )
-    })?;
-    let secret = NodeSecret::from_seed(seed);
-    seed.zeroize();
-    Ok(secret)
+    let key = load_key(path, &NODE_KEY)?;
+    Ok(NodeSecret { key })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     use super::*;
+    use crate::encoding::{hex_decode_array, hex_encode};
     use crate::testing::{Scratch, secret};
 
     // RFC 8032 section 7.1, test 1.

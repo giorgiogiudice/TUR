@@ -41,9 +41,9 @@ string_enum! {
         Connect => "connect",
         /// Send messages.
         Message => "message",
-        /// Reserved: not implemented. Fetch stored content.
+        /// Fetch blobs of the sites that are kept here, and ask about them.
         BlobFetch => "blob-fetch",
-        /// Reserved: not implemented. Store content here.
+        /// Have sites kept here, within the limits of the hosting settings.
         BlobStore => "blob-store",
         /// Reserved: not implemented. Synchronise shared data.
         Sync => "sync",
