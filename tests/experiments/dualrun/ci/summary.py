@@ -53,12 +53,20 @@ def refusal_cell(record: dict, refused: str, left: str) -> str | bool:
     return NOT_TESTED if left not in record else f"{NOT_TESTED}: no saved session on the disk ({record[left]})"
 
 
+def button_cell(record: dict) -> str:
+    """The sessions that the POWER BUTTON left on the disk (Fast Startup on), under their own name: run 51222898415's
+    table called one a refused hibernation, and no hibernation had been asked for."""
+    return "; ".join(f"after {s.get('start')}: {'refused' if s.get('refused') else 'NOT REFUSED'}"
+                     for s in record.get("saved_by_the_power_button") or []) or "none"
+
+
 def resume_cell(record: dict) -> str | float:
     resume = record.get("native_resume")
     if not resume:
         return f"{NOT_TESTED}: not started"
     if resume.get("start_to_agent_s") is None:
-        return f"never (given up after {(resume.get('no_agent') or {}).get('after_s')} s)"
+        gone = resume.get("no_agent") or {}
+        return f"never (given up after {gone.get('after_s')} s" + (f"; {gone['state']}" if gone.get("state") else "") + ")"
     return resume["start_to_agent_s"]
 
 
@@ -326,6 +334,15 @@ def write(out: pathlib.Path) -> None:
                        [[name, phase_status(p), p.get("minutes"), p.get("limit_minutes"), p.get("budget_minutes_left"),
                          p.get("windows_ok_after"), bool(p.get("left_by_an_earlier_step")),
                          progress_reports(p)] for name, p in phases.items()])
+        rows = [[name, part.get("name"), bool(part.get("asked", True)), part.get("result"), part.get("why"),
+                 part.get("seconds"), ", ".join(part.get("evidence") or [])]
+                for name, p in phases.items() for part in p.get("parts") or []]
+        lines += ["## The parts of every phase", "",
+                  "done: asked, and it happened. failed: Windows did not do it within the deadline with the harness "
+                  "working (a measurement). not done: the harness could not ask or could not observe (the run is red).", ""]
+        lines += table(["Phase", "Part", "Asked", "Result", "Why", "Seconds", "Evidence"], rows)
+    if (out / "matrix.md").exists():
+        lines += ["#" + line if line.startswith("#") else line for line in (out / "matrix.md").read_text().splitlines()] + [""]
     lines += monitor_digest(out)
 
     install = scenarios.get("install", {})
@@ -341,7 +358,8 @@ def write(out: pathlib.Path) -> None:
             s.get("tag"), s.get("kind"), s.get("mode", ""), s.get("identity", ""), s.get("tpm", ""),
             (f"{s.get('hyperv_asked')}: {len(s['hyperv'])} flags" if isinstance(s.get("hyperv"), list)
              else s.get("hyperv_asked", "")),
-            s.get("start_to_agent_s"), s.get("end"), s.get("end_seconds"),
+            s.get("start_to_agent_s") if s.get("start_to_agent_s") is not None or not (s.get("no_agent") or {}).get("state")
+            else f"none: {s['no_agent']['state']}", s.get("end"), s.get("end_seconds"),
             "forced" if s.get("forced_off") else "",
             (s.get("attach") or {}).get("refusals") or "",
             product.get("name"), product.get("uuid"), facts.get("licence_status"), facts.get("grace_minutes"),
@@ -400,7 +418,7 @@ def write(out: pathlib.Path) -> None:
         rows = []
         for name, record in passes:
             if "not_run" in record:
-                rows.append([name, f"NOT RUN: {record['not_run']}"] + [""] * 8)
+                rows.append([name, f"NOT RUN: {record['not_run']}"] + [""] * 9)
                 continue
             fast = next((e for e in record.get("ends") or [] if str(e.get("start")).startswith("state-fast")
                          and "anyway" not in str(e.get("start"))), {})
@@ -410,10 +428,11 @@ def write(out: pathlib.Path) -> None:
                          record.get("fast_startup_left_on_disk", NOT_TESTED),
                          refusal_cell(record, "fast_startup_refused", "fast_startup_left_on_disk"),
                          refusal_cell(record, "hibernation_refused", "hibernation_left_on_disk"),
-                         resume_cell(record), locked_cell(record),
+                         button_cell(record), resume_cell(record), locked_cell(record),
                          record.get("forced_off"), record.get("ends_clean")])
         lines += table(["Pass", "First in the PC's BootOrder", "Fast Startup shutdown (end, s)",
-                        "Left on disk", "Fast Startup refused", "Hibernation refused", "Resume to agent (s)",
+                        "Left on disk", "Fast Startup refused", "Hibernation refused",
+                        "Fast Startup session saved by the power button", "Resume to agent (s)",
                         "Shutdown after resume answered 1271", "Forced off", "Ends clean"], rows)
 
     store_rows = guest_store_rows(sessions)

@@ -108,6 +108,11 @@ def drive(case_path: str, phase: str) -> int:
     def windows_state() -> str:
         return disk_state.read_text() if disk_state.exists() else "none"
 
+    def saved(machine, kind: str) -> None:
+        """A saved session: what the next start of the stand-in PC resumes from, and Windows' boot time in it."""
+        left("hibernated")
+        (tmp / "saved-session").write_text(json.dumps({"type": kind, "boot": machine.windows_boot}))
+
     # -- GitHub ------------------------------------------------------------------------------
     class Response(io.BytesIO):
         def __enter__(self):
@@ -175,7 +180,8 @@ def drive(case_path: str, phase: str) -> int:
             return 0, {"after": {"partitions": [volume]}, "dropped_writes": dropped,
                        "partition_table": {"guest_changed_its_copy": False}}, ""
         if verb == "inspect":
-            return 0, {"partitions": [dict(ESP), volume]}, ""
+            esp = dict(ESP, esp={"bcd": {"resume_pending": windows_state() == "hibernated"}})
+            return 0, {"partitions": [esp, volume]}, ""
         if verb == "check":
             if windows_state() == "hibernated":
                 return 3, {"decision": {"refusals": [{"code": "TUR-DUALRUN-010"}], "notes": []}}, ""
@@ -255,8 +261,11 @@ def drive(case_path: str, phase: str) -> int:
                     self.machine.alive_ = True
                 else:
                     self.machine.stay = False
-                    # The stand-in PC offers S4: its power button is a Fast Startup shutdown.
-                    left("hibernated" if self.machine.name.startswith("pc-") else "none")
+                    # The stand-in PC offers S4: with Fast Startup on its power button is a Fast Startup shutdown.
+                    if self.machine.name.startswith("pc-") and not (tmp / "fast-startup-off").exists():
+                        saved(self.machine, "0x1")
+                    elif self.machine.writes_the_disk:
+                        left("none")
             elif name == "human-monitor-command":           # ci/stallcpu.py (its own tests have the full form)
                 record("monitor", {"machine": self.machine.name, "line": arguments["command-line"],
                                    "keys_before": len(lines("keys")), "ends_before": len(lines("ends"))})
@@ -284,6 +293,8 @@ def drive(case_path: str, phase: str) -> int:
                 return None
             if self.machine.name in knobs.get("stalled", []) and not getattr(self.machine, "poked", False):
                 return None                          # resumed, but silent until a key press (run 48674813843)
+            if self.machine.name in knobs.get("dead", []) + knobs.get("silent", []):
+                return None                          # stalled for good; or running, the agent silent (51222898415)
             if self.machine.name in knobs.get("never_ready", []):
                 self.machine.alive_ = False         # QEMU ends: the wait ends at once
                 return None
@@ -291,6 +302,15 @@ def drive(case_path: str, phase: str) -> int:
 
         def ps(self, script, timeout=180, alive=None):
             m = self.machine
+            if m.name in knobs.get("dead", []) + knobs.get("silent", []):
+                return ""
+            if script == gs.MATRIX_SETUP:
+                (tmp / "fast-startup-off").write_text("yes")
+                return "HiberbootEnabled before=1\nexit=0\nexit=0\nHiberbootEnabled=0\nHibernateEnabled=1\n"
+            if script == gs.AGENT_LOG:
+                return "2026-12-10T00:00:00Z pid 1 started\n"
+            if "HiberbootEnabled 1" in script:
+                (tmp / "fast-startup-off").unlink(missing_ok=True)
             if script.strip() == "'alive'":
                 return "alive\n" if (m.stay or getattr(m, "poked", False)) and m.alive_ else ""
             if script == gs.LOCK_SCREEN:
@@ -321,7 +341,12 @@ def drive(case_path: str, phase: str) -> int:
                     m.restarted, m.stay, m.hello_again = True, True, True
                     return "ok\n"
                 m.stay = False
-                left("hibernated" if ("/hybrid" in script or "/h" in script.split()) else "none")
+                if not m.writes_the_disk:
+                    pass                                # a protected session: its layer is thrown away
+                elif "/hybrid" in script or "/h" in script.split():
+                    saved(m, "0x1" if "/hybrid" in script else "0x2")
+                else:
+                    left("none")
                 return "exit=0\n"
             return "ok\n"
 
@@ -340,12 +365,17 @@ def drive(case_path: str, phase: str) -> int:
                 if m.facts_read > 1 and knobs.get("late_device"):              # a device that appears later
                     devices.append({"id": knobs["late_device"], "class": "System", "name": "late", "present": True})
                 return {"caption": "Windows 11 Enterprise Evaluation", "version": "10.0.26300", "boot": iso(m.boot),
-                        "boot_drivers": drivers, "licence": {"status": "evaluation"}, "system_events": [],
+                        "boot_type": f"The boot type was {m.boot_type}.", "boot_drivers": drivers, "licence": {"status": "evaluation"}, "system_events": [],
                         "product": {"uuid": carried}, "power": {"sleep_states": "S0"}, "partitions": [],
                         "volumes": [], "disks": [], "devices_present": sum(d["present"] for d in devices),
                         "devices_known": len(devices), "devices": devices}
+            if script == gs.BOOT_NOW:
+                old = [] if m.boot_type == "0x0" else [{"t": iso(m.windows_boot + 3), "type": "0x0"}]
+                return {"boot": iso(m.windows_boot), "now": iso(m.boot + 100),
+                        "boot_types": [{"t": iso(m.boot + 3), "type": m.boot_type}] + old}
             if script == gs.END_REASONS:
                 return {"boot": iso(m.boot), "events": [
+                    {"t": iso(m.boot + 3), "p": "Kernel-Boot", "id": 27, "m": f"The boot type was {m.boot_type}."},
                     {"t": iso(m.boot - 650), "p": "Kernel-General", "id": 12, "m": "The operating system started"},
                     {"t": iso(m.boot - 100), "p": "User32", "id": 1074,
                      "m": "The process C:\\Windows\\system32\\shutdown.exe has initiated the power off of computer "
@@ -387,7 +417,9 @@ def drive(case_path: str, phase: str) -> int:
             self.reason = None
             self.firmware_text = "stand-in screen text"
             self.shots = 0
-            self.boot = BASE_EPOCH
+            self.boot = self.windows_boot = BASE_EPOCH
+            self.boot_type = "0x0"
+            self.writes_the_disk = self.cfg["disk"]["format"] == "raw"       # else a layer that is thrown away
 
         def start(self):
             if self.name in knobs.get("crash_on_start", []):
@@ -402,7 +434,13 @@ def drive(case_path: str, phase: str) -> int:
             self.process = FakeProcess(self)
             self.oom = {"asked": 500, "read_back": 500, "ok": True, "nice": 10, "process_name": "qemu-system-x86",
                         "nice_at_popen": {"nice": 0, "process_name": "nice"}, "nice_ok": True}
-            self.boot = BASE_EPOCH + 600 * len(lines("machines"))
+            self.boot = self.windows_boot = BASE_EPOCH + 600 * len(lines("machines"))
+            if self.writes_the_disk and windows_state() == "hibernated":
+                if self.name not in knobs.get("fresh", []) + knobs.get("dead", []):
+                    session = json.loads((tmp / "saved-session").read_text())
+                    self.boot_type, self.windows_boot = session["type"], session["boot"]
+                if self.name in knobs.get("fresh", []):
+                    left("invalidated")
             if self.name in knobs.get("die_on_start", []):
                 os._exit(1)                                 # the step is stopped from outside: no cleanup at all
             # Windows writes into the firmware variables it starts with (OVMF's counter, at least), with the
@@ -494,6 +532,13 @@ def drive(case_path: str, phase: str) -> int:
 
         def screenshot(self, tag, keep=True):
             record("screens", {"machine": self.name, "tag": tag})
+            silent = self.name in knobs.get("silent", [])
+            if silent or self.name in knobs.get("dead", []) + knobs.get("stalled", []):
+                # A picture: always the same for a stalled start, another at every look where Windows' clock goes on.
+                self.shots += 1
+                picture = self.out / f"screen-{self.shots:03d}-{tag}.png"
+                picture.write_text(f"picture {self.shots if silent else 0}")
+                return picture, "a desktop" if silent else self.firmware_text
             return None, (knobs.get("screen_text") or {}).get(self.name, self.firmware_text)
 
         def key(self, name):
@@ -548,6 +593,11 @@ def drive(case_path: str, phase: str) -> int:
     # The firmware variable stores are real edk2 stores (make_store), changed by the launcher's own writer.
     experiment.END_SIGN_AFTER_S = 0.5              # an end request without effect: half a second, not two minutes
     experiment.POWER_BUTTON_AFTER_REQUEST_S = 0.5
+    experiment.watchdog.STALL_WINDOW_S = 0.1
+    experiment.NO_AGENT_BUTTON_S = 1
+    experiment.MATRIX_WAIT_S = knobs.get("matrix_wait", experiment.MATRIX_WAIT_S)
+    experiment.NATIVE_TIMEOUT_S = knobs.get("native_wait", experiment.NATIVE_TIMEOUT_S)
+    experiment.MATRIX_TOTAL_MINUTES = knobs.get("matrix_total", experiment.MATRIX_TOTAL_MINUTES)
     experiment.SEPARATING_WAIT_S = knobs.get("separating_wait", experiment.SEPARATING_WAIT_S)
     if knobs.get("end_timeout"):                   # end()'s own limit for a request through the agent (420 s)
         experiment.Experiment.end.__defaults__ = ("shutdown", knobs["end_timeout"])
@@ -557,6 +607,8 @@ def drive(case_path: str, phase: str) -> int:
 
     args = ["--phase", phase, "--work", str(work), "--iso", str(work / "media" / "windows.iso"), "--out", str(out),
             "--budget-minutes", str(case.get("budget", 300)), "--install-minutes", "75"]
+    if case.get("matrix"):
+        args += ["--matrix-attempts", str(case["matrix"][0]), "--matrix-first", case["matrix"][1]]
     if case.get("job_started"):
         args += ["--job-started", str(case["job_started"]), "--job-minutes", str(case["job_minutes"])]
     return experiment.main(args)
@@ -630,12 +682,17 @@ class Phased(unittest.TestCase):
         import experiment
         run = self.make()
         # Every phase but the separating run's own (test_separating_run): arm A, then the three measured before.
-        names = [p for p in experiment.PHASES if p not in ("states-a", "swap", "states-b", "locked-guest")]
+        names = [p for p in experiment.PHASES if p not in ("states-a", "swap", "states-b", "locked-guest",
+                                                             "resume-matrix")]
         codes = {name: run.phase(name) for name in names}
         self.assertEqual(set(codes.values()), {0}, run.stdout[-3000:])
         results, state = run.results(), run.state()
         self.assertEqual(list(results["phases"]), names)
         self.assertEqual({p["status"] for p in results["phases"].values()}, {"ran"}, results["phases"])
+        # Every phase has its parts, all done; `states` has one per step, and the locked guest.
+        self.assertEqual({(p["asked"], p["result"]) for r in results["phases"].values() for p in r["parts"]}, {(True, "done")})
+        self.assertEqual([p["name"] for p in results["phases"]["states"]["parts"]], experiment.STATES_PARTS + ["locked-guest"])
+        self.assertEqual([p["name"] for p in results["phases"]["trip-1"]["parts"]], ["trip-1"])
         # Cumulative: every phase's sessions are there, from separate processes, in order.
         tags = [s["tag"] for s in results["sessions"]]
         trips = ["guest-1", "native-1", "guest-2", "native-2", "guest-3", "native-3", "guest-4", "native-4",
@@ -1551,7 +1608,9 @@ class Phased(unittest.TestCase):
         self.assertEqual(phases["states-b"]["status"], "not run")
         self.assertTrue(phases["states-b"]["reason"].startswith("not started: the order was not swapped"))
         self.assertTrue(phases["locked-guest"]["status"].startswith("not run: Windows was not left shut down cleanly"))
-        self.assertEqual((phases["states-a"]["status"], phases["final"]["status"]), ("ran", "ran"))
+        # QEMU ended under the resume without saying why: not a stall, and not something Windows did.
+        self.assertEqual((phases["states-a"]["status"], phases["final"]["status"]), ("not done: resume", "ran"))
+        self.assertEqual(phases["swap"]["parts"][0]["result"].split(":")[0], "not done")
         # The table: no transport word that reads as a result, and nothing claimed about what was not tested.
         markdown = (run.out / "results.md").read_text()
         self.assertIn("Progress reports to GitHub (not the phase's result)", markdown)
@@ -1581,6 +1640,189 @@ class Phased(unittest.TestCase):
             self.assertEqual(run.phase(name), 0)
         self.assertEqual(run.results()["phases"]["locked-guest"]["status"],
                          "not run: the guest did not reach the agent, so it was never at its lock screen")
+
+    # -- parts, silence, the resume matrix (report 5.27) --------------------------------------
+
+    def parts(self, run: Run, phase: str) -> dict:
+        return {p["name"]: p for p in run.results()["phases"][phase]["parts"]}
+
+    def outcome(self, run: Run, selected: str) -> tuple[int, str]:
+        done = subprocess.run([sys.executable, "-I", str(CI / "outcome.py"), "--results", str(run.out / "results.json"),
+                               "--selected", selected], capture_output=True, text=True, timeout=30)
+        return done.returncode, done.stdout
+
+    def test_a_silent_agent_costs_one_recovery_not_the_scenario(self):
+        # Run 51222898415: the start after the Fast Startup shutdown ran, its agent silent. The hibernation and the
+        # resume must be measured all the same.
+        run = self.make({"silent": ["pc-state-after-fast-a"], "separating_wait": 0.5, "native_wait": 0.5})
+        for name in ("install", "native0", "native0b", "states-a"):
+            self.assertEqual(run.phase(name), 0)
+        results, parts = run.results(), self.parts(run, "states-a")
+        self.assertEqual({n: p["result"] for n, p in parts.items()}, {n: "done" for n in parts})
+        self.assertEqual(results["phases"]["states-a"]["status"], "ran")
+        self.assertIn("at the second try, after a silent agent", parts["start-after-fast-startup"]["why"])
+        self.assertIn("sessions/state-after-fast-again-a/", parts["start-after-fast-startup"]["evidence"])
+        tags = [s["tag"] for s in results["sessions"]]
+        self.assertEqual(tags[tags.index("state-after-fast-a"):],
+                         ["state-after-fast-a", "state-recovery-start-after-fast-startup-a", "state-fast-for-the-next-a",
+                          "state-after-fast-again-a", "state-resume-a"])
+        silent = next(s for s in results["sessions"] if s["tag"] == "state-after-fast-a")["no_agent"]
+        self.assertEqual((silent["state"], silent["evidence"]["screen_unchanged"]), ("running, agent silent", False))
+        a = results["scenarios"]["states-a"]
+        self.assertEqual([(r["worked"], r["agent_log"]) for r in a["recoveries"]],
+                         [(True, ["2026-12-10T00:00:00Z pid 1 started"])])
+        # What the power button saved goes under its own name.
+        self.assertEqual([(s["start"], s["refused"]) for s in a["saved_by_the_power_button"]], [("state-after-fast-a", True)])
+        self.assertIn("| after state-after-fast-a: refused |", (run.out / "results.md").read_text())
+        self.assertEqual(self.outcome(run, "install,native0,native0b,states-a")[0], 0)
+
+    def test_an_agent_silent_twice_is_not_done_and_the_scenario_goes_on(self):
+        run = self.make({"silent": ["pc-state-after-fast-a", "pc-state-after-fast-again-a", "pc-state-hibernate-a",
+                                    "pc-state-hibernate-again-a"], "separating_wait": 0.5, "native_wait": 0.5})
+        for name in ("install", "native0", "native0b", "states-a"):
+            self.assertEqual(run.phase(name), 0)
+        parts = self.parts(run, "states-a")
+        for name in ("start-after-fast-startup", "hibernate"):
+            self.assertTrue(parts[name]["result"].startswith("not done: agent silent twice"), parts[name])
+        self.assertEqual((parts["resume"]["asked"], parts["resume"]["result"]),
+                         (True, "not done: the hibernation before it was not done"))
+        self.assertEqual(run.results()["phases"]["states-a"]["status"],
+                         "not done: start-after-fast-startup, hibernate, resume")
+        record = run.results()["scenarios"]["states-a"]
+        self.assertNotIn("hibernation_refused", record)             # no hibernation was asked for
+        self.assertEqual(len(record["recoveries"]), 2)              # one per part, never more
+        code, said = self.outcome(run, "states-a")
+        self.assertEqual(code, 1)
+        self.assertIn("- states-a, part hibernate: not done: agent silent twice", said)
+        self.assertIn("| states-a | prepare | yes | done |", said)
+
+    def test_a_stalled_resume_is_a_measurement(self):
+        run = self.make({"dead": ["pc-state-resume-a"], "power_button_ignored": ["pc-state-resume-a"], "separating_wait": 0.5})
+        for name in ("install", "native0", "native0b", "states-a"):
+            self.assertEqual(run.phase(name), 0)
+        parts = self.parts(run, "states-a")
+        self.assertEqual(parts["resume"]["result"], "failed")
+        self.assertIn("stalled", parts["resume"]["why"])
+        self.assertFalse(parts["shutdown-after-resume"]["asked"])
+        self.assertEqual(run.results()["phases"]["states-a"]["status"], "ran")
+        self.assertNotIn("recoveries", run.results()["scenarios"]["states-a"])
+        self.assertEqual(self.outcome(run, "states-a")[0], 0)
+
+    def test_native0_with_a_silent_agent_is_started_once_more(self):
+        run = self.make({"silent": ["pc-native-0"], "native_wait": 0.5})
+        for name in ("install", "native0"):
+            self.assertEqual(run.phase(name), 0)
+        self.assertEqual(run.results()["phases"]["native0"]["status"], "ran")
+        self.assertEqual([s["tag"] for s in run.results()["sessions"]], ["install", "native-0", "native-0-again"])
+        self.assertTrue(run.state()["windows_ok"])
+
+    def matrix(self, knobs=None, attempts=4, first="tur", before=("install", "native0")) -> Run:
+        run = self.make(dict({"matrix_wait": 0.5, "native_wait": 0.5}, **(knobs or {})), matrix=[attempts, first])
+        for name in before:
+            self.assertEqual(run.phase(name), 0)
+        self.code = run.phase("resume-matrix")
+        return run
+
+    def order(self, run: Run) -> list:
+        from dualrunlib import ovmfvars
+        return ovmfvars.boot_entries((run.work / "vm" / "vars-pc.fd").read_bytes())["boot_order"]
+
+    def test_matrix_that_works(self):
+        from dualrunlib import ovmfvars
+        run = self.matrix()
+        self.assertEqual(self.code, 0, run.stdout[-3000:])
+        record = json.loads((run.out / "matrix.json").read_text())
+        self.assertEqual([(r["order"], r["outcome"], r["boot_type"], r["image_verified"], r["cold_boot_type"])
+                          for r in record["rows"]],
+                         [(o, "resumed", "0x2", True, "0x0") for o in ("TUR first", "Windows first") * 2])
+        self.assertEqual([r["boot_order"][0] for r in record["rows"]], ["00D0", "0003"] * 2)
+        self.assertEqual({tuple(r["firmware_loaded"]) for r in record["rows"]}, {("00D0", "00D0"), ("0003", "0003")})
+        self.assertEqual({(r["image"]["written_by"], r["image"]["resume_element"]) for r in record["rows"]},
+                         {("shutdown /h", True)})
+        self.assertEqual(record["reading"]["verdict"], "no failure")
+        self.assertEqual({n: p["result"] for n, p in self.parts(run, "resume-matrix").items()},
+                         {n: "done" for n in ("setup", "tur-first", "windows-first", "boot-order-restored")})
+        # The order as it was at entry, and the entry that this phase had written is gone.
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+        self.assertNotIn("Boot00D0", ovmfvars.current((run.work / "vm" / "vars-pc.fd").read_bytes()))
+        self.assertEqual(run.phase("final"), 0)
+        self.assertFalse(run.results()["scenarios"]["final"]["follows_a_power_cut"])
+        self.assertEqual(self.outcome(run, "install,native0,resume-matrix,final")[0], 0)
+        self.assertIn("Resume matrix", run.lines("api")[-1]["body"]["output"]["summary"]
+                      + "".join(r["body"]["output"]["summary"] for r in run.lines("api")))
+        guard = subprocess.run([sys.executable, "-B", str(CI / "artifact-guard.py"), str(run.out)], capture_output=True, text=True)
+        self.assertIn("artifact guard: 0 file(s) removed", guard.stdout)
+        self.assertIn("## The resume matrix", (run.out / "results.md").read_text())
+        self.assert_no_secrets(run)
+
+    def test_matrix_where_turs_order_stalls(self):
+        dead = [f"pc-matrix-{n:02d}-resume" for n in (2, 4, 6, 8)]
+        run = self.matrix({"dead": dead, "power_button_ignored": dead}, attempts=8, first="windows",
+                          before=("install", "native0", "native0b"))
+        record = json.loads((run.out / "matrix.json").read_text())
+        self.assertEqual([r["outcome"] for r in record["rows"]], ["resumed", "stalled"] * 4)
+        self.assertEqual([len(r.get("cleaning_starts", [])) for r in record["rows"]], [0, 1] * 4)
+        self.assertTrue(all(c["clean"] for r in record["rows"] for c in r.get("cleaning_starts", [])))
+        self.assertEqual((record["reading"]["verdict"], record["reading"]["fisher"]["one_sided"]),
+                         ("TUR's order fails more", 0.01429))
+        self.assertIn("sessions/matrix-02-resume/", record["rows"][1]["files"])
+        self.assertTrue((run.out / "sessions" / "matrix-02-resume" / "stall-cpu-2.txt").exists())
+        self.assertEqual(run.results()["phases"]["resume-matrix"]["status"], "ran")
+        self.assertEqual(self.order(run)[0], "00D0")                # native0b's order is the one at entry
+
+    def test_matrix_other_outcomes_and_too_few(self):
+        # 1: the image discarded, a fresh start. 2: a silent agent at the cold start, once: recovered. 3: silent at the
+        # resume: not done. 4: the cold start silent twice: not done.
+        run = self.matrix({"fresh": ["pc-matrix-01-resume"], "silent": [
+            "pc-matrix-02-cold", "pc-matrix-03-resume", "pc-matrix-04-cold", "pc-matrix-04-cold-again"]})
+        self.assertEqual(self.code, 0)
+        rows = json.loads((run.out / "matrix.json").read_text())["rows"]
+        self.assertEqual([r["outcome"].split(":")[0] for r in rows], ["fresh start", "resumed", "not done", "not done"])
+        self.assertEqual((rows[0]["boot_type"], rows[0]["image_afterwards"]["state"]), ("0x0", "none"))
+        self.assertEqual(len(rows[1]["recoveries"]), 1)
+        self.assertIn("no evidence of a stall", rows[2]["outcome"])
+        self.assertIn("agent silent twice", rows[3]["outcome"])
+        self.assertEqual(run.results()["phases"]["resume-matrix"]["status"], "not done: tur-first, windows-first")
+        self.assertEqual(run.results()["scenarios"]["resume-matrix"]["matrix"]["reading"]["verdict"], "not enough")
+        code, said = self.outcome(run, "resume-matrix")
+        self.assertEqual(code, 1)
+        self.assertIn("1 of 2 attempts measured, 2 needed", said)
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+
+    def test_matrix_gives_up_when_nothing_is_measured_and_when_time_is_short(self):
+        silent = [f"pc-matrix-{n:02d}-cold{again}" for n in range(1, 9) for again in ("", "-again")]
+        run = self.matrix({"silent": silent}, attempts=8)
+        record = json.loads((run.out / "matrix.json").read_text())
+        self.assertEqual(len(record["rows"]), 3)
+        self.assertIn("3 attempts in a row measured nothing", record["stopped"])
+        run = self.matrix({"matrix_total": 5})
+        record = json.loads((run.out / "matrix.json").read_text())
+        self.assertEqual(record["rows"], [])
+        self.assertIn("the time budget", record["stopped"])
+        self.assertEqual(run.results()["phases"]["resume-matrix"]["status"], "not done: tur-first, windows-first")
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+
+    def test_matrix_stopped_from_outside_is_put_back_by_the_next_phase(self):
+        run = self.make({"die_on_start": ["pc-matrix-01-resume"]}, matrix=[4, "tur"])
+        for name in ("install", "native0"):
+            self.assertEqual(run.phase(name), 0)
+        run.phase("resume-matrix")
+        self.assertEqual(self.order(run)[0], "00D0")
+        self.assertEqual(run.phase("final"), 0)
+        self.assertTrue(run.results()["phases"]["final"]["boot_order_restored"]["restored"])
+        self.assertTrue(run.results()["scenarios"]["final"]["follows_a_power_cut"])
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+        self.assertEqual(self.outcome(run, "resume-matrix")[0], 1)        # no status: never "ran"
+
+    def test_matrix_harness_error_is_recorded_and_the_order_put_back(self):
+        run = self.matrix({"crash_on_start": ["pc-matrix-02-cold"]})
+        self.assertEqual(self.code, 1)
+        rows = json.loads((run.out / "matrix.json").read_text())["rows"]
+        self.assertEqual(rows[0]["outcome"], "resumed")
+        self.assertIn("harness error", rows[1]["outcome"])
+        self.assertEqual(run.state()["left_not_shut_down"], "phase resume-matrix did not finish")
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+        self.assertEqual(self.outcome(run, "resume-matrix")[0], 1)
 
     def test_remoteapp_is_never_run(self):
         run = self.make()
@@ -2175,16 +2417,39 @@ class Workflow(unittest.TestCase):
         separating = install + sum(experiment.PHASE_MINUTES[n] for n in experiment.SEPARATING_PHASES[1:])
         self.assertEqual(separating, 190)                     # 65 + 10 + 18 + 30 + 15 + 30 + 12 + 10
         self.assertLessEqual(separating, int(default))
-        # All eighteen are never selected together (states twice over): 338, past every budget offered.
-        self.assertEqual(all_sum, 338)
+        asked = install + sum(experiment.PHASE_MINUTES[n] for n in experiment.MATRIX_PHASES[1:])
+        self.assertEqual(asked, 205)                          # 65 + 10 + 120 + 10
+        self.assertLessEqual(asked, int(default))
+        # The matrix ends itself inside its step, with the margin every phase keeps; a stalled attempt fits what is left.
+        self.assertLess(experiment.MATRIX_TOTAL_MINUTES,
+                        experiment.PHASE_MINUTES["resume-matrix"] - experiment.PHASE_MARGIN_MINUTES)
+        self.assertLess(experiment.MATRIX_ATTEMPT_LEAST_MINUTES, experiment.MATRIX_ATTEMPT_MOST_MINUTES)
+        # All nineteen are never selected together (states twice over): 458, past every budget offered.
+        self.assertEqual(all_sum, 458)
         description = re.search(r"budget_minutes:\n\s+description: \"([^\"]*)\"", self.text).group(1)
-        for figure in ("223", "190", "338"):
+        for figure in ("223", "190", "205", "458"):
             self.assertIn(figure, description)
         # Final's limit is kept back from the phases before it, and each phase ends itself before its limit.
         self.assertGreater(experiment.PHASE_MINUTES["final"], experiment.PHASE_MARGIN_MINUTES)
         self.assertTrue(experiment.final_follows("states", ",".join(experiment.DEFAULT_PHASES)))
         self.assertFalse(experiment.final_follows("controller", ",".join(experiment.PHASES)))
         self.assertFalse(experiment.final_follows("final"))
+
+    def test_matrix_inputs(self):
+        import experiment
+        self.assertEqual(self.options("matrix_attempts"), ([str(n) for n in experiment.MATRIX_ATTEMPTS], "16"))
+        self.assertEqual(self.options("matrix_first"), (["tur", "windows"], "tur"))
+        step = self.step_with("--phase resume-matrix ")
+        self.assertIn('--matrix-attempts "$MATRIX_ATTEMPTS" --matrix-first "$MATRIX_FIRST"', step)
+        self.assertIn("MATRIX_ATTEMPTS: ${{ inputs.matrix_attempts }}", step)
+        self.assertIn("MATRIX_FIRST: ${{ inputs.matrix_first }}", step)
+
+    def test_every_step_has_a_limit_and_nothing_waits_or_retriggers(self):
+        for step in self.steps:
+            self.assertRegex(step, r"timeout-minutes: ", step[:80])
+        self.assertNotRegex(self.text, r"(?m)^\s*wait\b")
+        self.assertNotRegex(self.text, r"gh workflow|/dispatches|workflow_call|repository_dispatch|(?m:^  (push|schedule|pull_request):)")
+        self.assertIn("defaults:\n  run:\n    shell: bash\n", self.text)       # GitHub then runs bash -eo pipefail
 
     def test_job_limit_tables(self):
         import experiment
@@ -2267,7 +2532,8 @@ class Workflow(unittest.TestCase):
         self.assertIn(",".join(experiment.PHASES), description)
         self.assertIn("Empty: the default selection, " + ",".join(experiment.DEFAULT_PHASES), description)
         self.assertIn("The separating run of report 5.23: " + ",".join(experiment.SEPARATING_PHASES), description)
-        for excluded in ("guest-hv-basic", "guest-hv-full", "controller"):
+        self.assertIn("The resume matrix of report 5.27: " + ",".join(experiment.MATRIX_PHASES), description)
+        for excluded in ("resume-matrix", "guest-hv-basic", "guest-hv-full", "controller"):
             self.assertNotIn(excluded, experiment.DEFAULT_PHASES)
         self.assertNotIn("remoteapp", experiment.PHASES)
 
