@@ -278,7 +278,10 @@ mod tests {
         let blobs = Blobs::new(scratch.path());
         let mut node = blobs.for_node();
         let mut builder = TreeBuilder::default();
-        for (path, bytes) in [("index.html", b"one".as_slice()), ("two.txt", b"two".as_slice())] {
+        for (path, bytes) in [
+            ("index.html", b"one".as_slice()),
+            ("two.txt", b"two".as_slice()),
+        ] {
             builder.add_bytes(&mut node, path, bytes).expect("stored");
         }
         let root = builder.finish(&mut node).expect("stored");

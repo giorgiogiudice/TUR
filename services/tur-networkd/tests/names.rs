@@ -844,7 +844,10 @@ async fn an_exported_state_is_all_the_offline_program_needs() {
     // Neither of them types an epoch, a version or an identifier.
     let state = file("state.json");
     export(&hers, &state).await;
-    let mode = std::fs::metadata(&state).expect("there").permissions().mode();
+    let mode = std::fs::metadata(&state)
+        .expect("there")
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o600);
     let read = std::fs::read_to_string(&state).expect("read");
     let read = Snapshot::read(&read).expect("valid");
