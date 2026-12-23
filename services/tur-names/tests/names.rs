@@ -86,10 +86,7 @@ impl Town {
 
     fn with_recovery() -> Town {
         let mut town = Town::with_name();
-        let recovery = Some(Recovery {
-            by: single(9),
-            delay_ms: DELAY_MS,
-        });
+        let recovery = Some(Recovery::new(single(9), DELAY_MS));
         town.done(NAME, Action::SetRecovery { recovery }, &[&owner(1)]);
         town
     }
@@ -372,6 +369,30 @@ fn a_name_whose_key_is_lost_is_recovered_after_the_delay() {
     let code = town.refused(NAME, target(2), &[&owner(1)]);
     assert_eq!(code, NamesCode::NotAuthorised);
     town.done(NAME, target(2), &[&owner(10)]);
+}
+
+#[test]
+fn recovery_keys_that_watch_stop_a_thief() {
+    let mut town = Town::with_name();
+    let recovery = Some(Recovery {
+        owner_can_cancel: false,
+        guard_ms: 2 * DELAY_MS,
+        ..Recovery::new(single(9), DELAY_MS)
+    });
+    town.done(NAME, Action::SetRecovery { recovery }, &[&owner(1)]);
+    // The thief uses the key of owner 1, and the recovery keys see it.
+    let offer = town.offer(single(2));
+    let change = town.done(NAME, offer, &[&owner(1)]);
+    let follower = town.network.follower(town.office);
+    let seen = follower.guarded_by(&owner(9).key()).value;
+    assert_eq!(seen, [town.record(NAME)]);
+    town.done(NAME, Action::GuardVeto { change }, &[&owner(9)]);
+    town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
+    let code = town.refused(NAME, Action::RecoveryCancel, &[&owner(1)]);
+    assert_eq!(code, NamesCode::RecoveryNotCancellable);
+    town.network.epochs(11);
+    town.done(NAME, Action::RecoveryFinish, &[&owner(9)]);
+    assert_eq!(town.record(NAME).owner, single(10));
 }
 
 #[test]

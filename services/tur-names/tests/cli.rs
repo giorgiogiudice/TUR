@@ -351,6 +351,29 @@ fn it_is_shown_who_still_has_to_sign() {
 }
 
 #[test]
+fn the_rights_of_recovery_keys_are_said_plainly() {
+    let scratch = Scratch::new("guard");
+    saved_state(&scratch, false);
+    let (key, by) = (scratch.key(1), key_text(9));
+    let mut args = vec!["op", "set-recovery", "--name", "example.tur"];
+    args.extend(["--state", "state.json", "--key", &key, "--by", &by]);
+    args.extend(["--out", "plain.json"]);
+    let shown = scratch.ok(&args);
+    assert!(shown.contains("no guard"), "{shown}");
+    let last = args.len() - 1;
+    args[last] = "guarded.json";
+    args.extend(["--guard-hours", "48", "--owner-cannot-cancel"]);
+    let shown = scratch.ok(&args);
+    assert!(shown.contains("CANNOT CANCEL"), "{shown}");
+    assert!(shown.contains("wait 172800000 milliseconds"), "{shown}");
+    // Nothing waits that could be vetoed.
+    let mut args = vec!["op", "guard-veto", "--name", "example.tur"];
+    args.extend(["--state", "state.json", "--key", &key]);
+    args.extend(["--out", "veto.json"]);
+    scratch.refused(&args, "TUR-NAMES-RECOVERY-008");
+}
+
+#[test]
 fn a_transfer_shows_the_recipient_in_every_form() {
     let scratch = Scratch::new("offer");
     saved_state(&scratch, false);

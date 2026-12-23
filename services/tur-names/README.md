@@ -42,23 +42,18 @@ are the places to begin.
 - Names: registration in two steps, targets with an optional fixed version,
   administrators, transfer in two steps, new keys for the same owner, names
   below names, owners with several keys, a lifetime with free renewal, and
-  recovery after a delay.
+  recovery after a delay, with a guard and a veto for the recovery keys.
 - Offline commands: keys, genesis documents, signing and co-signing operations,
   and reading a saved state.
 
 ## What is designed and not implemented
 
 - **A network.** No daemon carries this yet; see "How it will be carried".
-- **More rights for recovery keys**: a guard period, a veto, and a recovery the
-  owner cannot cancel. Until then recovery does not help against theft (below).
 - **A marketplace**: listings, offers, escrow, and a name against payment in
   one step.
 - **Changing the witnesses**, proofs for followers that do not replay
   everything, hardware keys, a policy against hoarding names, and claiming a
   DNS name by proving control of it.
-
-The recovery rights will change the formats when they come. A ledger
-of today will not simply go on.
 
 ## The agreement between witnesses
 
@@ -136,7 +131,9 @@ counts once, and nothing signed before a transfer counts after it.
 | `transfer-decline` | recipient | declines it |
 | `recovery-start` | recovery keys **and** the new owner | begins to recover the name |
 | `recovery-finish` | recovery keys | gives it to the new owner after the delay |
-| `recovery-cancel` | owner | stops a recovery |
+| `recovery-cancel` | owner; **and** the recovery keys if the owner chose that | stops a recovery |
+| `guard-finish` | owner | lets a change that waited take effect |
+| `guard-veto` | recovery keys, or owner | stops a change that waits |
 | `subname-create` | owner; administrator with `subnames` for a delegated name | creates a name one label below |
 | `subname-remove` | owner | removes a delegated name |
 | `subname-release` | owner | makes a delegated name independent, for good |
@@ -193,13 +190,41 @@ offered a name should look first: `state show --name`, `op show --state` for the
 acceptance and `Follower::below` list both kinds. A name that was removed and is
 created again goes on with its counters, so nothing old becomes valid again.
 
-**Recovery** is for a key that is **lost**. The recovery keys start it,
-everybody sees it, the owner can stop it during the delay, and afterwards the
-recovery keys finish it. It does not help against a **stolen** key: the thief
-can stop it, and can remove the recovery keys if none is pending. Against theft,
-let the name belong to several keys. Recovery keys that turn against the owner
-can start again and again, and block transfers meanwhile; the owner can remove
-them after a cancellation.
+**Recovery** gives the name to a new owner. The recovery keys start it,
+everybody sees it, and after the delay they finish it. The owner chooses two
+settings with `set-recovery`:
+
+- `owner_can_cancel` (default: yes). If not, a recovery is cancelled only by the
+  owner and the recovery keys together.
+- `guard_ms` (default: 0). With a guard, `transfer-start`, `rotate-owner` and
+  `set-recovery` wait that long. Meanwhile the recovery keys can veto them. The
+  owner lets them take effect with `guard-finish`.
+
+### Who can do what
+
+"Watches" means: sees the change on the ledger in time and answers it.
+
+| Settings | Somebody has the owner key alone | Somebody has the recovery keys alone | Both |
+|---|---|---|---|
+| no recovery | **takes the name at once** | does not apply | does not apply |
+| owner can cancel, no guard (default) | **takes the name at once**: removes the recovery and transfers | the owner wins if the owner watches | takes the name |
+| owner cannot cancel, no guard | **takes the name at once**, unless a recovery was started before | **take the name after the delay**; the owner cannot stop it | takes the name |
+| owner can cancel, guard | nobody wins while the recovery keys watch: they veto, and the thief cancels every recovery. If they do not watch, the thief takes the name | the owner wins if the owner watches; they can block transfers for ever | takes the name |
+| owner cannot cancel, guard | **the recovery keys win** if they watch: they veto and recover the name | **take the name after the delay**; the owner cannot stop it | takes the name |
+
+So the choice is whom to trust more. With "cannot cancel" the recovery keys are
+the real owners. Give them to several people, with a number that no single group
+of friends reaches. The guard does not cover everything: a thief can still change
+the target and the administrators, create and release names below, and let the
+name expire. If the recovery keys are lost while a recovery is pending that the
+owner cannot cancel, the name can never be transferred again.
+
+`recovery-start`, `recovery-finish` and `recovery-cancel` state the version of
+the record. A thief who changes something in every block can delay them; try
+again until one gets in between. A veto states no version and is not delayed.
+
+A follower tells who has to watch: `recoveries_of` for owners and `guarded_by`
+for recovery keys and owners. Nothing sends a message by itself.
 
 ## Rules for other implementations
 

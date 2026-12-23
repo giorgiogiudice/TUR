@@ -88,6 +88,59 @@ pub struct PendingRecovery {
     pub started_at: u64,
 }
 
+/// A change that has to wait for the guard time of a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum GuardedChange {
+    /// Offer the name to somebody.
+    TransferStart {
+        /// The offer.
+        transfer: Transfer,
+    },
+    /// Take other keys.
+    RotateOwner {
+        /// The new keys. They have signed.
+        new_owner: OwnerSpec,
+    },
+    /// Choose other recovery keys or settings, or none.
+    SetRecovery {
+        /// The recovery.
+        recovery: Option<Recovery>,
+    },
+}
+
+/// A guarded change that waits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Guarded {
+    /// The operation that asked for it.
+    pub id: OpId,
+    /// The change.
+    pub change: GuardedChange,
+    /// The first moment at which it can take effect, in Unix milliseconds.
+    pub ready_at: u64,
+    /// When it was asked for, in Unix milliseconds.
+    pub started_at: u64,
+}
+
+impl GuardedChange {
+    /// The change in plain words.
+    pub fn describe(&self) -> String {
+        match self {
+            GuardedChange::TransferStart { transfer } => {
+                format!("offer the name to {}", transfer.to.describe())
+            }
+            GuardedChange::RotateOwner { new_owner } => {
+                format!("take the keys {}", new_owner.describe())
+            }
+            GuardedChange::SetRecovery { recovery: None } => "remove the recovery".to_owned(),
+            GuardedChange::SetRecovery {
+                recovery: Some(recovery),
+            } => format!("set the recovery to {}", recovery.by.describe()),
+        }
+    }
+}
+
 /// What one step in the history of a name changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -126,6 +179,16 @@ pub enum Change {
     RecoverySet {
         /// The recovery.
         recovery: Option<Recovery>,
+    },
+    /// The owner asked for a change that has to wait.
+    GuardStarted {
+        /// The change.
+        guarded: Box<Guarded>,
+    },
+    /// The recovery keys or the owner stopped a change that waited.
+    GuardVetoed {
+        /// The operation that asked for it.
+        change: OpId,
     },
     /// The name was offered to somebody.
     TransferStarted {
@@ -189,6 +252,8 @@ pub enum Change {
         admins_removed: Vec<Admin>,
         /// The offer that ended with it.
         transfer_removed: Option<OpId>,
+        /// The waiting change that ended with it.
+        guarded_removed: Option<OpId>,
     },
     /// This name created one below it, or replaced its manager.
     ChildCreated {
@@ -293,6 +358,8 @@ pub struct NameRecord {
     pub pending_transfer: Option<Transfer>,
     /// The recovery that waits for its delay.
     pub pending_recovery: Option<PendingRecovery>,
+    /// The change that waits for the guard time.
+    pub pending_guarded: Option<Guarded>,
     /// The name above, for a name that is not registered under a suffix.
     pub parent: Option<NameId>,
     /// Whose name it is.
@@ -361,6 +428,13 @@ impl NameRecord {
             Some(recovery) => {
                 hasher.tag(1);
                 put_pending_recovery(&mut hasher, recovery);
+            }
+            None => hasher.tag(0),
+        }
+        match &self.pending_guarded {
+            Some(guarded) => {
+                hasher.tag(1);
+                put_guarded(&mut hasher, guarded);
             }
             None => hasher.tag(0),
         }
@@ -450,6 +524,8 @@ fn put_recovery(hasher: &mut Hasher, recovery: Option<&Recovery>) {
             hasher.tag(1);
             recovery.by.put(hasher);
             hasher.number(recovery.delay_ms);
+            hasher.tag(u8::from(recovery.owner_can_cancel));
+            hasher.number(recovery.guard_ms);
         }
         None => hasher.tag(0),
     }
@@ -469,6 +545,26 @@ fn put_pending_recovery(hasher: &mut Hasher, recovery: &PendingRecovery) {
     recovery.new_owner.put(hasher);
     hasher.number(recovery.ready_at);
     hasher.number(recovery.started_at);
+}
+
+fn put_guarded(hasher: &mut Hasher, guarded: &Guarded) {
+    hasher.fixed(guarded.id.as_bytes());
+    match &guarded.change {
+        GuardedChange::TransferStart { transfer } => {
+            hasher.tag(0);
+            put_transfer(hasher, transfer);
+        }
+        GuardedChange::RotateOwner { new_owner } => {
+            hasher.tag(1);
+            new_owner.put(hasher);
+        }
+        GuardedChange::SetRecovery { recovery } => {
+            hasher.tag(2);
+            put_recovery(hasher, recovery.as_ref());
+        }
+    }
+    hasher.number(guarded.ready_at);
+    hasher.number(guarded.started_at);
 }
 
 fn put_entry(hasher: &mut Hasher, entry: &HistoryEntry) {
@@ -512,6 +608,14 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
         Change::RecoverySet { recovery } => {
             hasher.tag(4);
             put_recovery(hasher, recovery.as_ref());
+        }
+        Change::GuardStarted { guarded } => {
+            hasher.tag(24);
+            put_guarded(hasher, guarded);
+        }
+        Change::GuardVetoed { change } => {
+            hasher.tag(25);
+            hasher.fixed(change.as_bytes());
         }
         Change::TransferStarted { transfer } => {
             hasher.tag(5);
@@ -562,12 +666,14 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
             previous,
             admins_removed,
             transfer_removed,
+            guarded_removed,
         } => {
             hasher.tag(12);
             put_pending_recovery(hasher, recovery);
             previous.put(hasher);
             put_admins(hasher, admins_removed);
             hasher.optional(transfer_removed.as_ref().map(OpId::as_bytes));
+            hasher.optional(guarded_removed.as_ref().map(OpId::as_bytes));
         }
         Change::ChildCreated { child, mode } => {
             hasher.tag(13);
@@ -649,6 +755,12 @@ impl Change {
             Change::RecoverySet {
                 recovery: Some(recovery),
             } => format!("recovery set to {}", recovery.by.describe()),
+            Change::GuardStarted { guarded } => format!(
+                "asked to {}; that waits until {}",
+                guarded.change.describe(),
+                guarded.ready_at
+            ),
+            Change::GuardVetoed { change } => format!("the waiting change {change} was stopped"),
             Change::TransferStarted { transfer } => {
                 format!("offered to {}", transfer.to.describe())
             }

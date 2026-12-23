@@ -146,10 +146,7 @@ fn accept(transfer: OpId) -> Action {
 
 fn recovery(number: u8) -> Action {
     Action::SetRecovery {
-        recovery: Some(Recovery {
-            by: single(number),
-            delay_ms: DAY,
-        }),
+        recovery: Some(Recovery::new(single(number), DAY)),
     }
 }
 
@@ -625,10 +622,7 @@ fn a_recovery_takes_its_time() {
     let code = ledger.refused(NAME, recover_for(4), &[&owner(3)]);
     assert_eq!(code, NamesCode::RecoveryNotConfigured);
     let short = Action::SetRecovery {
-        recovery: Some(Recovery {
-            by: single(3),
-            delay_ms: DAY - 1,
-        }),
+        recovery: Some(Recovery::new(single(3), DAY - 1)),
     };
     let code = ledger.refused(NAME, short, &[&owner(1)]);
     assert_eq!(code, NamesCode::RecoveryDelayTooShort);
@@ -1600,4 +1594,195 @@ fn a_registration_waits_for_a_name_that_is_nearly_free() {
         assert_eq!(matches!(judged, Verdict::NotYet(_)), waits);
         assert_eq!(matches!(judged, Verdict::Never(_)), !waits);
     }
+}
+
+/// Recovery by owner 3 after a day, with a guard of two days or none.
+fn guarded(owner_can_cancel: bool, guard_ms: u64) -> Action {
+    let recovery = Some(Recovery {
+        owner_can_cancel,
+        guard_ms,
+        ..Recovery::new(single(3), DAY)
+    });
+    Action::SetRecovery { recovery }
+}
+
+/// `example.tur` of owner 1 with these settings.
+fn with_guard(owner_can_cancel: bool, guard_ms: u64) -> Ledger {
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, guarded(owner_can_cancel, guard_ms), &[&owner(1)]);
+    ledger
+}
+
+const NO_RECOVERY: Action = Action::SetRecovery { recovery: None };
+
+#[test]
+fn a_thief_with_the_key_of_the_owner_takes_a_name_without_a_guard() {
+    // Without a guard this is so whatever the owner said about cancelling.
+    for owner_can_cancel in [true, false] {
+        let mut ledger = with_guard(owner_can_cancel, 0);
+        ledger.ok(NAME, NO_RECOVERY, &[&owner(1)]);
+        let transfer = ledger.ok(NAME, offer_to(9), &[&owner(1)]);
+        ledger.ok(NAME, accept(transfer), &[&owner(9)]);
+        assert_eq!(ledger.record(NAME).owner, single(9));
+        let code = ledger.refused(NAME, recover_for(4), &[&owner(3), &owner(4)]);
+        assert_eq!(code, NamesCode::RecoveryNotConfigured);
+    }
+}
+
+#[test]
+fn with_a_guard_the_recovery_keys_stop_a_thief_and_recover_the_name() {
+    let mut ledger = with_guard(false, 2 * DAY);
+    // The thief has the key of owner 1 and offers the name to 9.
+    let offered = ledger.ok(NAME, offer_to(9), &[&owner(1)]);
+    assert_eq!(ledger.record(NAME).pending_transfer, None);
+    let code = ledger.refused(NAME, accept(offered), &[&owner(9)]);
+    assert_eq!(code, NamesCode::OpAhead);
+    let code = ledger.refused(NAME, NO_RECOVERY, &[&owner(1)]);
+    assert_eq!(code, NamesCode::GuardPending);
+    let veto = ledger.sign(NAME, Action::GuardVeto { change: offered }, &[&owner(3)]);
+    // To change something else in every block does not help the thief.
+    ledger.ok(NAME, target(9), &[&owner(1)]);
+    ledger.apply(&veto).expect("the recovery keys object");
+    let code = ledger.refused(NAME, Action::GuardFinish, &[&owner(1)]);
+    assert_eq!(code, NamesCode::GuardNotPending);
+    let code = ledger.refused(NAME, accept(offered), &[&owner(9)]);
+    assert_eq!(code, NamesCode::TransferNone);
+    // Now to the keys: that waits as well, and a pending recovery holds it up.
+    let rotate = Action::RotateOwner {
+        new_owner: single(9),
+    };
+    ledger.ok(NAME, rotate, &[&owner(1), &owner(9)]);
+    assert_eq!(ledger.record(NAME).owner, single(1));
+    ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
+    let code = ledger.refused(NAME, Action::RecoveryCancel, &[&owner(1)]);
+    assert_eq!(code, NamesCode::RecoveryNotCancellable);
+    ledger.at += 3 * DAY;
+    let code = ledger.refused(NAME, Action::GuardFinish, &[&owner(1)]);
+    assert_eq!(code, NamesCode::RecoveryPending);
+    ledger.ok(NAME, Action::RecoveryFinish, &[&owner(3)]);
+    let record = ledger.record(NAME);
+    assert_eq!(record.owner, single(4));
+    assert_eq!(record.pending_guarded, None);
+    let code = ledger.refused(NAME, target(9), &[&owner(1)]);
+    assert_eq!(code, NamesCode::NotAuthorised);
+}
+
+#[test]
+fn if_the_owner_can_cancel_a_thief_and_the_recovery_keys_block_each_other() {
+    let mut ledger = with_guard(true, 2 * DAY);
+    for _ in 0..3 {
+        ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
+        ledger.ok(NAME, Action::RecoveryCancel, &[&owner(1)]);
+        let change = ledger.ok(NAME, NO_RECOVERY, &[&owner(1)]);
+        ledger.at += DAY;
+        ledger.ok(NAME, Action::GuardVeto { change }, &[&owner(3)]);
+    }
+    let record = ledger.record(NAME);
+    assert_eq!(record.owner, single(1));
+    assert!(record.recovery.is_some());
+    // Who does not watch loses: nobody vetoes this one.
+    ledger.ok(NAME, NO_RECOVERY, &[&owner(1)]);
+    ledger.at += 2 * DAY;
+    ledger.ok(NAME, Action::GuardFinish, &[&owner(1)]);
+    assert_eq!(ledger.record(NAME).recovery, None);
+}
+
+#[test]
+fn hostile_recovery_keys_win_only_if_the_owner_cannot_cancel() {
+    for guard_ms in [0, 2 * DAY] {
+        // An honest owner who watches stops them, as often as they try.
+        let mut ledger = with_guard(true, guard_ms);
+        ledger.ok(NAME, recover_for(3), &[&owner(3)]);
+        ledger.ok(NAME, Action::RecoveryCancel, &[&owner(1)]);
+        let code = ledger.refused(NAME, Action::RecoveryFinish, &[&owner(3)]);
+        assert_eq!(code, NamesCode::RecoveryNotPending);
+        assert_eq!(ledger.record(NAME).owner, single(1));
+
+        // An owner who gave that right away can do nothing.
+        let mut ledger = with_guard(false, guard_ms);
+        ledger.ok(NAME, recover_for(3), &[&owner(3)]);
+        let code = ledger.refused(NAME, Action::RecoveryCancel, &[&owner(1)]);
+        assert_eq!(code, NamesCode::RecoveryNotCancellable);
+        for action in [NO_RECOVERY, offer_to(2)] {
+            let code = ledger.refused(NAME, action, &[&owner(1)]);
+            assert_eq!(code, NamesCode::RecoveryPending);
+        }
+        ledger.at += DAY;
+        ledger.ok(NAME, Action::RecoveryFinish, &[&owner(3)]);
+        assert_eq!(ledger.record(NAME).owner, single(3));
+    }
+}
+
+#[test]
+fn owner_and_recovery_keys_together_cancel_a_recovery() {
+    let mut ledger = with_guard(false, 0);
+    ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
+    let code = ledger.refused(NAME, Action::RecoveryCancel, &[&owner(3)]);
+    assert_eq!(code, NamesCode::NotAuthorised);
+    let three = [&owner(1), &owner(3), &owner(5)];
+    let code = ledger.refused(NAME, Action::RecoveryCancel, &three);
+    assert_eq!(code, NamesCode::NotAuthorised);
+    ledger.ok(NAME, Action::RecoveryCancel, &[&owner(1), &owner(3)]);
+    assert_eq!(ledger.record(NAME).pending_recovery, None);
+}
+
+#[test]
+fn an_honest_owner_waits_for_the_guard_and_goes_on() {
+    let mut ledger = with_guard(true, 2 * DAY);
+    ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
+    let code = ledger.refused(NAME, Action::GuardFinish, &[&owner(1)]);
+    assert_eq!(code, NamesCode::GuardNotPending);
+    // An offer, which can be accepted under the identifier it began with.
+    let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+    let accepted = ledger.sign(NAME, accept(transfer), &[&owner(2)]);
+    ledger.at += 2 * DAY - 1;
+    let code = ledger.refused(NAME, Action::GuardFinish, &[&owner(1)]);
+    assert_eq!(code, NamesCode::GuardTooEarly);
+    assert!(code.may_pass());
+    ledger.at += 1;
+    let code = ledger.refused(NAME, Action::GuardFinish, &[&owner(3)]);
+    assert_eq!(code, NamesCode::NotAuthorised);
+    ledger.ok(NAME, Action::GuardFinish, &[&owner(1)]);
+    ledger.apply(&accepted).expect("it is open now");
+    assert_eq!(ledger.record(NAME).owner, single(2));
+
+    // New keys, which the delegated name follows when they count.
+    let mut ledger = with_guard(true, 2 * DAY);
+    ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
+    let rotate = Action::RotateOwner {
+        new_owner: single(2),
+    };
+    let code = ledger.refused(NAME, rotate.clone(), &[&owner(1)]);
+    assert_eq!(code, NamesCode::NewOwnerUnproven);
+    let change = ledger.ok(NAME, rotate.clone(), &[&owner(1), &owner(2)]);
+    // The owner can think again.
+    ledger.ok(NAME, Action::GuardVeto { change }, &[&owner(1)]);
+    ledger.ok(NAME, rotate, &[&owner(1), &owner(2)]);
+    ledger.at += 2 * DAY;
+    assert_eq!(ledger.record(CHILD).owner, single(1));
+    ledger.ok(NAME, Action::GuardFinish, &[&owner(1)]);
+    assert_eq!(ledger.record(NAME).owner, single(2));
+    assert_eq!(ledger.record(CHILD).owner, single(2));
+    assert_eq!(ledger.record(NAME).epoch, 2);
+}
+
+#[test]
+fn an_offer_has_to_last_longer_than_the_guard() {
+    let mut ledger = with_guard(true, 2 * DAY);
+    ledger.at = 3 * DAY;
+    let code = ledger.refused(NAME, offer_to(2), &[&owner(1)]);
+    assert_eq!(code, NamesCode::TransferInvalid);
+    ledger.at = 2 * DAY;
+    ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+    // Nobody finished it in time, so it is of no use, and can be withdrawn.
+    ledger.at = 5 * DAY;
+    let code = ledger.refused(NAME, Action::GuardFinish, &[&owner(1)]);
+    assert_eq!(code, NamesCode::TransferInvalid);
+    let guarded = ledger.record(NAME).pending_guarded.as_ref();
+    let change = guarded.expect("it waits").id;
+    let unknown = OpId::from_bytes([1; 32]);
+    let code = ledger.refused(NAME, Action::GuardVeto { change: unknown }, &[&owner(1)]);
+    assert_eq!(code, NamesCode::OpAhead);
+    ledger.ok(NAME, Action::GuardVeto { change }, &[&owner(1)]);
+    assert_eq!(ledger.record(NAME).pending_guarded, None);
 }

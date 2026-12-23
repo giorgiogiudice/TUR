@@ -665,6 +665,23 @@ impl Follower {
         self.answer(names)
     }
 
+    /// The names with a guarded change that waits, for which a key is one of the
+    /// recovery keys or of the owner. If that change is not wanted, they can
+    /// veto it until it takes effect.
+    pub fn guarded_by(&self, key: &OwnerKey) -> Answer<Vec<&NameRecord>> {
+        let concerns = |record: &NameRecord| {
+            let keys = record.recovery.as_ref();
+            record.owner.contains(key) || keys.is_some_and(|keys| keys.by.contains(key))
+        };
+        let names = self
+            .chain
+            .final_state()
+            .records()
+            .filter(|record| record.pending_guarded.is_some() && concerns(record))
+            .collect();
+        self.answer(names)
+    }
+
     /// The verified state, to be written to a file.
     pub fn snapshot(&self) -> Snapshot {
         Snapshot::of(&self.chain)

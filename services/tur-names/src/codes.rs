@@ -133,6 +133,14 @@ string_enum! {
         RecoveryPending => "TUR-NAMES-RECOVERY-004",
         /// The delay of the recovery is too short.
         RecoveryDelayTooShort => "TUR-NAMES-RECOVERY-005",
+        /// The owner alone cannot cancel the recovery.
+        RecoveryNotCancellable => "TUR-NAMES-RECOVERY-006",
+        /// Another guarded change waits.
+        GuardPending => "TUR-NAMES-RECOVERY-007",
+        /// No such guarded change waits.
+        GuardNotPending => "TUR-NAMES-RECOVERY-008",
+        /// The guard time is not over.
+        GuardTooEarly => "TUR-NAMES-RECOVERY-009",
         /// The name is not one label below.
         ChildInvalid => "TUR-NAMES-SUB-001",
         /// A delegated name cannot do this.
@@ -715,6 +723,53 @@ impl NamesCode {
                                         cancel a recovery.",
                 recovery_action: "Choose a longer delay.",
             },
+            NamesCode::RecoveryNotCancellable => CodeEntry {
+                code: self,
+                title: "Owner alone cannot cancel",
+                severity: Severity::Notice,
+                detection: "A cancellation of a recovery lacks signatures of the recovery keys, \
+                            and the settings of the name ask for them.",
+                user_message: "This recovery can be cancelled only by the owner and the recovery \
+                               keys together.",
+                technical_explanation: "The owner chose this with the recovery keys. It keeps \
+                                        somebody who stole the key of the owner from stopping the \
+                                        recovery.",
+                recovery_action: "Ask the holders of the recovery keys to sign the cancellation as \
+                                  well.",
+            },
+            NamesCode::GuardPending => CodeEntry {
+                code: self,
+                title: "A guarded change is waiting",
+                severity: Severity::Notice,
+                detection: "A change that the guard of the name covers came while another one \
+                            waits.",
+                user_message: "Another important change of this name is waiting for its guard \
+                               time.",
+                technical_explanation: "One guarded change waits at a time, so that the recovery \
+                                        keys have one thing to look at.",
+                recovery_action: "Finish the waiting change when its time is over, or withdraw it.",
+            },
+            NamesCode::GuardNotPending => CodeEntry {
+                code: self,
+                title: "No such guarded change",
+                severity: Severity::Notice,
+                detection: "An operation refers to a guarded change that does not wait.",
+                user_message: "This change is not waiting.",
+                technical_explanation: "It took effect, was vetoed or withdrawn before, or ended \
+                                        with a recovery.",
+                recovery_action: "Look at the history of the name.",
+            },
+            NamesCode::GuardTooEarly => CodeEntry {
+                code: self,
+                title: "Guard time is not over",
+                severity: Severity::Notice,
+                detection: "The owner finishes a guarded change before its guard time is over.",
+                user_message: "This change has to wait longer, so that the recovery keys can \
+                               object.",
+                technical_explanation: "The owner chose the guard time with the recovery keys. \
+                                        Until the change takes effect they can veto it.",
+                recovery_action: "Wait until the time shown for the change.",
+            },
             NamesCode::ChildInvalid => CodeEntry {
                 code: self,
                 title: "Not a name directly below",
@@ -1015,6 +1070,7 @@ impl NamesCode {
             self,
             NamesCode::NameUnknown
                 | NamesCode::OpAhead
+                | NamesCode::GuardTooEarly
                 | NamesCode::RenewalTooEarly
                 | NamesCode::NameExpired
                 | NamesCode::CommitmentLasting

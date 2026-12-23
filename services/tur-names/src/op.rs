@@ -29,8 +29,9 @@
 //!
 //! * [`Action::RegisterCommit`] states no name, because the name is what it
 //!   hides.
-//! * The three answers to an offer ([`Action::answers_offer`]) are bound to
-//!   the offer and the ownership epoch, and state version 0. Otherwise
+//! * The three answers to an offer and the veto of a guarded change
+//!   ([`Action::answers_offer`]) are bound to what they answer and to the
+//!   ownership epoch, and state version 0. Otherwise
 //!   everybody who can change the version could keep a signed acceptance from
 //!   ever being valid.
 
@@ -79,6 +80,27 @@ pub struct Recovery {
     pub by: OwnerSpec,
     /// How long after its start it can be finished, in milliseconds.
     pub delay_ms: u64,
+    /// Whether the owner alone can cancel a recovery. If not, it takes the
+    /// recovery keys as well. That keeps a thief with the key of the owner from
+    /// stopping it, and it leaves an honest owner helpless against recovery keys
+    /// that turn against them.
+    pub owner_can_cancel: bool,
+    /// How long an offer, new keys of the owner and a change of these settings
+    /// wait before they can take effect, in milliseconds. Meanwhile the recovery
+    /// keys can veto them. Zero: they take effect at once.
+    pub guard_ms: u64,
+}
+
+impl Recovery {
+    /// A recovery that the owner can cancel, without a guard.
+    pub fn new(by: OwnerSpec, delay_ms: u64) -> Recovery {
+        Recovery {
+            by,
+            delay_ms,
+            owner_can_cancel: true,
+            guard_ms: 0,
+        }
+    }
 }
 
 /// One published version of a site.
@@ -277,10 +299,18 @@ pub enum Action {
         /// Who is to own the name.
         new_owner: OwnerSpec,
     },
-    /// Stop a recovery. The owner.
+    /// Stop a recovery. The owner; together with the recovery keys if the
+    /// settings say so.
     RecoveryCancel,
     /// Finish a recovery when its delay is over. The recovery keys.
     RecoveryFinish,
+    /// Let a guarded change take effect when its guard time is over. The owner.
+    GuardFinish,
+    /// Stop a guarded change. The recovery keys, or the owner.
+    GuardVeto {
+        /// The operation that asked for the change.
+        change: OpId,
+    },
     /// Create a name one label below. The owner, or for a delegated name an
     /// administrator who may. For a delegated name that exists, the owner
     /// replaces the manager.
@@ -534,14 +564,16 @@ pub(crate) fn target_text(target: Option<&Target>) -> String {
 }
 
 impl Action {
-    /// Whether this accepts, declines or withdraws an offer. Such an operation
-    /// is bound to the offer and not to the version of the record.
+    /// Whether this accepts, declines or withdraws an offer, or vetoes a guarded
+    /// change. Such an operation is bound to what it answers and not to the
+    /// version of the record.
     pub fn answers_offer(&self) -> bool {
         matches!(
             self,
             Action::TransferAccept { .. }
                 | Action::TransferCancel { .. }
                 | Action::TransferDecline { .. }
+                | Action::GuardVeto { .. }
         )
     }
 
@@ -563,6 +595,8 @@ impl Action {
             Action::RecoveryStart { .. } => "recovery-start",
             Action::RecoveryCancel => "recovery-cancel",
             Action::RecoveryFinish => "recovery-finish",
+            Action::GuardFinish => "guard-finish",
+            Action::GuardVeto { .. } => "guard-veto",
             Action::SubnameCreate { .. } => "subname-create",
             Action::SubnameRemove { .. } => "subname-remove",
             Action::SubnameRelease { .. } => "subname-release",
@@ -611,6 +645,22 @@ impl Action {
                 "choose who can recover the name".to_owned(),
                 format!("recovery by: {}", recovery.by.describe()),
                 format!("after a delay of {} milliseconds", recovery.delay_ms),
+                if recovery.owner_can_cancel {
+                    "the owner alone can cancel a recovery".to_owned()
+                } else {
+                    "THE OWNER ALONE CANNOT CANCEL A RECOVERY: THESE KEYS CAN TAKE THE NAME"
+                        .to_owned()
+                },
+                if recovery.guard_ms == 0 {
+                    "no guard: who has the keys of the owner can give the name away at once"
+                        .to_owned()
+                } else {
+                    format!(
+                        "guard: offers, new keys and changes of this wait {} milliseconds, and \
+                         these keys can veto them",
+                        recovery.guard_ms
+                    )
+                },
             ],
             Action::RotateOwner { new_owner } => vec![
                 "CHANGE THE KEYS OF THE OWNER".to_owned(),
@@ -654,6 +704,8 @@ impl Action {
             ],
             Action::RecoveryCancel => vec!["cancel the recovery".to_owned()],
             Action::RecoveryFinish => vec!["FINISH THE RECOVERY OF THE NAME".to_owned()],
+            Action::GuardFinish => vec!["let the change that waited take effect".to_owned()],
+            Action::GuardVeto { change } => vec![format!("stop the waiting change {change}")],
             Action::SubnameCreate { child, mode } => match mode {
                 SubnameMode::Delegated { manager } => vec![
                     format!("create {child}, which stays part of this name"),
@@ -687,7 +739,7 @@ impl fmt::Display for Operation {
         if self.action.answers_offer() {
             writeln!(
                 f,
-                "made for epoch {} of the name and this offer",
+                "made for epoch {} of the name and what it answers",
                 self.epoch
             )?;
         } else {
@@ -896,10 +948,7 @@ mod tests {
                 key: owner(2).key(),
             },
             Action::SetRecovery {
-                recovery: Some(Recovery {
-                    by: spec.clone(),
-                    delay_ms: 1,
-                }),
+                recovery: Some(Recovery::new(spec.clone(), 1)),
             },
             Action::TransferStart {
                 to: spec.clone(),
@@ -918,6 +967,8 @@ mod tests {
             },
             Action::RecoveryCancel,
             Action::RecoveryFinish,
+            Action::GuardFinish,
+            Action::GuardVeto { change: id },
             Action::SubnameCreate {
                 child: child.clone(),
                 mode: SubnameMode::Independent { owner: spec },

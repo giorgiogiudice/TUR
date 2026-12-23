@@ -104,7 +104,23 @@ pub fn parties(operation: &VerifiedOperation, record: Option<&NameRecord>) -> Ve
         | Action::SetRecovery { .. }
         | Action::TransferStart { .. }
         | Action::TransferCancel { .. }
-        | Action::RecoveryCancel => vec![owner()],
+        | Action::GuardFinish => vec![owner()],
+        Action::RecoveryCancel => {
+            let settings = record.and_then(|record| record.recovery.as_ref());
+            if settings.is_some_and(|settings| !settings.owner_can_cancel) {
+                vec![owner(), recovery()]
+            } else {
+                vec![owner()]
+            }
+        }
+        // Either of the two is enough.
+        Action::GuardVeto { .. } => {
+            let by_owner = record.is_some_and(|record| {
+                let is_owner = |key: &OwnerKey| record.owner.contains(key);
+                signers.iter().any(is_owner)
+            });
+            vec![if by_owner { owner() } else { recovery() }]
+        }
         Action::RotateOwner { new_owner } => {
             vec![owner(), party("the new keys", Some(new_owner))]
         }
@@ -122,6 +138,7 @@ pub fn parties(operation: &VerifiedOperation, record: Option<&NameRecord>) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::op::Recovery;
     use crate::state::State;
     use crate::testing::{announce, genesis, name, owner, register, sign};
 
@@ -172,5 +189,25 @@ mod tests {
         let operation = sign(&state, "", action, &[&owner(3)]);
         let operation = operation.verify().expect("good signatures");
         assert!(parties(&operation, None).is_empty());
+    }
+
+    #[test]
+    fn a_cancellation_needs_the_recovery_keys_if_the_owner_said_so() {
+        let mut state = ledger();
+        for (owner_can_cancel, expected) in [(true, 1), (false, 2)] {
+            let recovery = Some(Recovery {
+                owner_can_cancel,
+                ..Recovery::new(OwnerSpec::single(owner(3).key()), 86_400_000)
+            });
+            let settings = Action::SetRecovery { recovery };
+            let settings = sign(&state, NAME, settings, &[&owner(1)]);
+            let settings = settings.verify().expect("good signatures");
+            state.apply(&settings, 2000, 2).expect("applied");
+            let cancel = sign(&state, NAME, Action::RecoveryCancel, &[&owner(1)]);
+            let cancel = cancel.verify().expect("good signatures");
+            let all = parties(&cancel, state.record(&name(NAME)));
+            assert_eq!(all.len(), expected);
+            assert_eq!(all[0].missing, Some(0));
+        }
     }
 }

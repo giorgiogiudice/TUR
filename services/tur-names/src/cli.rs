@@ -334,6 +334,14 @@ pub enum OpCommand {
         /// How long the owner has to cancel a recovery, in hours
         #[arg(long, value_name = "HOURS", default_value_t = 168)]
         delay_hours: u64,
+        /// How long offers, new keys and changes of the recovery wait, so that
+        /// the recovery keys can veto them, in hours
+        #[arg(long, value_name = "HOURS", default_value_t = 0)]
+        guard_hours: u64,
+        /// To cancel a recovery takes the recovery keys as well. Then a thief
+        /// with your key cannot stop it, and neither can you alone
+        #[arg(long)]
+        owner_cannot_cancel: bool,
         /// Nobody can recover the name
         #[arg(long, conflicts_with = "by")]
         none: bool,
@@ -430,6 +438,22 @@ pub enum OpCommand {
         /// What every operation has.
         #[command(flatten)]
         common: Common,
+    },
+    /// Let a change that waited for the guard time take effect, as the owner
+    GuardFinish {
+        /// What every operation has.
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Stop a change that waits for the guard time, with the recovery keys or
+    /// as the owner
+    GuardVeto {
+        /// What every operation has.
+        #[command(flatten)]
+        common: Common,
+        /// The operation that asked for the change, if there is no saved state
+        #[arg(long, value_name = "ID")]
+        change: Option<String>,
     },
     /// Create a name one label below. With --to it belongs to somebody else
     /// for good; otherwise it stays part of the name above
@@ -1013,6 +1037,27 @@ struct Place {
 }
 
 impl Place {
+    /// The guarded change that is meant: the one given, or the waiting one.
+    fn guarded(&self, given: Option<&str>) -> Result<OpId, Failure> {
+        if let Some(text) = given {
+            return Ok(text.parse::<OpId>()?);
+        }
+        let Some(snapshot) = &self.snapshot else {
+            return Err(Failure::Usage(
+                "--change is needed if there is no --state".to_owned(),
+            ));
+        };
+        let record = snapshot.state.record(&self.name);
+        match record.and_then(|record| record.pending_guarded.as_ref()) {
+            Some(guarded) => Ok(guarded.id),
+            None => Err(NamesError::new(
+                NamesCode::GuardNotPending,
+                format!("no change of {} waits", self.name),
+            )
+            .into()),
+        }
+    }
+
     /// The transfer that is meant: the one given, or the pending one.
     fn transfer(&self, given: Option<&str>) -> Result<OpId, Failure> {
         if let Some(text) = given {
@@ -1304,6 +1349,8 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             by,
             threshold,
             delay_hours,
+            guard_hours,
+            owner_cannot_cancel,
             none,
         } => {
             let recovery = if *none {
@@ -1312,6 +1359,8 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
                 Some(Recovery {
                     by: parse_owner(by, *threshold)?,
                     delay_ms: delay_hours.saturating_mul(HOUR_MS),
+                    owner_can_cancel: !*owner_cannot_cancel,
+                    guard_ms: guard_hours.saturating_mul(HOUR_MS),
                 })
             };
             let action = Action::SetRecovery { recovery };
@@ -1386,6 +1435,14 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             place(common, Bound::Version)?,
             Action::RecoveryFinish,
         ),
+        OpCommand::GuardFinish { common } => {
+            (common, place(common, Bound::Version)?, Action::GuardFinish)
+        }
+        OpCommand::GuardVeto { common, change } => {
+            let place = place(common, Bound::Epoch)?;
+            let change = place.guarded(change.as_deref())?;
+            (common, place, Action::GuardVeto { change })
+        }
         OpCommand::SubnameCreate {
             common,
             child,
@@ -1486,6 +1543,12 @@ fn state_show(
             recovery.by.describe(),
             recovery.delay_ms
         ));
+        if !recovery.owner_can_cancel {
+            lines.push("The owner alone cannot cancel a recovery".to_owned());
+        }
+        if recovery.guard_ms > 0 {
+            lines.push(format!("Guard: {} milliseconds", recovery.guard_ms));
+        }
     }
     if let Some(transfer) = &record.pending_transfer {
         lines.push(format!(
@@ -1500,6 +1563,14 @@ fn state_show(
             "BEING RECOVERED FOR: {}, ready at {}",
             recovery.new_owner.describe(),
             recovery.ready_at
+        ));
+    }
+    if let Some(guarded) = &record.pending_guarded {
+        lines.push(format!(
+            "WAITS TO {}, from {} on (change {})",
+            guarded.change.describe(),
+            guarded.ready_at,
+            guarded.id
         ));
     }
     lines.extend(below_lines(&below));

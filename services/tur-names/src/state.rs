@@ -20,7 +20,9 @@
 //! | `transfer-accept`, `transfer-decline` | the recipient |
 //! | `recovery-start` | the recovery keys, and the new owner |
 //! | `recovery-finish` | the recovery keys |
-//! | `recovery-cancel` | the owner |
+//! | `recovery-cancel` | the owner; also the recovery keys if [`crate::op::Recovery::owner_can_cancel`] is false |
+//! | `guard-finish` | the owner |
+//! | `guard-veto` | the recovery keys, or the owner |
 //! | `subname-create` | the owner; for a new delegated name also an administrator with `subnames` |
 //! | `subname-remove`, `subname-release` | the owner |
 //!
@@ -75,6 +77,21 @@
 //! The answers to an offer are valid for the offer and the ownership epoch they
 //! name, whatever the version. A recovery that is started and cancelled again
 //! changes the version, and a signed acceptance stays valid.
+//!
+//! # The guard
+//!
+//! With [`crate::op::Recovery::guard_ms`], `transfer-start`, `rotate-owner` and
+//! `set-recovery` change nothing at first. The change waits in
+//! [`NameRecord::pending_guarded`], and when the guard time is over the owner
+//! lets it take effect with `guard-finish`. Until that is done the recovery
+//! keys can veto it, also after the guard time; the owner can withdraw it in the
+//! same way. While a recovery is pending it cannot take effect, and a finished
+//! recovery ends it. One change waits at a time. Everything else can be changed
+//! meanwhile. The guard that counts is the one before the change, so nobody can
+//! shorten it at once. The first choice of recovery keys has no guard.
+//!
+//! A veto is bound to the change and not to the version. Otherwise a thief who
+//! changes the target in every block could keep it from ever being valid.
 //!
 //! # Lifetime
 //!
@@ -133,7 +150,7 @@ use crate::op::{
 };
 use crate::owner::{OwnerKey, OwnerSpec};
 use crate::record::{
-    Admin, Change, HistoryEntry, Life, Mode, NameRecord, PendingRecovery, Transfer,
+    Admin, Change, Guarded, GuardedChange, HistoryEntry, Life, Mode, NameRecord, PendingRecovery, Transfer,
 };
 
 /// The most administrators of one name.
@@ -352,10 +369,34 @@ impl Step<'_> {
         Err(refusal)
     }
 
-    /// The signers without those that are there for the new owner only.
-    fn without(&self, new_owner: &OwnerSpec, present: &OwnerSpec) -> Vec<OwnerKey> {
-        let counts = |key: &OwnerKey| present.contains(key) || !new_owner.contains(key);
+    /// The signers without those that are there for somebody else only.
+    fn without(&self, other: &OwnerSpec, present: &OwnerSpec) -> Vec<OwnerKey> {
+        let counts = |key: &OwnerKey| present.contains(key) || !other.contains(key);
         self.signers.iter().copied().filter(counts).collect()
+    }
+
+    /// Whether the owner signed, where somebody else signs as well.
+    fn owner_with(&self, record: &NameRecord, other: &OwnerSpec) -> Result<(), NamesError> {
+        let present = self.without(other, &record.owner);
+        if present.is_empty() {
+            return self.owner_only(record);
+        }
+        let by_present = Step {
+            operation: self.operation,
+            signers: &present,
+            at: self.at,
+            height: self.height,
+        };
+        by_present.owner_only(record)
+    }
+
+    /// Whether the owner signed, or else the recovery keys.
+    fn owner_or_recovery(&self, record: &NameRecord) -> Result<(), NamesError> {
+        let by_recovery = match &record.recovery {
+            Some(recovery) => recovery.by.authorises(self.signers),
+            None => refuse(NamesCode::RecoveryNotConfigured, "there are no keys for it"),
+        };
+        by_recovery.or_else(|_| self.owner_only(record))
     }
 
     /// Whether the new owner signed as well, which proves that somebody has
@@ -395,6 +436,17 @@ fn not_recovering(record: &NameRecord) -> Result<(), NamesError> {
     }
 }
 
+/// Refuses while a guarded change waits.
+fn not_guarded(record: &NameRecord) -> Result<(), NamesError> {
+    match &record.pending_guarded {
+        Some(guarded) => refuse(
+            NamesCode::GuardPending,
+            format!("{} waits until {}", guarded.id, guarded.ready_at),
+        ),
+        None => Ok(()),
+    }
+}
+
 /// The offer an answer is about.
 fn offer(record: &NameRecord, id: &OpId) -> Result<Transfer, NamesError> {
     if let Some(transfer) = &record.pending_transfer
@@ -408,6 +460,11 @@ fn offer(record: &NameRecord, id: &OpId) -> Result<Transfer, NamesError> {
             NamesCode::TransferExpired,
             format!("{id} was not accepted in time"),
         );
+    }
+    // An offer that waits for the guard time can be answered later.
+    let waits = |guarded: &Guarded| guarded.id == *id;
+    if record.pending_guarded.as_ref().is_some_and(waits) {
+        return refuse(NamesCode::OpAhead, format!("{id} has not taken effect"));
     }
     // The answer can be here before the offer is. Which of these codes it is
     // decides only whether somebody keeps the answer, not whether it is valid.
@@ -985,6 +1042,7 @@ impl State {
                 | Action::RecoveryStart { .. }
                 | Action::RecoveryCancel
                 | Action::RecoveryFinish
+                | Action::GuardVeto { .. }
         );
         if life == Life::Free || (life == Life::Grace && !goes_on) {
             return refuse(
@@ -1056,33 +1114,21 @@ impl State {
                         format!("{} ms, the least is {least} ms", chosen.delay_ms),
                     );
                 }
-                record.recovery = recovery.clone();
                 let recovery = recovery.clone();
-                step.change(&mut record, Change::RecoverySet { recovery })?;
+                let change = GuardedChange::SetRecovery { recovery };
+                plan.keep = self.guarded(&mut record, step, change)?;
             }
             Action::RotateOwner { new_owner } => {
-                let present = step.without(new_owner, &record.owner);
-                if present.is_empty() {
-                    step.owner_only(&record)?;
-                }
-                let by_present = Step {
-                    operation: step.operation,
-                    signers: &present,
-                    at: step.at,
-                    height: step.height,
-                };
-                by_present.owner_only(&record)?;
+                step.owner_with(&record, new_owner)?;
                 not_offered(&record)?;
                 not_recovering(&record)?;
                 step.proved(new_owner)?;
                 if *new_owner == record.owner {
                     return refuse(NamesCode::OwnerSpecInvalid, "these are the keys it has");
                 }
-                let previous = mem::replace(&mut record.owner, new_owner.clone());
-                plan.keep = self.followers(&record, step, true)?;
-                record.epoch = raised(record.epoch)?;
-                let owner = new_owner.clone();
-                step.change(&mut record, Change::Rotated { previous, owner })?;
+                let new_owner = new_owner.clone();
+                let change = GuardedChange::RotateOwner { new_owner };
+                plan.keep = self.guarded(&mut record, step, change)?;
             }
             Action::TransferStart {
                 to,
@@ -1110,8 +1156,8 @@ impl State {
                     note_hash: *note_hash,
                     started_at: at,
                 };
-                record.pending_transfer = Some(transfer.clone());
-                step.change(&mut record, Change::TransferStarted { transfer })?;
+                let change = GuardedChange::TransferStart { transfer };
+                plan.keep = self.guarded(&mut record, step, change)?;
             }
             Action::TransferAccept { transfer, target } => {
                 let transfer = offer(&record, transfer)?;
@@ -1152,6 +1198,7 @@ impl State {
                 plan.keep = self.followers(&record, step, false)?;
                 record.epoch = raised(record.epoch)?;
                 record.pending_transfer = None;
+                record.pending_guarded = None;
                 record.target = after;
                 let change = Change::Transferred {
                     transfer: Box::new(transfer),
@@ -1196,7 +1243,19 @@ impl State {
                 step.change(&mut record, Change::RecoveryStarted { recovery: pending })?;
             }
             Action::RecoveryCancel => {
-                step.owner_only(&record)?;
+                match &record.recovery {
+                    Some(recovery) if !recovery.owner_can_cancel => {
+                        step.owner_with(&record, &recovery.by)?;
+                        let signed = step.signers.iter().filter(|key| recovery.by.contains(key));
+                        if signed.count() < usize::from(recovery.by.threshold()) {
+                            return refuse(
+                                NamesCode::RecoveryNotCancellable,
+                                "the recovery keys have to sign as well",
+                            );
+                        }
+                    }
+                    _ => step.owner_only(&record)?,
+                }
                 let Some(pending) = record.pending_recovery.take() else {
                     return refuse(NamesCode::RecoveryNotPending, "there is none to cancel");
                 };
@@ -1225,8 +1284,39 @@ impl State {
                     previous,
                     admins_removed: mem::take(&mut record.admins),
                     transfer_removed: record.pending_transfer.take().map(|offer| offer.id),
+                    guarded_removed: record.pending_guarded.take().map(|guarded| guarded.id),
                 };
                 step.change(&mut record, change)?;
+            }
+            Action::GuardFinish => {
+                step.owner_only(&record)?;
+                let Some(guarded) = record.pending_guarded.take() else {
+                    return refuse(NamesCode::GuardNotPending, "there is none to finish");
+                };
+                not_recovering(&record)?;
+                if at < guarded.ready_at {
+                    return refuse(
+                        NamesCode::GuardTooEarly,
+                        format!("ready at {}, and it is {at}", guarded.ready_at),
+                    );
+                }
+                plan.keep = self.take_effect(&mut record, step, guarded.change)?;
+            }
+            Action::GuardVeto { change } => {
+                step.owner_or_recovery(&record)?;
+                let waits = |guarded: &Guarded| guarded.id == *change;
+                if !record.pending_guarded.as_ref().is_some_and(waits) {
+                    let known = record.history.iter().any(|entry| entry.operation == *change);
+                    let code = if known {
+                        NamesCode::GuardNotPending
+                    } else {
+                        NamesCode::OpAhead
+                    };
+                    return refuse(code, format!("{change} does not wait"));
+                }
+                record.pending_guarded = None;
+                let change = *change;
+                step.change(&mut record, Change::GuardVetoed { change })?;
             }
             Action::SubnameCreate { child, mode } => {
                 // What cannot be undone is for the owner alone.
@@ -1271,6 +1361,76 @@ impl State {
         }
         plan.keep.insert(0, record);
         Ok(plan)
+    }
+
+    /// Makes a change that the guard of a name covers, or lets it wait. Returns
+    /// the other records that it changes.
+    fn guarded(
+        &self,
+        record: &mut NameRecord,
+        step: &Step<'_>,
+        change: GuardedChange,
+    ) -> Result<Vec<NameRecord>, NamesError> {
+        not_guarded(record)?;
+        let guard_ms = record.recovery.as_ref().map_or(0, |keys| keys.guard_ms);
+        if guard_ms == 0 {
+            return self.take_effect(record, step, change);
+        }
+        let ready_at = step.at.saturating_add(guard_ms);
+        if let GuardedChange::TransferStart { transfer } = &change
+            && transfer.expires_at <= ready_at
+        {
+            return refuse(
+                NamesCode::TransferInvalid,
+                format!("it ends before it can take effect at {ready_at}"),
+            );
+        }
+        let guarded = Guarded {
+            id: step.operation,
+            change,
+            ready_at,
+            started_at: step.at,
+        };
+        record.pending_guarded = Some(guarded.clone());
+        let guarded = Box::new(guarded);
+        step.change(record, Change::GuardStarted { guarded })?;
+        Ok(Vec::new())
+    }
+
+    /// Makes a change that the guard of a name covers. Returns the other
+    /// records that it changes.
+    fn take_effect(
+        &self,
+        record: &mut NameRecord,
+        step: &Step<'_>,
+        change: GuardedChange,
+    ) -> Result<Vec<NameRecord>, NamesError> {
+        let mut others: Vec<NameRecord> = Vec::new();
+        match change {
+            GuardedChange::SetRecovery { recovery } => {
+                record.recovery.clone_from(&recovery);
+                step.change(record, Change::RecoverySet { recovery })?;
+            }
+            GuardedChange::RotateOwner { new_owner } => {
+                let owner = new_owner.clone();
+                let previous = mem::replace(&mut record.owner, new_owner);
+                others = self.followers(record, step, true)?;
+                record.epoch = raised(record.epoch)?;
+                step.change(record, Change::Rotated { previous, owner })?;
+            }
+            GuardedChange::TransferStart { mut transfer } => {
+                if transfer.expires_at <= step.at {
+                    return refuse(
+                        NamesCode::TransferInvalid,
+                        format!("it ended at {}", transfer.expires_at),
+                    );
+                }
+                transfer.started_at = step.at;
+                record.pending_transfer = Some(transfer.clone());
+                step.change(record, Change::TransferStarted { transfer })?;
+            }
+        }
+        Ok(others)
     }
 
     /// Whether a name can be announced, by how many the signers announced
@@ -1399,6 +1559,7 @@ impl State {
             recovery: None,
             pending_transfer: None,
             pending_recovery: None,
+            pending_guarded: None,
             parent: None,
             mode: Mode::TopLevel,
             manager: None,
@@ -1568,6 +1729,7 @@ impl State {
             recovery: None,
             pending_transfer: None,
             pending_recovery: None,
+            pending_guarded: None,
             parent: Some(above.id),
             mode,
             manager,
