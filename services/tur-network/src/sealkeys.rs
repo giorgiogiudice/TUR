@@ -127,7 +127,9 @@ impl SealedKeys {
     ///
     /// # Errors
     ///
-    /// Those of [`check_read_key`], and
+    /// Those of [`check_read_key`]; [`NetworkCode::SealHistoryInvalid`] if
+    /// another key is held for that epoch, which only a publisher that signed
+    /// two keys for one epoch can cause; and
     /// [`NetworkCode::SealKeyFileUnusable`] if there is no room for it.
     /// Nothing is changed then.
     pub(crate) fn take(
@@ -162,10 +164,16 @@ impl SealedKeys {
         from: Option<NodeId>,
         at: u64,
     ) -> Result<bool, NetworkError> {
-        if self.get(&site, epoch) == Some(key) {
-            return Ok(false);
+        if let Some(held) = self.get(&site, epoch) {
+            if held == key {
+                return Ok(false);
+            }
+            return Err(NetworkError::new(
+                NetworkCode::SealHistoryInvalid,
+                format!("another key is held for epoch {epoch} of {site}"),
+            ));
         }
-        if !self.keys.contains_key(&(site, epoch)) && self.keys.len() >= MAX_READ_KEYS {
+        if self.keys.len() >= MAX_READ_KEYS {
             return Err(unusable(format!(
                 "{MAX_READ_KEYS} read keys are held already"
             )));
@@ -681,6 +689,7 @@ mod tests {
 
     use super::*;
     use crate::blobstore::MemoryStore;
+    use crate::encoding::hex_encode;
     use crate::envelope::Envelope;
     use crate::files::write_atomic;
     use crate::seal::SealRandom;
@@ -954,6 +963,14 @@ mod tests {
         assert_eq!(keys.take(&record, &key, Some(node(2)), NOW), Ok(true));
         assert_eq!(keys.take(&record, &key, None, NOW + 1), Ok(false));
         assert_eq!(keys.giver(&site(), 1), Some(node(2)));
+        // A publisher that signed two keys for one epoch.
+        let mut second = record.clone();
+        let part = second.sealed.as_mut().expect("a sealed record");
+        part.commit = hex_encode(&wrong.commitment(&site(), 1));
+        let before = keys.clone();
+        let result = keys.take(&second, &wrong, None, NOW + 2);
+        assert_eq!(code(result), NetworkCode::SealHistoryInvalid);
+        assert_eq!(keys, before);
         assert_eq!(keys.epochs().collect::<Vec<_>>(), [(site(), 1)]);
         assert!(keys.drop_where(|other, epoch| *other == site() && epoch == 1));
         assert!(!keys.drop_where(|_, _| true));
