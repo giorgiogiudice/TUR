@@ -2,37 +2,80 @@
 
 //! The witnesses under bad conditions.
 //!
-//! **Safety** is checked in three hundred schedules, each made from a fixed
-//! seed: messages are late, overtake each other and get lost, the network
-//! falls apart, nodes crash in the middle of what they do and begin again
-//! from their disk, and one of four witnesses is dishonest in one of five
-//! ways. After each step no two honest nodes may contradict each other.
+//! **Safety** is checked in schedules that are each made from a fixed seed:
+//! messages are late, overtake each other and get lost, the network falls
+//! apart, nodes crash in the middle of what they do and begin again from their
+//! disk, and one of four witnesses is dishonest in one of six ways. No two
+//! honest nodes may contradict each other, and no witness may vote twice.
+//!
+//! * In 128 schedules six people register, change, trade and recover three
+//!   names meanwhile ([`Traders`]), and what came of it is checked.
+//! * In 48 schedules witnesses crash again and again at the moment they vote.
+//! * In 24 schedules a witness loses its disk just after a vote.
 //!
 //! **Liveness** is checked in the calm case, with a bound.
 
 mod support;
 
-use support::{Behaviour, CALM, Links, Network, node, noted, owner, recorded, shows, single};
+use support::traders::{Tally, Traders};
+use support::{
+    Behaviour, Disk, Links, Network, genesis_with_delay, node, noted, owner, recorded, shows,
+    single,
+};
 use tur_names::codes::NamesCode;
 use tur_names::follower::{Outcome, Standing};
+use tur_names::witness::{KEEP_EPOCHS, SILENT_EPOCHS};
 
-const BEHAVIOURS: [Option<Behaviour>; 6] = [
+const BEHAVIOURS: [Option<Behaviour>; 7] = [
     None,
     Some(Behaviour::TwoBlocks),
     Some(Behaviour::VotesForAll),
     Some(Behaviour::Withholds),
     Some(Behaviour::ServesNothing),
     Some(Behaviour::ServesForgery),
+    Some(Behaviour::Equivocates),
 ];
 
-/// One schedule. Returns the height of the last final block.
-fn schedule(seed: u64) -> u64 {
-    let mut network = Network::new(4, seed);
+/// How many schedules each of four tests has.
+const SCHEDULES: u64 = 32;
+
+/// One schedule: six times a storm of four epochs and five calm epochs after
+/// it. In the calm ones something becomes final, so that there is something to
+/// contradict in the next storm.
+fn schedule(seed: u64, tally: &mut Tally) {
+    // A recovery takes three epochs at least, or none would end in time.
+    let mut network = Network::on(genesis_with_delay(4, 3), seed);
     let follower = network.add_follower(20);
-    let dishonest = node(1 + (seed % 4) as u8);
-    if let Some(behaviour) = BEHAVIOURS[(seed % 6) as usize] {
-        network.corrupt(dishonest, behaviour);
+    let mut traders = Traders::new(follower);
+    if let Some(behaviour) = BEHAVIOURS[(seed % 7) as usize] {
+        network.corrupt(node(1 + (seed % 4) as u8), behaviour);
     }
+    network.epochs(1);
+    for _ in 0..6 {
+        for _ in 0..4 {
+            storm(&mut network, seed);
+            traders.act(&mut network);
+            network.epochs(1);
+        }
+        network.assert_consistent();
+        network.heal();
+        for _ in 0..5 {
+            traders.act(&mut network);
+            network.epochs(1);
+        }
+        network.assert_consistent();
+    }
+    traders.submit_again(&mut network);
+    let quiet = network.until(100, |network| {
+        traders.is_decided(network) && network.is_level()
+    });
+    assert!(quiet.is_some(), "schedule {seed} does not come to rest");
+    network.assert_consistent();
+    tally.add(traders.check(&network));
+}
+
+/// Something bad, for the next epoch or longer.
+fn storm(network: &mut Network, seed: u64) {
     // From well within an epoch to longer than one.
     network.links = Links {
         least_ms: 1,
@@ -40,69 +83,195 @@ fn schedule(seed: u64) -> u64 {
         loss: 40 * (seed % 5),
     };
     let nodes = network.nodes();
-    for step in 0..16u8 {
-        if network.is_up(follower) && network.random(3) != 0 {
-            let number = 100 + step;
-            network.ask(follower, "", noted(number), &[&owner(number)]);
+    let victim = nodes[network.random(nodes.len() as u64) as usize];
+    match network.random(8) {
+        0 => network.crash(victim),
+        1 | 2 => {
+            let actions = network.random(4) as usize;
+            network.crash_soon(victim, actions);
         }
-        let victim = nodes[network.random(nodes.len() as u64) as usize];
-        match network.random(8) {
-            0 => network.crash(victim),
-            1 | 2 => {
-                let actions = network.random(4) as usize;
-                network.crash_soon(victim, actions);
-            }
-            3 => network.separate(victim, 1),
-            4 => network.reunite(),
-            _ => {}
+        3 => network.separate(victim, 1),
+        4 => network.reunite(),
+        5 => {
+            let messages = network.random(4) as usize;
+            network.crash_at_vote(victim, messages, Disk::Kept);
         }
-        // Who is down does not stay down for long.
-        for &id in &nodes {
-            if network.random(2) == 0 {
-                network.restart(id);
-            }
-        }
-        network.epochs(1);
-        if step % 4 == 3 {
-            network.assert_consistent();
-        }
+        _ => {}
     }
-    network.reunite();
-    network.links = CALM;
+    // Who is down does not stay down for long.
     for &id in &nodes {
-        network.restart(id);
+        if network.random(2) == 0 {
+            network.restart(id);
+        }
     }
-    network.epochs(4);
-    network.assert_consistent()
 }
 
 fn schedules(from: u64) {
-    let mut total = 0;
-    for seed in from..from + 75 {
-        total += schedule(seed);
+    let mut tally = Tally::default();
+    for seed in from..from + SCHEDULES {
+        schedule(seed, &mut tally);
     }
     // Otherwise the test would say nothing.
-    assert!(total > 75, "only {total} blocks became final");
+    assert!(tally.contested > 0, "{tally:?}");
+    for word in [
+        "register-commit",
+        "register",
+        "set-target",
+        "transfer-start",
+        "transfer-accept",
+        "transfer-cancel",
+        "rotate-owner",
+        "set-recovery",
+        "recovery-start",
+        "recovery-finish",
+    ] {
+        assert!(tally.words.contains_key(word), "no {word}: {tally:?}");
+    }
 }
 
 #[test]
-fn no_schedule_makes_honest_nodes_contradict_each_other_1() {
+fn no_schedule_gives_a_name_two_owners_1() {
     schedules(0);
 }
 
 #[test]
-fn no_schedule_makes_honest_nodes_contradict_each_other_2() {
+fn no_schedule_gives_a_name_two_owners_2() {
     schedules(1000);
 }
 
 #[test]
-fn no_schedule_makes_honest_nodes_contradict_each_other_3() {
+fn no_schedule_gives_a_name_two_owners_3() {
     schedules(2000);
 }
 
 #[test]
-fn no_schedule_makes_honest_nodes_contradict_each_other_4() {
+fn no_schedule_gives_a_name_two_owners_4() {
     schedules(3000);
+}
+
+/// The first witness makes two blocks whenever it leads, so there is always
+/// another block that a witness could vote for after a crash.
+#[test]
+fn a_witness_that_crashes_while_it_votes_never_votes_twice() {
+    let (mut falls, mut blocks) = (0, 0);
+    for seed in 0..48 {
+        let mut network = Network::new(4, seed);
+        network.corrupt(node(1), Behaviour::Equivocates);
+        let follower = network.add_follower(20);
+        network.epochs(1);
+        for number in 100..120u8 {
+            network.ask(follower, "", noted(number), &[&owner(number)]);
+            for witness in 2..=4 {
+                let id = node(witness);
+                network.restart(id);
+                match network.random(4) {
+                    // Everything is stored, and none, some or all of the
+                    // messages leave.
+                    0 | 1 => {
+                        let messages = network.random(6) as usize;
+                        network.crash_at_vote(id, messages, Disk::Kept);
+                    }
+                    // Not even everything is stored.
+                    2 => {
+                        let actions = network.random(4) as usize;
+                        network.crash_soon(id, actions);
+                    }
+                    _ => {}
+                }
+            }
+            network.epochs(1);
+            network.assert_consistent();
+        }
+        network.heal();
+        network.epochs(6);
+        blocks += network.assert_consistent();
+        falls += network.falls();
+    }
+    assert!(falls > 48, "only {falls} crashes");
+    assert!(blocks > 24, "only {blocks} blocks became final");
+}
+
+/// A witness loses its disk just after it voted, in an epoch whose leader made
+/// two blocks. Returns the network a while later, and in which epoch it was.
+fn after_a_loss(seed: u64, disk: Disk) -> (Network, Option<u64>) {
+    let victim = node(2 + (seed % 3) as u8);
+    let mut network = Network::new(4, seed);
+    network.corrupt(node(1), Behaviour::TwoBlocks);
+    let follower = network.add_follower(20);
+    network.epochs(1);
+    let mut lost = None;
+    for number in 100..140u8 {
+        network.ask(follower, "", noted(number), &[&owner(number)]);
+        let epoch = network.epoch();
+        if network.genesis.leader(epoch) == node(1) {
+            network.crash_at_vote(victim, usize::MAX, disk);
+        }
+        network.epochs(1);
+        if network.falls() > 0 {
+            lost = Some(epoch);
+            break;
+        }
+    }
+    (network, lost)
+}
+
+#[test]
+fn a_witness_that_lost_its_disk_and_says_so_does_not_vote_twice() {
+    let mut losses = 0;
+    for seed in 0..12 {
+        let victim = node(2 + (seed % 3) as u8);
+        let (mut network, lost) = after_a_loss(seed, Disk::Lost);
+        let Some(lost) = lost else {
+            continue;
+        };
+        losses += 1;
+        network.epochs(KEEP_EPOCHS - 2);
+        network.assert_consistent();
+        let silent = network.last_vote(victim).expect("it voted before");
+        assert!(silent <= lost + 1, "{seed}: {lost}, {silent}");
+        // Then it helps again.
+        for number in 140..160u8 {
+            network.ask(node(20), "", noted(number), &[&owner(number)]);
+            network.epochs(1);
+        }
+        network.epochs(6);
+        network.assert_consistent();
+        let last = network.last_vote(victim).expect("it voted before");
+        assert!(last > lost + KEEP_EPOCHS, "{seed}: {lost}, {last}");
+    }
+    assert!(losses > 6, "only {losses} losses");
+}
+
+/// Why it has to be said. This also shows that the simulation notices a second
+/// vote.
+#[test]
+fn a_witness_that_lost_its_disk_unnoticed_can_vote_twice() {
+    let mut twice = 0;
+    for seed in 0..12 {
+        let (network, _) = after_a_loss(seed, Disk::LostUnnoticed);
+        twice += network.double_votes().len();
+    }
+    assert!(twice > 0);
+}
+
+/// All witnesses of a new ledger have a new store, and none can know that the
+/// others have one as well.
+#[test]
+fn a_new_ledger_begins_after_the_silence() {
+    let mut network = Network::new(4, 8);
+    let follower = network.add_follower(20);
+    for number in 1..=4 {
+        network.delete_disk(node(number));
+    }
+    network.epochs(1);
+    let id = network.ask(follower, "", noted(100), &[&owner(100)]);
+    network.epochs(SILENT_EPOCHS - 2);
+    for number in 1..=4 {
+        assert_eq!(network.last_vote(node(number)), None);
+    }
+    let after = network.until(30, |network| network.is_final(follower, id));
+    assert!(after.is_some());
+    network.assert_consistent();
 }
 
 /// The bound: an operation is final at every witness within four epochs and
