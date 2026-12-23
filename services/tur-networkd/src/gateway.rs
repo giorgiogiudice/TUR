@@ -1319,6 +1319,8 @@ mod tests {
         let address = gateway.address();
         let readable = Readable {
             root,
+            seq: 1,
+            record: root,
             withdrawn: 0,
             records: Vec::new(),
         };

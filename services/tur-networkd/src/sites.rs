@@ -546,7 +546,7 @@ pub fn import(
 
 /// A site as `site_list` and `site_status` show it.
 pub fn describe(book: &SiteBook, site: SiteId, directory: &Path) -> Site {
-    let newest = book.newest(&site).map(|(record, _)| record);
+    let (newest, envelope) = book.newest(&site).unzip();
     Site {
         site,
         names: book
@@ -557,6 +557,7 @@ pub fn describe(book: &SiteBook, site: SiteId, directory: &Path) -> Site {
         title: present_title(book, &site),
         own: site_key_path(directory, &site).exists(),
         version: newest.map(|record| record.seq),
+        record: envelope.map(Envelope::id),
         root: newest.map(|record| record.root),
         published_at: newest.map(|record| record.published_at),
         withdrawn: newest.is_some() && book.current(&site).is_none(),
@@ -642,6 +643,10 @@ pub fn describe_store(
 pub struct Readable {
     /// The tree manifest of the newest version.
     pub root: ContentId,
+    /// The number of that version.
+    pub seq: u64,
+    /// The identifier of its signed record.
+    pub record: ContentId,
     /// The last number that was withdrawn; zero if none was.
     pub withdrawn: u64,
     /// The signed records that are held, oldest first. A name can show one of
@@ -672,9 +677,11 @@ pub fn browsable(book: &SiteBook, pins: &Pins) -> BTreeMap<SiteId, Readable> {
         .filter(|pin| !matches!(pin.reason, PinReason::Hosted { .. }))
         .filter_map(|pin| {
             let site = pin.reason.site();
-            let (record, _) = book.current(&site)?;
+            let (record, envelope) = book.current(&site)?;
             let readable = || Readable {
                 root: pin.root,
+                seq: record.seq,
+                record: envelope.id(),
                 withdrawn: book.withdrawn_up_to(&site),
                 records: book.history(&site),
             };
@@ -882,6 +889,10 @@ mod tests {
         // An older version is found by its number and its record together.
         let first = &readable[&site(1)];
         let records = book.history(&site(1));
+        assert_eq!((first.seq, first.record), (2, records[1].id()));
+        let described = describe(&book, site(1), Path::new("/nowhere"));
+        assert_eq!(described.version, Some(2));
+        assert_eq!(described.record, Some(records[1].id()));
         assert_eq!(first.version(2, &records[1].id(), NOW), Some(newest));
         assert!(first.version(1, &records[0].id(), NOW).is_some());
         assert_eq!(first.version(1, &records[1].id(), NOW), None);

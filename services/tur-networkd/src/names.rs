@@ -23,6 +23,10 @@
 //! reaches the core. Both share the socket, the limit for handshakes that go
 //! on at the same time, and the disk.
 //!
+//! There is one thing the task does for the store of sites: the core keeps the
+//! newest version of a site only, so a version that a name shows is held here
+//! ([`Blobs::hold_version`]). It reads which sites are here, and changes nothing.
+//!
 //! The control socket and the gateway ask this task over a bounded queue. If
 //! it is full, or there is no answer soon, that is said instead of waiting.
 //!
@@ -36,7 +40,7 @@
 
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Duration, timeout};
 use tur_names::codes::NamesCode;
 use tur_names::op::Target;
@@ -46,11 +50,13 @@ use tur_network::{NetworkError, NodeSecret};
 
 use crate::config::{Config, NamesConfig};
 use crate::control_names::{
-    AddContact, AskHistory, AskOffers, AskOperation, NameOnly, RemoveContact, SubmitName,
+    AddContact, AskHistory, AskOffers, AskOperation, AskState, NameOnly, RemoveContact, SubmitName,
 };
 use crate::control_server::Reply;
 use crate::errors::{Failure, ShellCode};
+use crate::gateway::Browsable;
 use crate::log::{Field, Level, Logger, now_ms};
+use crate::store::Blobs;
 
 pub mod actor;
 mod answers;
@@ -94,6 +100,8 @@ pub enum Ask {
     Tracked,
     /// The names that are offered to somebody.
     Offers(AskOffers),
+    /// The whole verified state.
+    State(AskState),
     /// The addresses of witnesses.
     Contacts,
     /// Add the address of a witness.
@@ -202,8 +210,9 @@ impl Names {
 /// Reads the genesis document and everything that was saved. Returns the way
 /// to the actor, and the actor's work, which has to be spawned.
 ///
-/// `secret` is the key of this node, for the witness. The state directory has
-/// to be locked.
+/// `secret` is the key of this node, for the witness. `sites` are the sites on
+/// this computer and `blobs` their store. The state directory has to be locked,
+/// and the node must not have deleted anything yet since the start.
 ///
 /// # Errors
 ///
@@ -215,6 +224,8 @@ pub fn start(
     config: &Config,
     names: &NamesConfig,
     secret: NodeSecret,
+    sites: watch::Receiver<Arc<Browsable>>,
+    blobs: Blobs,
     logger: Logger,
 ) -> Result<(Names, impl Future<Output = ()> + Send + 'static + use<>), Failure> {
     let unusable = |detail: String| {
@@ -254,7 +265,7 @@ pub fn start(
         questions,
         accepts: names.witness,
     };
-    let actor = Actor::new(Parts {
+    let mut actor = Actor::new(Parts {
         genesis,
         me,
         store,
@@ -263,8 +274,11 @@ pub fn start(
         witness,
         max_stale_ms: names.max_stale.saturating_mul(1_000),
         events,
+        sites,
+        blobs,
         logger,
     });
+    actor.keep_pinned();
     Ok((way, actor.run(submitted, reports, asked)))
 }
 

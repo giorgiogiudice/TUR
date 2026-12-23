@@ -12,16 +12,20 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
+use serde::{Deserialize, Serialize};
 use tur_names::op::Target;
 use tur_names::record::Life;
+use tur_names::snapshot::Snapshot;
+use tur_names::{NamesCode, NamesError};
+use tur_network::files::{read_optional, write_atomic};
 
-use crate::cli::{OutputArgs, POLL, read, show};
+use crate::cli::{OutputArgs, POLL, pin_text, read, show};
 use crate::client::Client;
 use crate::control::{self, Call, Nothing};
 use crate::control_names::{
-    AddContact, AskHistory, AskOffers, AskOperation, Below, ContactList, Decision, Freshness,
-    NameHistory, NameOnly, NamesStatus, Offer, Offers, Party, RemoveContact, Resolved, Shown,
-    Submission, SubmitName, TrackedList, states,
+    AddContact, AskHistory, AskOffers, AskOperation, AskState, Below, ContactList, Decision,
+    Freshness, NameHistory, NameOnly, NamesStatus, Offer, Offers, Party, RemoveContact, Resolved,
+    SavedState, Shown, Submission, SubmitName, TrackedList, states,
 };
 use crate::errors::{Failure, ShellCode};
 use crate::log::utc;
@@ -49,12 +53,47 @@ pub enum NamesCommand {
     Tracked(OutputArgs),
     /// List the names that are offered to somebody
     Offers(OffersArgs),
+    /// The verified state of the ledger, for making operations with "tur-names"
+    State {
+        /// What to do
+        #[command(subcommand)]
+        command: NamesStateCommand,
+    },
     /// The addresses of witnesses
     Contact {
         /// What to do
         #[command(subcommand)]
         command: ContactCommand,
     },
+}
+
+/// The commands under `names state`.
+#[derive(Debug, Subcommand)]
+pub enum NamesStateCommand {
+    /// Write it to a file for "tur-names op ... --state FILE"
+    Export(StateExportArgs),
+}
+
+/// Options of `names state export`.
+#[derive(Debug, Args)]
+pub struct StateExportArgs {
+    /// The file. One that is a saved state already is replaced, and any other
+    /// is left alone
+    pub file: PathBuf,
+    /// Also if the witnesses do not confirm at the moment what is known here
+    #[arg(long)]
+    pub even_if_stale: bool,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// What `names state export` has done.
+#[derive(Debug, Serialize, Deserialize)]
+struct Exported {
+    file: String,
+    names: u64,
+    freshness: Freshness,
 }
 
 /// The commands under `names contact`.
@@ -206,6 +245,9 @@ pub(crate) fn ask(
                 offers_text(&offers)
             })
         }
+        NamesCommand::State {
+            command: NamesStateCommand::Export(arguments),
+        } => export(&arguments, client, out),
         NamesCommand::Contact { command } => {
             let (call, output) = match command {
                 ContactCommand::Add(arguments) => {
@@ -224,6 +266,48 @@ pub(crate) fn ask(
             show(out, output, value, |list: ContactList| contacts_text(&list))
         }
     }
+}
+
+/// Writes the state the daemon has verified to a file.
+///
+/// This program writes it and not the daemon: the file belongs to the person
+/// who asks, its path counts from where they are, and the daemon can run with
+/// other rights than theirs or without access to their files.
+fn export(
+    arguments: &StateExportArgs,
+    client: &mut Client,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let refused = |detail: &str| {
+        let detail = format!("{}: {detail}", arguments.file.display());
+        NamesError::new(NamesCode::FileUnwritable, detail)
+    };
+    let path = std::path::absolute(&arguments.file).map_err(|error| refused(&error.to_string()))?;
+    // It could be the key of a person.
+    if read_optional(&path)?.is_some_and(|text| Snapshot::read(&text).is_err()) {
+        return Err(refused("there is a file that is not a saved state").into());
+    }
+    let value = client.call(&Call::NamesState(AskState {
+        even_if_stale: arguments.even_if_stale,
+    }))?;
+    let saved = read::<SavedState>(value)?;
+    // As the program that will use it does.
+    let checked = Snapshot::read(&saved.state)?;
+    write_atomic(&path, &saved.state)?;
+    let exported = Exported {
+        file: path.display().to_string(),
+        names: checked.state.records().count() as u64,
+        freshness: saved.freshness,
+    };
+    let value = control::to_value(&exported)?;
+    show(out, arguments.output, value, |exported: Exported| {
+        format!(
+            "{} names in {}\n{}",
+            exported.names,
+            exported.file,
+            fresh_text(&exported.freshness)
+        )
+    })
 }
 
 /// The text of a file or of the standard input, up to what the daemon takes.
@@ -451,6 +535,13 @@ fn status_text(status: &NamesStatus) -> String {
                 role.evidence
             );
         }
+        if let Some(newest) = &role.newest_evidence {
+            let _ = writeln!(
+                text,
+                "{} proofs that a witness contradicted itself are kept. The newest: {newest}",
+                role.evidence_files
+            );
+        }
     }
     if status.tracked > 0 {
         let _ = writeln!(
@@ -477,6 +568,14 @@ fn shown_text(shown: &Shown) -> String {
     }
     if let Some(record) = &shown.record {
         let _ = writeln!(text, "  shows: {}", target_text(record.target.as_ref()));
+        if let Some(site) = &shown.site_here {
+            let _ = writeln!(
+                text,
+                "  that site here: version {}, pin: {}",
+                site.version,
+                pin_text(site.version, &site.record)
+            );
+        }
         if let Some(expires_at) = record.expires_at {
             let _ = writeln!(text, "  registered until {}", utc(expires_at));
         }
@@ -593,8 +692,6 @@ fn contacts_text(list: &ContactList) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tur_names::NamesCode;
-
     use super::*;
 
     fn fresh(standing: &str, verified_as_of: Option<u64>) -> Freshness {

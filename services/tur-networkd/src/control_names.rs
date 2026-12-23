@@ -18,7 +18,7 @@ use tur_names::codes::NamesCode;
 use tur_names::op::Target;
 use tur_names::record::{HistoryEntry, Life, NameRecord};
 use tur_names::{LedgerId, Name, NoteHash, OpId, OwnerKey};
-use tur_network::NodeId;
+use tur_network::{ContentId, NodeId};
 
 /// How many names below a name are listed. How many there are is told too.
 pub const MAX_BELOW: usize = 500;
@@ -99,6 +99,27 @@ pub struct AskOperation {
 pub struct AskOffers {
     /// The public key of a person.
     pub key: String,
+}
+
+/// The parameters of `names_state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskState {
+    /// Answer also if the witnesses do not confirm what is here at the moment.
+    /// Without it that is refused with `TUR-NETWORK-NAMES-009`.
+    #[serde(default)]
+    pub even_if_stale: bool,
+}
+
+/// The result of `names_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedState {
+    /// The text of the file that `tur-names op … --state` reads. The client
+    /// writes it: the daemon writes nowhere but in its own directories.
+    pub state: String,
+    /// How fresh this is.
+    pub freshness: Freshness,
 }
 
 /// The parameters of `names_contact_add`.
@@ -204,6 +225,10 @@ pub struct WitnessRole {
     /// How often another witness was seen to sign two different things for the
     /// same epoch, since the start.
     pub evidence: u64,
+    /// How many proofs of that are on the disk, also from before the start.
+    pub evidence_files: u64,
+    /// The file with the proof for the latest epoch.
+    pub newest_evidence: Option<String>,
 }
 
 /// A key in every form in which people see it.
@@ -258,12 +283,24 @@ pub struct Shown {
     pub owner: Option<Party>,
     /// What the next operation on the name has to state.
     pub next: Option<Position>,
+    /// The newest version of the site it shows, if that is on this computer.
+    pub site_here: Option<SiteHere>,
     /// The offer that waits for an answer, if there is one.
     pub offer: Option<Offer>,
     /// The names below it.
     pub below: Below,
     /// How fresh this is.
     pub freshness: Freshness,
+}
+
+/// A version of a site on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteHere {
+    /// Its number.
+    pub version: u64,
+    /// The identifier of its signed record.
+    pub record: ContentId,
 }
 
 /// The ownership epoch and the version an operation is made for.

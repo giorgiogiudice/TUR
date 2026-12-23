@@ -57,6 +57,7 @@
 //! | `names_wait` | [`AskOperation`] | [`Decision`](crate::control_names::Decision) |
 //! | `names_tracked` | – | [`TrackedList`](crate::control_names::TrackedList) |
 //! | `names_offers` | [`AskOffers`] | [`Offers`](crate::control_names::Offers) |
+//! | `names_state` | [`AskState`] | [`SavedState`](crate::control_names::SavedState) |
 //! | `names_contacts` | – | [`ContactList`](crate::control_names::ContactList) |
 //! | `names_contact_add` | [`AddContact`] | [`ContactList`](crate::control_names::ContactList) |
 //! | `names_contact_remove` | [`RemoveContact`] | [`ContactList`](crate::control_names::ContactList) |
@@ -117,7 +118,7 @@ use tur_network::trust::Role;
 use tur_network::{ContentId, NodeId, SiteId};
 
 use crate::control_names::{
-    AddContact, AskHistory, AskOffers, AskOperation, NameOnly, RemoveContact, SubmitName,
+    AddContact, AskHistory, AskOffers, AskOperation, AskState, NameOnly, RemoveContact, SubmitName,
 };
 use crate::errors::{Failure, ShellCode};
 
@@ -321,6 +322,8 @@ pub enum Call {
     NamesTracked(Nothing),
     /// The names that are offered to somebody.
     NamesOffers(AskOffers),
+    /// The whole verified state, for making operations offline.
+    NamesState(AskState),
     /// The addresses of witnesses.
     NamesContacts(Nothing),
     /// Add the address of a witness, or replace it.
@@ -835,6 +838,9 @@ pub struct Site {
     pub own: bool,
     /// The number of the newest version, if there is one here.
     pub version: Option<u64>,
+    /// The identifier of the signed record of that version. With the number it
+    /// is what a name needs to show this version only.
+    pub record: Option<ContentId>,
     /// The tree manifest of that version.
     pub root: Option<ContentId>,
     /// When it was published, in Unix seconds, by the clock of its publisher.
@@ -1137,6 +1143,9 @@ mod tests {
             Call::NamesTracked(Nothing {}),
             Call::NamesOffers(AskOffers {
                 key: "x".to_owned(),
+            }),
+            Call::NamesState(AskState {
+                even_if_stale: true,
             }),
             Call::NamesContacts(Nothing {}),
             Call::NamesContactAdd(AddContact {

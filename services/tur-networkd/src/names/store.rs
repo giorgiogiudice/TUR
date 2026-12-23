@@ -6,6 +6,7 @@
 //! <state>/names/contacts.json                   the addresses of witnesses
 //! <state>/names/<ledger>/genesis.json           the genesis document, as it was given
 //! <state>/names/<ledger>/submitted.json         operations that are not decided
+//! <state>/names/<ledger>/evidence/              proofs that a witness broke the rules
 //! <state>/names/<ledger>/follower/finals.jsonl  the final blocks, one in each line
 //! <state>/names/<ledger>/follower/open.json     the notarized blocks after them
 //! <state>/names/<ledger>/witness/finals.jsonl   the same for the witness,
@@ -36,7 +37,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tur_names::block::CertifiedBlock;
-use tur_names::witness::{Saved, Stored, VoteRecord};
+use tur_names::witness::{Evidence, Saved, Stored, VoteRecord};
 use tur_names::{Genesis, SignedOperation};
 use tur_network::files::{create_private_directory, read_optional, write_atomic};
 use tur_network::{NetworkCode, NetworkError};
@@ -47,8 +48,12 @@ pub const NAMES_DIRECTORY: &str = "names";
 const GENESIS_FILE: &str = "genesis.json";
 const SUBMITTED_FILE: &str = "submitted.json";
 const FINALS_FILE: &str = "finals.jsonl";
+const EVIDENCE_DIRECTORY: &str = "evidence";
 const OPEN_FILE: &str = "open.json";
 const VOTES_FILE: &str = "votes.json";
+
+/// How many proofs are kept. The first ones stay.
+pub const MAX_EVIDENCE: usize = 64;
 
 /// The version of the files that are JSON documents.
 const VERSION: u32 = 1;
@@ -80,6 +85,15 @@ struct Document<T> {
     value: T,
 }
 
+/// The proofs that are on the disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvidenceFiles {
+    /// How many there are.
+    pub count: usize,
+    /// The one for the latest epoch.
+    pub newest: Option<PathBuf>,
+}
+
 /// The files of one ledger.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -99,6 +113,7 @@ impl Store {
         for part in [Part::Follower, Part::Witness] {
             create_private_directory(&directory.join(part.as_str()))?;
         }
+        create_private_directory(&directory.join(EVIDENCE_DIRECTORY))?;
         // The entries of the new directories. Without this a file in one of
         // them could be safe and the directory lost.
         for parent in [state_dir, &names, &directory] {
@@ -192,6 +207,46 @@ impl Store {
     pub fn save_submitted(&self, operations: &[&SignedOperation]) -> Result<(), NetworkError> {
         write_document(&self.directory.join(SUBMITTED_FILE), &operations)
     }
+
+    /// Keeps the proof that a witness signed two things for one epoch: both
+    /// statements with their signatures. There is one file for each witness and
+    /// epoch, which is never written again, and at most [`MAX_EVIDENCE`] files.
+    /// What is beyond that is not kept.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateUnwritable`] and [`NetworkCode::StateUnreadable`].
+    pub fn keep_evidence(&self, evidence: &Evidence) -> Result<(), NetworkError> {
+        // The epoch first and always as long, so that the names are in its
+        // order.
+        let name = format!("{:020}-{}.json", evidence.epoch, evidence.witness);
+        let path = self.directory.join(EVIDENCE_DIRECTORY).join(name);
+        if path.exists() || self.evidence()?.count >= MAX_EVIDENCE {
+            return Ok(());
+        }
+        write_document(&path, evidence)
+    }
+
+    /// Which proofs there are.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateUnreadable`].
+    pub fn evidence(&self) -> Result<EvidenceFiles, NetworkError> {
+        let directory = self.directory.join(EVIDENCE_DIRECTORY);
+        let entries = fs::read_dir(&directory).map_err(|error| unreadable(&directory, error))?;
+        let mut found = EvidenceFiles::default();
+        for entry in entries {
+            let path = entry.map_err(|error| unreadable(&directory, error))?.path();
+            // Not what was left of a write that was interrupted.
+            if path.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            found.count += 1;
+            found.newest = found.newest.max(Some(path));
+        }
+        Ok(found)
+    }
 }
 
 fn unreadable(path: &Path, detail: impl std::fmt::Display) -> NetworkError {
@@ -279,6 +334,7 @@ fn read_finals(path: &Path) -> Result<Vec<CertifiedBlock>, NetworkError> {
 #[cfg(test)]
 mod tests {
     use tur_names::block::{Block, GenesisBody, SignedBlock};
+    use tur_names::witness::Statement;
     use tur_names::{BlockId, StateHash};
     use tur_network::NodeSecret;
     use tur_network::files::FILE_MODE;
@@ -362,6 +418,39 @@ mod tests {
         assert_eq!(read.finals, vec![block(1)]);
         assert_eq!(read.open, Vec::new());
         assert_eq!(read.votes, votes(5));
+    }
+
+    #[test]
+    fn proofs_are_kept_once_and_not_without_end() {
+        let scratch = Scratch::new("names-evidence");
+        let store = Store::open(scratch.path(), &genesis()).expect("opened");
+        assert_eq!(store.evidence(), Ok(EvidenceFiles::default()));
+        let evidence = |epoch: u64, second: u64| Evidence {
+            witness: secret().node_id(),
+            epoch,
+            first: Statement::Proposal {
+                block: block(1).block,
+            },
+            second: Statement::Proposal {
+                block: block(second).block,
+            },
+        };
+        store.keep_evidence(&evidence(100, 2)).expect("kept");
+        store.keep_evidence(&evidence(9, 2)).expect("kept");
+        // The same witness and epoch: the first proof stays.
+        store.keep_evidence(&evidence(100, 3)).expect("no failure");
+        let found = store.evidence().expect("listed");
+        assert_eq!(found.count, 2);
+        let newest = found.newest.expect("a file");
+        let read = read_document::<Evidence>(&newest).expect("read");
+        assert_eq!(read, Some(evidence(100, 2)));
+        for epoch in 0..200 {
+            store.keep_evidence(&evidence(epoch, 2)).expect("kept");
+        }
+        let again = Store::open(scratch.path(), &genesis()).expect("opened");
+        let found = again.evidence().expect("listed");
+        assert_eq!(found.count, MAX_EVIDENCE);
+        assert_eq!(found.newest, Some(newest));
     }
 
     #[test]

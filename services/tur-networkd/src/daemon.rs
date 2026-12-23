@@ -141,11 +141,14 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
     let mailbox = Mailbox::open(&config.state_dir)?;
     let logger = Logger::new(config.verbose_ids);
     let mut server: JoinSet<()> = JoinSet::new();
+    let blobs = Blobs::new(&config.state_dir);
+    let browsable = watch::Sender::new(Arc::new(sites::browsable(&state.sites, &state.pins)));
     let names = match &config.names {
         Some(settings) => {
             // The key is read once more, because a key is never copied.
             let secret = core_glue::load_identity(&config.state_dir)?.node;
-            let (names, work) = names::start(&config, settings, secret, logger)?;
+            let (sites, blobs) = (browsable.subscribe(), blobs.clone());
+            let (names, work) = names::start(&config, settings, secret, sites, blobs, logger)?;
             server.spawn(work);
             Some(names)
         }
@@ -163,8 +166,6 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
     server.spawn(socket.serve(requests));
     // One for each piece of work that was begun, and that number is limited.
     let (work, mut results) = mpsc::unbounded_channel();
-    let blobs = Blobs::new(&config.state_dir);
-    let browsable = watch::Sender::new(Arc::new(sites::browsable(&state.sites, &state.pins)));
     let gateway_address = gateway.as_ref().map(Gateway::address);
     if let Some(gateway) = gateway {
         let directory = config.state_dir.clone();
@@ -1061,6 +1062,7 @@ impl Daemon {
             Call::NamesWait(parameters) => return self.ask_names(Ask::Wait(parameters), reply),
             Call::NamesTracked(_) => return self.ask_names(Ask::Tracked, reply),
             Call::NamesOffers(parameters) => return self.ask_names(Ask::Offers(parameters), reply),
+            Call::NamesState(parameters) => return self.ask_names(Ask::State(parameters), reply),
             Call::NamesContacts(_) => return self.ask_names(Ask::Contacts, reply),
             Call::NamesContactAdd(parameters) => {
                 return self.ask_names(Ask::ContactAdd(parameters), reply);

@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use iroh::endpoint::Connection;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinSet, block_in_place};
 use tokio::time::{Duration, Instant, MissedTickBehavior, interval, timeout};
 use tur_names::block::Head;
@@ -42,27 +42,33 @@ use tur_names::follower::{self, Follower, Outcome};
 use tur_names::wire::{Message, encode};
 use tur_names::witness::{self, Witness};
 use tur_names::{Genesis, Name, NamesCode, OpId, OwnerKey, SignedOperation};
-use tur_network::NodeId;
+use tur_network::{ContentId, NodeId};
 
 use super::contacts::{Contact, Contacts};
 use super::link::{
     Budget, CloseCode, Dialler, GUESTS, LinkEvent, LinkHandle, LinkRef, LinkSettings, close_now,
     frame, link,
 };
-use super::store::{Part, Store};
+use super::store::{EvidenceFiles, Part, Store};
 use super::{Ask, LookUp, Question, answers, check_witness};
 use crate::address;
 use crate::control;
 use crate::control_names::{
-    ContactList, Decision, LastHead, NamesStatus, Submission, TrackedList, WitnessRole,
+    ContactList, Decision, LastHead, NamesStatus, SavedState, Submission, TrackedList, WitnessRole,
     WitnessState,
 };
 use crate::control_server::Reply;
 use crate::errors::{Failure, ShellCode};
+use crate::gateway::Browsable;
 use crate::log::{Field, Level, Logger, now_ms};
+use crate::store::{Blobs, Hold};
 
 /// How many decided operations are remembered.
 const MAX_DECIDED: usize = 1024;
+
+/// How many versions of sites are kept because a name shows them. Anybody can
+/// let a name show an old version of a site that is here, so there is a limit.
+const MAX_KEPT: usize = 64;
 
 /// How long to wait after the first failure to connect, and at most.
 const RETRY_FIRST: Duration = Duration::from_millis(500);
@@ -81,6 +87,8 @@ pub(super) struct Parts {
     pub(super) witness: Option<Witness>,
     pub(super) max_stale_ms: u64,
     pub(super) events: mpsc::Sender<LinkEvent>,
+    pub(super) sites: watch::Receiver<Arc<Browsable>>,
+    pub(super) blobs: Blobs,
     pub(super) logger: Logger,
 }
 
@@ -169,9 +177,19 @@ pub(super) struct Actor {
     /// The last statement of each witness.
     heads: BTreeMap<NodeId, Head>,
     evidence: u64,
+    evidence_files: EvidenceFiles,
     /// Whose messages were refused in this epoch. Each is told once.
     rejected: BTreeSet<NodeId>,
     rejected_epoch: u64,
+
+    /// The sites on this computer.
+    sites: watch::Receiver<Arc<Browsable>>,
+    blobs: Blobs,
+    /// The versions that are kept because a name shows them, by their tree
+    /// manifests.
+    kept: BTreeMap<ContentId, Hold>,
+    /// The height for which that was found out last.
+    kept_at: Option<u64>,
 
     dialler: Option<Dialler>,
     /// By the other node, and whether it was dialled here.
@@ -186,6 +204,8 @@ pub(super) struct Actor {
 impl Actor {
     pub(super) fn new(parts: Parts) -> Actor {
         let epoch = Duration::from_millis(parts.genesis.body().epoch_ms);
+        // Only for `status`.
+        let evidence_files = parts.store.evidence().unwrap_or_default();
         Actor {
             epoch,
             genesis: parts.genesis,
@@ -205,8 +225,13 @@ impl Actor {
             halted: false,
             heads: BTreeMap::new(),
             evidence: 0,
+            evidence_files,
             rejected: BTreeSet::new(),
             rejected_epoch: 0,
+            sites: parts.sites,
+            blobs: parts.blobs,
+            kept: BTreeMap::new(),
+            kept_at: None,
             dialler: None,
             links: BTreeMap::new(),
             tasks: JoinSet::new(),
@@ -305,6 +330,46 @@ impl Actor {
                 }
             }
         }
+        self.keep_pinned();
+    }
+
+    /// Holds every version of a site here that a name shows, so that the node
+    /// does not delete it when there is a newer one. Does nothing if neither
+    /// the names nor the sites have changed.
+    ///
+    /// What is held already stays before anything new. What is not wanted any
+    /// more is deleted with the next garbage of the node.
+    pub(super) fn keep_pinned(&mut self) {
+        let height = self.follower.chain().final_height();
+        // An error means that the daemon is ending.
+        let changed = self.sites.has_changed().unwrap_or(false);
+        if self.kept_at == Some(height) && !changed {
+            return;
+        }
+        self.kept_at = Some(height);
+        let sites = self.sites.borrow_and_update().clone();
+        let wanted = answers::pinned(&self.follower, &sites, now_ms());
+        self.kept.retain(|root, _| wanted.contains(root));
+        for root in wanted {
+            if self.kept.len() >= MAX_KEPT {
+                break;
+            }
+            if self.kept.contains_key(&root) {
+                continue;
+            }
+            match self.blobs.hold_version(&root) {
+                Ok(Some(hold)) => {
+                    self.kept.insert(root, hold);
+                }
+                // Not all of it is here. The gateway says so.
+                Ok(None) => {}
+                Err(error) => {
+                    let fields = [("code", Field::Text(error.code.as_str()))];
+                    self.logger
+                        .write(Level::Warning, "names_version_not_kept", &fields);
+                }
+            }
+        }
     }
 
     fn ask_witness(&mut self, event: witness::Event, now: u64, queue: &mut VecDeque<Happened>) {
@@ -356,6 +421,11 @@ impl Actor {
                     ("code", Field::Text(evidence.code().as_str())),
                 ];
                 self.logger.write(Level::Error, "names_evidence", &fields);
+                let kept = self.store.keep_evidence(&evidence);
+                match kept.and_then(|()| self.store.evidence()) {
+                    Ok(files) => self.evidence_files = files,
+                    Err(error) => self.not_saved("evidence", error.code.as_str()),
+                }
             }
             witness::Notice::Halted(_) => self.halt(),
             witness::Notice::Rejected { from, error } => self.reject(from, &error),
@@ -763,7 +833,8 @@ impl Actor {
             Ask::Resolve(asked) => result(&answers::resolve(follower, name(&asked.name)?)),
             Ask::Show(asked) => {
                 let name = name(&asked.name)?;
-                result(&answers::show(follower, name, now_ms()))
+                let sites = self.sites.borrow().clone();
+                result(&answers::show(follower, &sites, name, now_ms()))
             }
             Ask::History(asked) => {
                 let name = name(&asked.name)?;
@@ -773,6 +844,22 @@ impl Actor {
             Ask::Offers(asked) => {
                 let key = asked.key.trim().parse::<OwnerKey>()?;
                 result(&answers::offers(follower, &key, now_ms()))
+            }
+            Ask::State(asked) => {
+                if self.halted {
+                    return Err(halted().into());
+                }
+                let current = matches!(follower.standing(), follower::Standing::Current { .. });
+                if !current && !asked.even_if_stale {
+                    return Err(Failure::new(
+                        ShellCode::NamesStale,
+                        "nothing was exported; --even-if-stale does it all the same",
+                    ));
+                }
+                result(&SavedState {
+                    state: follower.snapshot().to_text()?,
+                    freshness: answers::freshness(follower),
+                })
             }
             Ask::Submit(asked) => {
                 let operation =
@@ -930,6 +1017,12 @@ impl Actor {
                 .map_or(0, |witness| witness.waiting() as u64),
             guests: self.guests() as u64,
             evidence: self.evidence,
+            evidence_files: self.evidence_files.count as u64,
+            newest_evidence: self
+                .evidence_files
+                .newest
+                .as_ref()
+                .map(|path| path.display().to_string()),
         }
     }
 }

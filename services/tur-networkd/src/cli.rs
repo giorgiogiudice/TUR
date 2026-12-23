@@ -15,15 +15,15 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::signal::unix::{SignalKind, signal};
-use tur_network::NetworkCode;
 use tur_network::hosting::MAX_COPIES;
 use tur_network::record::Ability;
 use tur_network::trust::Role;
+use tur_network::{ContentId, NetworkCode};
 
 use crate::cli_names;
 pub use crate::cli_names::{
     ContactAddArgs, ContactCommand, ContactRemoveArgs, HistoryArgs, NameArgs, NamesCommand,
-    OffersArgs, SubmitArgs, WaitArgs,
+    NamesStateCommand, OffersArgs, StateExportArgs, SubmitArgs, WaitArgs,
 };
 use crate::client::Client;
 use crate::config::{Config, DEFAULT_MAX_STALE, NamesConfig, default_control, default_state_dir};
@@ -1173,12 +1173,23 @@ fn described(site: &control::Site) -> String {
     if !site.names.is_empty() {
         notes.push(format!("named {}", site.names.join(", ")));
     }
+    let pin = match (site.version, &site.record) {
+        (Some(version), Some(record)) if !site.withdrawn => {
+            format!("  pin: {}\n", pin_text(version, record))
+        }
+        _ => String::new(),
+    };
     format!(
-        "{}\n  {} [{}]\n",
+        "{}\n  {} [{}]\n{pin}",
         site.site,
         plain(&site.title),
         notes.join("; ")
     )
+}
+
+/// A version of a site as `tur-names op … --pin` takes it.
+pub(crate) fn pin_text(version: u64, record: &ContentId) -> String {
+    format!("{version}:{record}")
 }
 
 fn sites_text(sites: control::Sites) -> String {
@@ -1352,6 +1363,7 @@ mod tests {
             vec!["tur-networkd", "run", "--names-contact", "x"],
             vec!["tur-networkd", "run", "--names-max-stale", "5"],
             vec!["tur-networkd", "names", "contact"],
+            vec!["tur-networkd", "names", "state", "export"],
             vec!["tur-networkd", "names", "resolve"],
             vec!["tur-networkd", "site", "publish", "/a"],
             vec!["tur-networkd", "site", "replicate", "x", "--copies", "33"],

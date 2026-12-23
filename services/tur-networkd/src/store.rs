@@ -16,6 +16,9 @@
 //!   So one blob is written or deleted by one of them at a time. Different
 //!   blobs do not wait for each other.
 //!
+//! A version of a site that a name shows has a hold on it as well, because the
+//! core keeps the newest version only ([`Blobs::hold_version`]).
+//!
 //! What a failed publication has stored stays until the node deletes garbage
 //! the next time, as with the command line of the core.
 
@@ -25,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use tur_network::blobstore::{BlobStore, DirStore};
+use tur_network::blobstore::{BlobStore, DirStore, Walk};
 use tur_network::{ContentId, NetworkCode, NetworkError};
 
 /// What the users of one store have to tell each other.
@@ -133,11 +136,33 @@ impl Blobs {
     /// A handle for work in the background, and the hold on everything that
     /// is stored through it.
     pub fn for_work(&self) -> (SharedStore, Arc<Hold>) {
-        let hold = Arc::new(Hold {
+        let hold = Arc::new(self.new_hold());
+        (self.handle(Some(Arc::clone(&hold))), hold)
+    }
+
+    fn new_hold(&self) -> Hold {
+        Hold {
             shared: Arc::clone(&self.shared),
             ids: Mutex::new(BTreeSet::new()),
-        });
-        (self.handle(Some(Arc::clone(&hold))), hold)
+        }
+    }
+
+    /// A hold on everything that belongs to one version of a site, by its tree
+    /// manifest. `None` if some of it is not here.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store.
+    pub fn hold_version(&self, root: &ContentId) -> Result<Option<Hold>, NetworkError> {
+        let store = self.for_node();
+        let walk = Walk::of(&store, root)?;
+        let hold = self.new_hold();
+        for id in &walk.ids {
+            // A deletion that has begun ends first, and is noticed below.
+            let _exclusive = self.shared.exclusive(*id);
+            hold.add(*id);
+        }
+        Ok(walk.first_missing(&store).is_none().then_some(hold))
     }
 
     fn handle(&self, hold: Option<Arc<Hold>>) -> SharedStore {
@@ -242,8 +267,38 @@ impl BlobStore for SharedStore {
 
 #[cfg(test)]
 mod tests {
+    use tur_network::site::TreeBuilder;
+
     use super::*;
     use crate::testing::Scratch;
+
+    #[test]
+    fn a_version_is_held_as_a_whole_or_not_at_all() {
+        let scratch = Scratch::new("store-version");
+        let blobs = Blobs::new(scratch.path());
+        let mut node = blobs.for_node();
+        let mut builder = TreeBuilder::default();
+        for (path, bytes) in [("index.html", b"one".as_slice()), ("two.txt", b"two".as_slice())] {
+            builder.add_bytes(&mut node, path, bytes).expect("stored");
+        }
+        let root = builder.finish(&mut node).expect("stored");
+        let ids = node.ids().expect("listed");
+        assert!(ids.len() > 3);
+        let hold = blobs.hold_version(&root).expect("read").expect("whole");
+        for id in &ids {
+            node.delete(id).expect("no failure");
+        }
+        assert_eq!(node.ids().expect("listed").len(), ids.len());
+        drop(hold);
+        let part = ContentId::of(b"two");
+        node.delete(&part).expect("deleted");
+        assert!(!node.has(&part));
+        assert!(blobs.hold_version(&root).expect("read").is_none());
+        // Nothing is left of the attempt.
+        node.delete(&root).expect("deleted");
+        assert!(!node.has(&root));
+        assert!(blobs.hold_version(&root).expect("read").is_none());
+    }
 
     #[test]
     fn what_is_held_is_not_deleted() {

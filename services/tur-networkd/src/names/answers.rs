@@ -2,18 +2,22 @@
 
 //! What the follower knows, in the words of the control protocol.
 
+use std::collections::BTreeSet;
+
 use tur_names::codes::NamesCode;
 use tur_names::follower::{Answer, Follower, Outcome, Standing};
 use tur_names::owner::{OwnerKey, OwnerSpec};
 use tur_names::record::{Life, NameRecord, Transfer};
-use tur_names::{Name, OpId};
+use tur_names::{Name, OpId, Pin};
+use tur_network::{ContentId, SiteId};
 
 use super::LookUp;
 use crate::control_names::{
     Below, Freshness, KeyForms, MAX_BELOW, MAX_HISTORY, NameHistory, Offer, Offers, Party,
-    Position, Resolved, Shown, Submission, states,
+    Position, Resolved, Shown, SiteHere, Submission, states,
 };
 use crate::errors::{Failure, ShellCode};
+use crate::gateway::Browsable;
 
 /// How fresh an answer is.
 fn freshness_of<T>(answer: &Answer<T>) -> Freshness {
@@ -98,7 +102,7 @@ pub(super) fn resolve(follower: &Follower, name: Name) -> Resolved {
 }
 
 /// Everything about a name but its history.
-pub(super) fn show(follower: &Follower, name: Name, now_ms: u64) -> Shown {
+pub(super) fn show(follower: &Follower, sites: &Browsable, name: Name, now_ms: u64) -> Shown {
     let found = follower.record(&name);
     let state = follower.chain().final_state();
     let life = follower.life(&name).value;
@@ -113,6 +117,12 @@ pub(super) fn show(follower: &Follower, name: Name, now_ms: u64) -> Shown {
         next: state
             .next_position(&name, now_ms)
             .map(|(epoch, version)| Position { epoch, version }),
+        site_here: record
+            .and_then(|record| sites.get(&record.target?.site))
+            .map(|site| SiteHere {
+                version: site.seq,
+                record: site.record,
+            }),
         offer: open.map(|(record, transfer)| offer(follower, record, transfer)),
         below: below(follower, &name),
         record: record.map(|record| {
@@ -123,6 +133,34 @@ pub(super) fn show(follower: &Follower, name: Name, now_ms: u64) -> Shown {
         freshness: freshness_of(&found),
         name,
     }
+}
+
+/// The tree manifests of the versions of sites here that names show.
+pub(super) fn pinned(follower: &Follower, sites: &Browsable, now_ms: u64) -> BTreeSet<ContentId> {
+    // Each version once, however many names show it.
+    let mut wanted: Vec<(SiteId, Pin)> = Vec::new();
+    for record in follower.chain().final_state().records() {
+        let Some(target) = record.target else {
+            continue;
+        };
+        let Some(pin) = target.pin.filter(|_| sites.contains_key(&target.site)) else {
+            continue;
+        };
+        // Nothing if the name has expired.
+        if follower.resolve(&record.name).value.is_some() {
+            wanted.push((target.site, pin));
+        }
+    }
+    wanted.sort_unstable_by_key(|(site, pin)| (*site, pin.seq, pin.record_id));
+    wanted.dedup();
+    wanted
+        .iter()
+        .filter_map(|(site, pin)| {
+            sites
+                .get(site)?
+                .version(pin.seq, &pin.record_id, now_ms / 1_000)
+        })
+        .collect()
 }
 
 /// Some of the steps in the history of a name.
