@@ -149,7 +149,10 @@ impl TestNode {
             task.is_finished() || Client::connect(&control).is_ok()
         })
         .await;
-        assert!(!task.is_finished(), "the daemon ended at once");
+        if task.is_finished() {
+            let result = task.await;
+            panic!("the daemon ended at once: {result:?}");
+        }
         self.running = Some(Running { stop, task });
         self.status();
     }

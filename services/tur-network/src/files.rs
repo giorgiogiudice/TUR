@@ -37,9 +37,20 @@ pub const LOCK_FILE: &str = "daemon.lock";
 /// It is a lock of the operating system on [`LOCK_FILE`]. The system releases
 /// it when the process ends, however it ends, so a file that is left over
 /// locks nobody out. The file itself stays and is empty.
+///
+/// Dropping the value unlocks the file and does not only close it. A program
+/// that this one is just starting has a copy of the open file until it runs,
+/// and with that copy the lock would outlive the value for a moment.
 #[derive(Debug)]
 pub struct StateLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        // If this fails, closing the file is what is left.
+        let _ = self.file.unlock();
+    }
 }
 
 impl StateLock {
@@ -62,7 +73,7 @@ impl StateLock {
             .open(&path)
             .map_err(|error| unwritable(&path, &error))?;
         match file.try_lock() {
-            Ok(()) => Ok(StateLock { _file: file }),
+            Ok(()) => Ok(StateLock { file }),
             Err(TryLockError::WouldBlock) => Err(NetworkError::new(
                 NetworkCode::StateInUse,
                 format!("{} is locked", path.display()),
@@ -265,6 +276,20 @@ mod tests {
         assert_eq!(error.code, NetworkCode::StateInUse);
         drop(first);
         assert!(StateLock::acquire(&directory).is_ok());
+    }
+
+    #[test]
+    fn a_lock_ends_with_its_value_although_the_file_is_still_open() {
+        let scratch = Scratch::new("files-lock-copy");
+        let lock = StateLock::acquire(scratch.path()).expect("locked");
+        // What a program that is being started has of it.
+        let copy = lock.file.try_clone().expect("copied");
+        drop(lock);
+        let next = StateLock::acquire(scratch.path()).expect("free");
+        // The copy that is closed takes nothing from the next one.
+        drop(copy);
+        assert!(StateLock::acquire(scratch.path()).is_err());
+        drop(next);
     }
 
     #[test]
