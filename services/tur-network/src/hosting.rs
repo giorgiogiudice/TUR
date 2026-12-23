@@ -1,20 +1,42 @@
 // SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 
 //! Copies of a site on other computers: how many are asked for, and how many
-//! are really there.
+//! of the hosts have lately shown that they can read theirs.
 //!
 //! The publisher sets a [`ReplicationGoal`] for a site. The node offers the
-//! site to other nodes until enough of them keep it, and then checks them,
-//! each once an hour, by asking for proof that they have a blob chosen at
-//! random ([`crate::exchange`] says what such a proof shows and what not).
+//! site to other nodes until enough of them keep it, and then audits them,
+//! each once an hour.
 //!
-//! # What counts as a copy
+//! # What an audit is
 //!
-//! What a host says it does counts for nothing. A copy **counts only** if the
-//! host passed a check for the present version within the last
+//! The host is challenged for up to [`AUDIT_BLOBS`] different blobs of the
+//! site, chosen at random, or all of them if there are fewer. It passes only
+//! if it answers every one of them. The first audit after it stored a version,
+//! or after it failed, includes the tree manifest, without which the rest is
+//! of no use to anybody.
+//!
+//! A host has to read each of these blobs as a whole. So that this has an end,
+//! no blob is added that would bring one audit above [`AUDIT_BYTES`]. The
+//! chunks of files are 256 KiB, so in most sites the number of blobs is the
+//! limit and not their size.
+//!
+//! A host that has lost one blob in a hundred of a large site passes one audit
+//! in most cases (0.99 to the power of 8 is 92 %), and all 24 of a day in few
+//! (15 %). A host that has lost a single chunk of a large site may go
+//! unnoticed for long.
+//!
+//! # What is counted
+//!
+//! What a host says it does counts for nothing. A host is counted only if it
+//! **answered** an audit of the present version within the last
 //! [`AUDIT_FRESH`] seconds. So after a new version is published the number
 //! begins at zero again, and it falls by itself when a host is not seen for a
 //! day.
+//!
+//! The number says how many hosts could read what they were asked for when they
+//! were asked. It is not the number of copies there are: [`crate::exchange`]
+//! says why no audit can show that two hosts keep separate copies, or that a
+//! copy will be there tomorrow.
 //!
 //! The publisher's own copy is reported apart and never counted: the question
 //! is what is left when this computer is off.
@@ -23,7 +45,7 @@
 //!
 //! Two computers in one house burn together. The person can write a failure
 //! domain into the trust list ([`crate::trust::TrustEntry::domain`]), and
-//! copies on nodes with the same one count as **one**. The text is the
+//! hosts with the same one count as **one**. The text is the
 //! person's own knowledge. No software can verify that two computers are in
 //! different places, and a node without a domain counts as a place of its own
 //! only because nobody has said otherwise.
@@ -41,16 +63,22 @@ use crate::identity::NodeId;
 use crate::settings::Settings;
 use crate::site::SiteId;
 
-/// How long a passed check counts, in seconds.
+/// The most blobs a host is challenged for in one audit.
+pub const AUDIT_BLOBS: usize = 8;
+
+/// The most bytes one audit makes a host read: 4 MiB.
+pub const AUDIT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// How long an answered audit counts, in seconds.
 pub const AUDIT_FRESH: u64 = 24 * 60 * 60;
 
-/// The time between two checks of one host for one site, in seconds.
+/// The time between two audits of one host for one site, in seconds.
 pub const AUDIT_EVERY: u64 = 60 * 60;
 
-/// After this many failed checks in a row another host is looked for.
+/// After this many failed audits in a row another host is looked for.
 pub const AUDIT_FAILS_BEFORE_REPLACING: u32 = 3;
 
-/// How long a host may take to answer a challenge, in seconds.
+/// How long a host may take to answer an audit, in seconds.
 pub const AUDIT_PATIENCE: u64 = 60;
 
 /// How long an offer may go without the host fetching anything, in seconds.
@@ -92,43 +120,49 @@ pub struct HostCopy {
     pub root: Option<ContentId>,
     /// When it said so, in Unix seconds.
     pub stored_at: u64,
-    /// When it last passed a check for that version.
-    pub last_verified_at: Option<u64>,
+    /// When it last answered an audit of that version. Older files call it
+    /// `last_verified_at`.
+    #[serde(alias = "last_verified_at")]
+    pub last_answered_at: Option<u64>,
     /// When it last failed one.
     pub last_failed_at: Option<u64>,
-    /// How many checks it has failed since it last passed one.
+    /// How many audits it has failed since it last passed one.
     pub failures: u32,
     /// It is not offered anything before this time.
     pub offer_after: u64,
-    /// It is not checked before this time.
+    /// It is not audited before this time.
     pub audit_after: u64,
 }
 
 impl HostCopy {
-    /// Whether the copy counts: a check for this version was passed lately.
-    fn is_verified(&self, root: &ContentId, now: u64) -> bool {
+    /// Whether the host counts: it answered an audit of this version lately.
+    fn has_answered(&self, root: &ContentId, now: u64) -> bool {
         self.root == Some(*root)
             && self
-                .last_verified_at
+                .last_answered_at
                 .is_some_and(|at| now < at.saturating_add(AUDIT_FRESH))
     }
 
     /// Whether the host is relied on, so that no other is needed: it has some
-    /// version, and stored or proved it lately.
+    /// version, and stored it or answered an audit lately.
     fn is_holding(&self, now: u64) -> bool {
-        let seen = self.stored_at.max(self.last_verified_at.unwrap_or(0));
+        let seen = self.stored_at.max(self.last_answered_at.unwrap_or(0));
         self.root.is_some() && now < seen.saturating_add(AUDIT_FRESH)
     }
 }
 
-/// What the person is told about the copies of a site.
+/// What the person is told about the copies of a site. No field says more than
+/// was shown: how many copies exist cannot be known from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ReplicationReport {
     /// How many copies were asked for.
     pub asked: u8,
-    /// How many are verified, those in one failure domain counted as one.
-    pub verified: u8,
-    /// Whether this computer has a complete copy. It is not in the number.
+    /// How many hosts answered an audit of the newest version within the last
+    /// [`AUDIT_FRESH`] seconds and have failed none since, those in one failure
+    /// domain counted as one.
+    pub answered: u8,
+    /// Whether every blob of the newest version is in the store of this
+    /// computer. It is not in the number.
     pub own_copy: bool,
 }
 
@@ -165,13 +199,14 @@ impl ReplicationStatus {
         self.hosts.get(node)
     }
 
-    /// The number of verified copies of this version. `domains` has the
-    /// failure domains the person has noted.
-    pub fn verified(&self, root: &ContentId, now: u64, domains: &BTreeMap<NodeId, String>) -> u8 {
+    /// How many hosts answered an audit of this version lately
+    /// ([`ReplicationReport::answered`]). `domains` has the failure domains the
+    /// person has noted.
+    pub fn answered(&self, root: &ContentId, now: u64, domains: &BTreeMap<NodeId, String>) -> u8 {
         let places: BTreeSet<Place> = self
             .hosts
             .iter()
-            .filter(|(_, copy)| copy.is_verified(root, now))
+            .filter(|(_, copy)| copy.has_answered(root, now))
             .map(|(node, _)| place_of(node, domains))
             .collect();
         u8::try_from(places.len()).unwrap_or(u8::MAX)
@@ -237,7 +272,7 @@ impl ReplicationStatus {
         offers
     }
 
-    /// The hosts that are due for a check of this version.
+    /// The hosts that are due for an audit of this version.
     pub fn to_audit(&self, root: &ContentId, now: u64) -> Vec<NodeId> {
         if self.goal.copies == 0 {
             return Vec::new();
@@ -256,12 +291,12 @@ impl ReplicationStatus {
     }
 
     /// A host says that it has stored this version. That does not count yet;
-    /// it is checked at once.
+    /// it is audited at once.
     pub fn stored(&mut self, node: NodeId, root: ContentId, now: u64) {
         let copy = self.hosts.entry(node).or_default();
         copy.root = Some(root);
         copy.stored_at = now;
-        copy.last_verified_at = None;
+        copy.last_answered_at = None;
         copy.audit_after = now;
     }
 
@@ -271,7 +306,7 @@ impl ReplicationStatus {
         copy.offer_after = now.saturating_add(OFFER_AGAIN);
     }
 
-    /// An offer or a check could not be finished, because the connection
+    /// An offer or an audit could not be finished, because the connection
     /// broke. That says nothing about the host.
     pub fn interrupted(&mut self, node: &NodeId, now: u64) {
         if let Some(copy) = self.hosts.get_mut(node) {
@@ -281,7 +316,7 @@ impl ReplicationStatus {
         }
     }
 
-    /// A check had no result for a reason on this side. The next one is made at
+    /// An audit had no result for a reason on this side. The next one is made at
     /// the usual time.
     pub fn postpone(&mut self, node: &NodeId) {
         if let Some(copy) = self.hosts.get_mut(node) {
@@ -289,24 +324,24 @@ impl ReplicationStatus {
         }
     }
 
-    /// A host passed a check.
+    /// A host answered every challenge of an audit.
     pub fn passed(&mut self, node: &NodeId, now: u64) {
         if let Some(copy) = self.hosts.get_mut(node) {
-            copy.last_verified_at = Some(now);
+            copy.last_answered_at = Some(now);
             copy.failures = 0;
             copy.audit_after = now.saturating_add(AUDIT_EVERY);
         }
     }
 
-    /// A host failed a check. `admitted` says that it answered that it does
-    /// not have the blob; it is then offered the site again soon, to repair
+    /// A host failed an audit. `admitted` says that it answered that it does
+    /// not have a blob; it is then offered the site again soon, to repair
     /// its copy. Returns whether the host is given up.
     pub fn failed(&mut self, node: &NodeId, admitted: bool, now: u64) -> bool {
         let Some(copy) = self.hosts.get_mut(node) else {
             return false;
         };
         copy.last_failed_at = Some(now);
-        copy.last_verified_at = None;
+        copy.last_answered_at = None;
         copy.failures = copy.failures.saturating_add(1);
         copy.audit_after = now.saturating_add(AUDIT_EVERY);
         if copy.failures >= AUDIT_FAILS_BEFORE_REPLACING {
@@ -452,26 +487,57 @@ impl Replication {
     }
 }
 
-/// Chooses the blob for a check and the number to send with it.
+/// One question of an audit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Challenge {
+    /// The blob the host has to read.
+    pub blob: ContentId,
+    /// The number the proof depends on.
+    pub nonce: [u8; 16],
+}
+
+/// Chooses the blobs for an audit and the number to send with each.
 ///
-/// `random` is new random data. Both results are drawn from it together with
-/// the site and the host, so that one supply is enough for many checks, and no
-/// host can tell from its own number what another one is asked.
-pub fn draw_challenge(
+/// `blobs` are those of the site, with their sizes. `first` is one that is to
+/// be among them in any case. The others are different from each other, and
+/// each is as likely as any other. There are at most [`AUDIT_BLOBS`], and no
+/// more than fit in [`AUDIT_BYTES`]; no blob is so large that not even one
+/// would fit.
+///
+/// `random` is new random data. Everything is drawn from it together with the
+/// site and the host, so that one supply is enough for many audits, and no
+/// host can tell from its own numbers what another one is asked.
+pub fn draw_challenges(
     random: &[u8; 32],
     site: &SiteId,
     host: &NodeId,
-    blobs: &BTreeSet<ContentId>,
-) -> Option<(ContentId, [u8; 16])> {
-    let drawn = sha_256(&[random, site.as_bytes(), host.as_bytes()]);
-    let mut nonce = [0u8; 16];
-    nonce.copy_from_slice(&drawn[..16]);
-    let mut number = [0u8; 8];
-    number.copy_from_slice(&drawn[16..24]);
-    // The remainder is below the number of blobs, so it fits.
-    let count = blobs.len() as u64;
-    let position = u64::from_be_bytes(number).checked_rem(count)? as usize;
-    blobs.iter().nth(position).map(|blob| (*blob, nonce))
+    first: Option<ContentId>,
+    blobs: &BTreeMap<ContentId, u64>,
+) -> Vec<Challenge> {
+    let mut left: Vec<(ContentId, u64)> = blobs.iter().map(|(blob, size)| (*blob, *size)).collect();
+    let mut first = first.and_then(|first| left.iter().position(|(blob, _)| *blob == first));
+    let mut challenges: Vec<Challenge> = Vec::new();
+    let mut bytes: u64 = 0;
+    for turn in 0u8..=u8::MAX {
+        if left.is_empty() || challenges.len() >= AUDIT_BLOBS {
+            break;
+        }
+        let drawn = sha_256(&[random, site.as_bytes(), host.as_bytes(), &[turn]]);
+        let mut nonce = [0u8; 16];
+        nonce.copy_from_slice(&drawn[..16]);
+        let mut number = [0u8; 8];
+        number.copy_from_slice(&drawn[16..24]);
+        // The remainder is below the number of blobs, so it fits.
+        let position = (u64::from_be_bytes(number) % left.len() as u64) as usize;
+        let (blob, size) = left.swap_remove(first.take().unwrap_or(position));
+        bytes = bytes.saturating_add(size);
+        if bytes > AUDIT_BYTES {
+            // Trying others until one fits would spare the large ones.
+            break;
+        }
+        challenges.push(Challenge { blob, nonce });
+    }
+    challenges
 }
 
 /// How many more bytes may be stored here for a node.
@@ -554,28 +620,28 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_counts_only_after_a_passed_check() {
+    fn a_host_counts_only_after_an_answered_audit() {
         let none = BTreeMap::new();
         let mut status = status(2);
         status.stored(node(1), root(), NOW);
-        assert_eq!(status.verified(&root(), NOW, &none), 0);
+        assert_eq!(status.answered(&root(), NOW, &none), 0);
         assert_eq!(status.to_audit(&root(), NOW), vec![node(1)]);
         status.passed(&node(1), NOW);
-        assert_eq!(status.verified(&root(), NOW, &none), 1);
+        assert_eq!(status.answered(&root(), NOW, &none), 1);
         assert_eq!(status.to_audit(&root(), NOW + AUDIT_EVERY - 1), Vec::new());
         assert_eq!(status.to_audit(&root(), NOW + AUDIT_EVERY), vec![node(1)]);
         // Not for ever, and not for another version.
-        assert_eq!(status.verified(&root(), NOW + AUDIT_FRESH - 1, &none), 1);
-        assert_eq!(status.verified(&root(), NOW + AUDIT_FRESH, &none), 0);
+        assert_eq!(status.answered(&root(), NOW + AUDIT_FRESH - 1, &none), 1);
+        assert_eq!(status.answered(&root(), NOW + AUDIT_FRESH, &none), 0);
         let newer = ContentId::of(b"newer");
-        assert_eq!(status.verified(&newer, NOW, &none), 0);
+        assert_eq!(status.answered(&newer, NOW, &none), 0);
         status.stored(node(1), newer, NOW + 1);
-        assert_eq!(status.verified(&newer, NOW + 1, &none), 0);
-        // A failed check takes the copy out at once.
+        assert_eq!(status.answered(&newer, NOW + 1, &none), 0);
+        // A failed audit takes the host out at once.
         status.passed(&node(1), NOW + 1);
-        assert_eq!(status.verified(&newer, NOW + 1, &none), 1);
+        assert_eq!(status.answered(&newer, NOW + 1, &none), 1);
         assert!(!status.failed(&node(1), false, NOW + 2));
-        assert_eq!(status.verified(&newer, NOW + 2, &none), 0);
+        assert_eq!(status.answered(&newer, NOW + 2, &none), 0);
     }
 
     #[test]
@@ -586,13 +652,13 @@ mod tests {
             status.passed(&node(number), NOW);
         }
         let mut domains = BTreeMap::new();
-        assert_eq!(status.verified(&root(), NOW, &domains), 3);
+        assert_eq!(status.answered(&root(), NOW, &domains), 3);
         domains.insert(node(1), "home".to_owned());
-        assert_eq!(status.verified(&root(), NOW, &domains), 3);
+        assert_eq!(status.answered(&root(), NOW, &domains), 3);
         domains.insert(node(2), "home".to_owned());
-        assert_eq!(status.verified(&root(), NOW, &domains), 2);
+        assert_eq!(status.answered(&root(), NOW, &domains), 2);
         domains.insert(node(3), "office".to_owned());
-        assert_eq!(status.verified(&root(), NOW, &domains), 2);
+        assert_eq!(status.answered(&root(), NOW, &domains), 2);
     }
 
     #[test]
@@ -685,20 +751,75 @@ mod tests {
         assert!(!replication.forget_node(&node(1)));
     }
 
-    #[test]
-    fn a_challenge_is_drawn_from_everything() {
+    /// This many blobs of this size.
+    fn blobs(count: u8, size: u64) -> BTreeMap<ContentId, u64> {
+        (0..count)
+            .map(|number| (ContentId::of(&[number]), size))
+            .collect()
+    }
+
+    fn draw(random: u8, host: u8, blobs: &BTreeMap<ContentId, u64>) -> Vec<Challenge> {
         let site = site_secret(1).site_id();
-        let blobs: BTreeSet<ContentId> = (0u8..50).map(|number| ContentId::of(&[number])).collect();
-        let draw = |random: u8, host: u8| {
-            draw_challenge(&[random; 32], &site, &node(host), &blobs).expect("drawn")
-        };
-        assert_eq!(draw(1, 1), draw(1, 1));
-        assert_ne!(draw(1, 1).1, draw(1, 2).1);
-        assert_ne!(draw(1, 1).1, draw(2, 1).1);
-        let chosen: BTreeSet<ContentId> = (0u8..200).map(|random| draw(random, 1).0).collect();
-        assert!(chosen.len() > 25, "{}", chosen.len());
-        let empty = draw_challenge(&[1; 32], &site, &node(1), &BTreeSet::new());
-        assert_eq!(empty, None);
+        draw_challenges(&[random; 32], &site, &node(host), None, blobs)
+    }
+
+    #[test]
+    fn an_audit_asks_for_different_blobs_drawn_from_everything() {
+        let many = blobs(50, 1000);
+        let one = draw(1, 1, &many);
+        assert_eq!(one.len(), AUDIT_BLOBS);
+        let different: BTreeSet<ContentId> = one.iter().map(|asked| asked.blob).collect();
+        assert_eq!(different.len(), AUDIT_BLOBS);
+        let nonces: BTreeSet<[u8; 16]> = one.iter().map(|asked| asked.nonce).collect();
+        assert_eq!(nonces.len(), AUDIT_BLOBS);
+        assert_eq!(one, draw(1, 1, &many));
+        assert_ne!(one[0].nonce, draw(1, 2, &many)[0].nonce);
+        assert_ne!(one[0].nonce, draw(2, 1, &many)[0].nonce);
+        // Sooner or later every blob is asked for.
+        let all: BTreeSet<ContentId> = (0..100)
+            .flat_map(|random| draw(random, 1, &many))
+            .map(|asked| asked.blob)
+            .collect();
+        assert_eq!(all.len(), 50);
+    }
+
+    #[test]
+    fn an_audit_has_limits() {
+        // All of them if there are few.
+        let few = draw(1, 1, &blobs(3, 1000));
+        let asked: BTreeSet<ContentId> = few.iter().map(|asked| asked.blob).collect();
+        assert!(asked.iter().eq(blobs(3, 1000).keys()));
+        assert!(draw(1, 1, &BTreeMap::new()).is_empty());
+        // The host does not read more than this for one audit.
+        let largest = crate::content::MAX_BLOB as u64;
+        let large = draw(1, 1, &blobs(50, largest));
+        assert_eq!(large.len() as u64, AUDIT_BYTES / largest);
+
+        // The one that is asked for in any case is asked for once.
+        let site = site_secret(1).site_id();
+        let few = blobs(9, 1000);
+        for number in 0..9 {
+            let first = ContentId::of(&[number]);
+            let drawn = draw_challenges(&[7; 32], &site, &node(1), Some(first), &few);
+            assert_eq!(drawn.len(), AUDIT_BLOBS);
+            assert_eq!(drawn[0].blob, first);
+            let same = drawn.iter().filter(|asked| asked.blob == first).count();
+            assert_eq!(same, 1);
+        }
+    }
+
+    #[test]
+    fn a_file_from_before_the_names_changed_is_read() {
+        let mut replication = Replication::default();
+        let site = site_secret(1).site_id();
+        replication.set_goal(site, 1).expect("set");
+        let status = replication.get_mut(&site).expect("there");
+        status.stored(node(1), root(), NOW);
+        status.passed(&node(1), NOW);
+        let text = replication.to_json().expect("written");
+        let older = text.replace("last_answered_at", "last_verified_at");
+        assert_ne!(older, text);
+        assert_eq!(Replication::from_json(&older), Ok(replication));
     }
 
     #[test]

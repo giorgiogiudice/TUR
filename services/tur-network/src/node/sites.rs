@@ -34,8 +34,8 @@ use crate::exchange::{
 };
 use crate::fetch::{Arrival, Download, MAX_IN_FLIGHT};
 use crate::hosting::{
-    AUDIT_PATIENCE, MAX_SITES_PER_PEER, OFFER_PATIENCE, ReplicationReport, ReplicationStatus,
-    draw_challenge, room_for,
+    AUDIT_PATIENCE, Challenge, MAX_SITES_PER_PEER, OFFER_PATIENCE, ReplicationReport,
+    ReplicationStatus, draw_challenges, room_for,
 };
 use crate::identity::NodeId;
 use crate::record::Ability;
@@ -122,15 +122,22 @@ struct Offer {
     active_ms: u64,
 }
 
-/// A check of a host by this node.
+/// An audit of a host by this node.
 #[derive(Debug)]
 struct Audit {
     site: SiteId,
     root: ContentId,
-    blob: ContentId,
-    nonce: [u8; 16],
+    challenges: Vec<Challenge>,
+    /// How many of them were answered, in their order.
+    answers: usize,
     sent: bool,
     since_ms: u64,
+    /// The host gave a wrong proof.
+    wrong: bool,
+    /// The host said that it does not have a blob.
+    missing: bool,
+    /// This node could not read a blob itself, and so not check the proof.
+    unreadable: Option<NetworkCode>,
 }
 
 /// What is under way with one connected node.
@@ -191,7 +198,8 @@ impl Node {
         self.work.wrong.get(peer).copied().unwrap_or(0)
     }
 
-    /// How many copies of a site were asked for and how many are verified.
+    /// How many copies of a site were asked for and how many hosts answer for
+    /// theirs.
     /// `None` if none were ever asked for. `now` is in Unix seconds.
     pub fn replication(&self, site: &SiteId, now: u64) -> Option<ReplicationReport> {
         let status = self.state.replication.get(site)?;
@@ -207,13 +215,13 @@ impl Node {
         });
         Some(ReplicationReport {
             asked: status.goal.copies,
-            verified: self.count_verified(status, root, now),
+            answered: self.count_answered(status, root, now),
             own_copy,
         })
     }
 
-    fn count_verified(&self, status: &ReplicationStatus, root: Option<ContentId>, now: u64) -> u8 {
-        root.map_or(0, |root| status.verified(&root, now, &self.domains()))
+    fn count_answered(&self, status: &ReplicationStatus, root: Option<ContentId>, now: u64) -> u8 {
+        root.map_or(0, |root| status.answered(&root, now, &self.domains()))
     }
 
     /// The failure domains of the trusted nodes that have one.
@@ -837,11 +845,13 @@ impl Node {
                 {
                     audit.sent = true;
                     audit.since_ms = now_ms;
-                    let request = HostRequest::Challenge {
-                        id: audit.blob,
-                        nonce: hex_encode(&audit.nonce),
-                    };
-                    send(stream, &request, out);
+                    for challenge in &audit.challenges {
+                        let request = HostRequest::Challenge {
+                            id: challenge.blob,
+                            nonce: hex_encode(&challenge.nonce),
+                        };
+                        send(stream, &request, out);
+                    }
                 }
             }
             Protocol::Pair
@@ -1344,7 +1354,8 @@ impl Node {
     }
 
     /// Who has the newest version, as far as the asking node may know: this
-    /// node, and for a node of the same person also the verified hosts.
+    /// node, and for a node of the same person also the hosts that said they
+    /// have stored it.
     fn providers(&self, site: &SiteId, asker: &NodeId, now: u64) -> Vec<NodeId> {
         if self.held_version(site).is_none() {
             return Vec::new();
@@ -1433,7 +1444,11 @@ impl Node {
             }
             // A host that is asked to prove that it has a blob does not get it
             // here just then.
-            if line.audit.as_ref().is_some_and(|audit| audit.blob == id) {
+            let is_asked = line.audit.as_ref().is_some_and(|audit| {
+                let mut asked = audit.challenges.iter();
+                asked.any(|challenge| challenge.blob == id)
+            });
+            if is_asked {
                 allowed = false;
             }
         }
@@ -1547,7 +1562,7 @@ impl Node {
 
     // ----- tur/host/1, as a host ----------------------------------------
 
-    /// A publisher offers a site or checks a copy.
+    /// A publisher offers a site or audits a copy.
     pub(super) fn host_request(
         &mut self,
         stream: u64,
@@ -1684,7 +1699,7 @@ impl Node {
 
     // ----- tur/host/1, as a publisher -----------------------------------
 
-    /// Offers a site to more nodes, and checks the hosts that are due.
+    /// Offers a site to more nodes, and audits the hosts that are due.
     fn replicate(
         &mut self,
         site: &SiteId,
@@ -1743,17 +1758,30 @@ impl Node {
         }
         let walk = Walk::of(&*self.store, &root)?;
         let bytes = walk.size(&*self.store);
+        // Read once, and only if somebody is audited.
+        let mut sizes: BTreeMap<ContentId, u64> = BTreeMap::new();
+        if !audits.is_empty() {
+            let size_of = |id: &ContentId| self.store.size_of(id).unwrap_or(0);
+            sizes.extend(walk.ids.iter().map(|id| (*id, size_of(id))));
+        }
         for peer in audits {
-            if let Some((blob, nonce)) = draw_challenge(random, site, &peer, &walk.ids)
-                && let Some(line) = self.work.lines.get_mut(&peer)
-            {
+            // Until it has answered once, the manifest is among the blobs.
+            let is_first = status
+                .host(&peer)
+                .is_none_or(|copy| copy.last_answered_at.is_none());
+            let first = is_first.then_some(root);
+            let challenges = draw_challenges(random, site, &peer, first, &sizes);
+            if let Some(line) = self.work.lines.get_mut(&peer) {
                 line.audit = Some(Audit {
                     site: *site,
                     root,
-                    blob,
-                    nonce,
+                    challenges,
+                    answers: 0,
                     sent: false,
                     since_ms: now_ms,
+                    wrong: false,
+                    missing: false,
+                    unreadable: None,
                 });
             }
         }
@@ -1808,25 +1836,9 @@ impl Node {
                 }
             }
             HostReply::Proof { digest } => {
-                let Some(audit) = line.audit.take_if(|audit| audit.sent) else {
-                    return Err(unexpected("no proof was asked for"));
-                };
-                match self.store.get(&audit.blob) {
-                    Ok(Some(blob)) => {
-                        let passed = digest == proof_digest(&audit.nonce, &blob);
-                        self.audited(&peer, &audit, passed, false, now_ms, out);
-                    }
-                    // This node cannot tell, which is not the host's fault.
-                    Ok(None) => self.audit_void(&peer, &audit, NetworkCode::BlobMissing, out),
-                    Err(error) => self.audit_void(&peer, &audit, error.code, out),
-                }
+                self.challenge_answered(peer, Some(&digest), now_ms, out)?;
             }
-            HostReply::Missing {} => {
-                let Some(audit) = line.audit.take_if(|audit| audit.sent) else {
-                    return Err(unexpected("no proof was asked for"));
-                };
-                self.audited(&peer, &audit, false, true, now_ms, out);
-            }
+            HostReply::Missing {} => self.challenge_answered(peer, None, now_ms, out)?,
         }
         Ok(())
     }
@@ -1850,7 +1862,61 @@ impl Node {
         }
     }
 
-    /// Notes the result of a check.
+    /// A host answers the next challenge of its audit, with a proof or by saying
+    /// that it does not have the blob. The audit has a result after the last
+    /// answer.
+    fn challenge_answered(
+        &mut self,
+        peer: NodeId,
+        digest: Option<&str>,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let audit = self
+            .work
+            .lines
+            .get_mut(&peer)
+            .and_then(|line| line.audit.as_mut())
+            .filter(|audit| audit.sent);
+        let Some(audit) = audit else {
+            return Err(unexpected("no proof was asked for"));
+        };
+        let Some(challenge) = audit.challenges.get(audit.answers).copied() else {
+            return Err(unexpected("no proof was asked for"));
+        };
+        audit.answers += 1;
+        match digest {
+            None => audit.missing = true,
+            Some(digest) => match self.store.get(&challenge.blob) {
+                Ok(Some(blob)) => {
+                    audit.wrong |= digest != proof_digest(&challenge.nonce, &blob);
+                }
+                // This node cannot tell, which is not the host's fault.
+                Ok(None) => audit.unreadable = Some(NetworkCode::BlobMissing),
+                Err(error) => audit.unreadable = Some(error.code),
+            },
+        }
+        if audit.answers < audit.challenges.len() {
+            return Ok(());
+        }
+        let ended = self
+            .work
+            .lines
+            .get_mut(&peer)
+            .and_then(|line| line.audit.take());
+        if let Some(audit) = ended {
+            let passed = !audit.wrong && !audit.missing;
+            // A host that lies about one blob is not believed about another.
+            let admitted = audit.missing && !audit.wrong;
+            match audit.unreadable {
+                Some(code) if passed => self.audit_void(&peer, &audit, code, out),
+                _ => self.audited(&peer, &audit, passed, admitted, now_ms, out),
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes the result of an audit.
     fn audited(
         &mut self,
         peer: &NodeId,
@@ -1881,7 +1947,7 @@ impl Node {
         self.report(&audit.site, now, out);
     }
 
-    /// A check without a result, because this node cannot read its own copy.
+    /// An audit without a result, because this node cannot read its own copy.
     fn audit_void(
         &mut self,
         peer: &NodeId,
@@ -1895,7 +1961,7 @@ impl Node {
         }
     }
 
-    /// Tells the person when the number of verified copies has changed.
+    /// Tells the person when the number of hosts that answer has changed.
     fn report(&mut self, site: &SiteId, now: u64, out: &mut Vec<Action>) {
         let Some(status) = self.state.replication.get(site) else {
             return;
@@ -1906,12 +1972,12 @@ impl Node {
             .current(site)
             .map(|(record, _)| record.root);
         let asked = status.goal.copies;
-        let verified = self.count_verified(status, root, now);
-        if self.work.reported.insert(*site, (asked, verified)) != Some((asked, verified)) {
+        let answered = self.count_answered(status, root, now);
+        if self.work.reported.insert(*site, (asked, answered)) != Some((asked, answered)) {
             out.push(Action::Notify(Notice::HostingChanged {
                 site: *site,
                 asked,
-                verified,
+                answered,
             }));
         }
     }

@@ -32,7 +32,7 @@
 //! * [`package`]: a whole site in a directory, to carry on any medium.
 //! * [`exchange`]: what nodes say to each other about blobs and sites.
 //! * [`fetch`]: fetching a site from whoever has it.
-//! * [`hosting`]: copies on other nodes, and how many are verified.
+//! * [`hosting`]: copies on other nodes, and how many hosts answer for theirs.
 //! * [`settings`]: the settings, all of which start switched off.
 //! * [`node`]: the node itself, which joins all of the above.
 //! * [`files`]: how state files are read and written.

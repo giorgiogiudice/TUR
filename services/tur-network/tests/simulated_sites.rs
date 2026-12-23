@@ -9,6 +9,8 @@
 
 mod support;
 
+use std::collections::BTreeSet;
+
 use support::{Network, Tamper};
 use tur_network::blobstore::{BlobStore, PinReason, Walk};
 use tur_network::codes::NetworkCode;
@@ -17,6 +19,7 @@ use tur_network::envelope::Envelope;
 use tur_network::exchange::{
     BlobReply, BlobRequest, HostReply, HostRequest, SiteReply, SiteRequest,
 };
+use tur_network::hosting::AUDIT_BLOBS;
 use tur_network::record::Ability;
 use tur_network::site::{SiteRecord, SiteWithdrawal, publish, verify_chain};
 use tur_network::trust::Role;
@@ -126,7 +129,8 @@ fn fetched(record: &SiteRecord) -> Notice {
     }
 }
 
-/// What a node last said about the copies: asked and verified.
+/// What a node last said about the copies: how many were asked for, and how
+/// many hosts answered an audit.
 fn copies(network: &Network, node: NodeId) -> Option<(u8, u8)> {
     network
         .notices(node)
@@ -134,8 +138,8 @@ fn copies(network: &Network, node: NodeId) -> Option<(u8, u8)> {
         .rev()
         .find_map(|notice| match notice {
             Notice::HostingChanged {
-                asked, verified, ..
-            } => Some((*asked, *verified)),
+                asked, answered, ..
+            } => Some((*asked, *answered)),
             _ => None,
         })
 }
@@ -186,7 +190,7 @@ fn add_reader(network: &mut Network, number: u8, sources: &[NodeId]) -> NodeId {
     reader
 }
 
-/// A publishes, and B, C and D each have a verified copy.
+/// A publishes, and B, C and D each have a copy and have answered an audit.
 struct Hosted {
     network: Network,
     a: NodeId,
@@ -330,7 +334,7 @@ fn a_site_outlives_the_computer_of_its_publisher() {
     assert_eq!(copies(&network, a), Some((3, 3)));
     let report = network.node(a).replication(&site(), network.now());
     let report = report.expect("there is a goal");
-    assert_eq!((report.asked, report.verified), (3, 3));
+    assert_eq!((report.asked, report.answered), (3, 3));
     assert!(report.own_copy);
 }
 
@@ -442,6 +446,63 @@ fn a_host_repairs_what_its_disk_has_lost() {
     network.leap(15);
     assert_eq!(copies(&network, a), Some((3, 3)));
     assert!(store.get(&record.root).expect("read").is_some());
+}
+
+/// The blobs a node has asked its hosts to prove since the log had this length.
+fn challenges(network: &Network, publisher: NodeId, start: usize) -> Vec<ContentId> {
+    network
+        .actions_since(start, publisher)
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::SendFrame { body, .. } => decode_body::<HostRequest>(&body).ok(),
+            _ => None,
+        })
+        .filter_map(|request| match request {
+            HostRequest::Challenge { id, .. } => Some(id),
+            HostRequest::Offer { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_first_audit_asks_for_the_manifest_and_every_answer_is_needed() {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = add_host(&mut network, a, 2);
+    let record = publish_on(&mut network, a, "x");
+    replicate(&mut network, a, 1);
+    network.advance(1);
+    assert!(is_hosted(&network, b, a, &record.root));
+    // B loses the manifest, and nothing else, before anybody has asked.
+    let start = network.log().len();
+    network.store(b).lock().damage(&record.root);
+    network.advance(1);
+    let asked = challenges(&network, a, start);
+    assert_eq!(asked.len(), AUDIT_BLOBS);
+    assert!(asked.contains(&record.root));
+    let different: BTreeSet<ContentId> = asked.into_iter().collect();
+    assert_eq!(different.len(), AUDIT_BLOBS);
+    assert!(refused(&network, a, b, NetworkCode::AuditFailed));
+    assert_eq!(copies(&network, a), Some((1, 0)));
+
+    // It says so, so it may repair its copy, and is audited again.
+    network.leap(12);
+    assert_eq!(copies(&network, a), Some((1, 1)));
+
+    // Half of the chunks are lost. One right answer is not enough.
+    let store = network.store(b);
+    let mut chunks = blobs(&network, b);
+    chunks.retain(|id| store.size_of(id) > Some(100_000));
+    for id in chunks.iter().take(chunks.len() / 2) {
+        store.lock().damage(id);
+    }
+    let start = network.log().len();
+    network.leap(61);
+    let failed = Action::Notify(Notice::Refused {
+        peer: b,
+        code: NetworkCode::AuditFailed,
+    });
+    assert!(network.actions_since(start, a).contains(&failed));
 }
 
 #[test]

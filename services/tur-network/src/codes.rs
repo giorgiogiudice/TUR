@@ -1299,17 +1299,19 @@ impl NetworkCode {
             },
             NetworkCode::AuditFailed => CodeEntry {
                 code: self,
-                title: "Copy could not be verified",
+                title: "Host did not pass an audit",
                 severity: Severity::Warning,
-                detection: "A host answered a challenge with a wrong digest, said that the blob is \
-                            missing, or did not answer within a minute.",
+                detection: "In an audit a host answered a challenge with a wrong digest or said \
+                            that a blob is missing, or it did not answer all challenges within a \
+                            minute.",
                 user_message: "A computer that keeps a copy of your site could not show that it \
-                               still has it.",
+                               can read all of it.",
                 technical_explanation: "A host is asked for the hash of a random number and a \
-                                        random blob, which it can answer only if it can read that \
-                                        blob. After three failures in a row another host is asked \
-                                        for a copy.",
-                recovery_action: "No action is needed while other copies are verified. If this \
+                                        blob, for up to eight random blobs in one audit. It can \
+                                        answer only if it can read them at that moment. After \
+                                        three failed audits in a row another host is asked for a \
+                                        copy.",
+                recovery_action: "No action is needed while enough other hosts answer. If this \
                                   goes on, ask the owner of that computer.",
             },
             NetworkCode::GoalInvalid => CodeEntry {

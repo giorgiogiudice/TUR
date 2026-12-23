@@ -267,8 +267,9 @@ pub enum Event {
         /// are drawn from it.
         jitter: u64,
         /// 32 bytes from the random generator of the operating system, new for
-        /// every tick. Hosts are asked for proofs that depend on them, so a
-        /// host must not be able to guess them.
+        /// every tick. They decide which blobs a host is asked for in an audit
+        /// and what the right answers are, so a host must not be able to guess
+        /// them.
         random: [u8; 32],
     },
     /// The person or an application of this computer asks for something.
@@ -655,16 +656,18 @@ pub enum Notice {
         /// The site.
         site: SiteId,
     },
-    /// The number of verified copies of a published site has changed:
-    /// "3 asked, 2 verified". The copy of this computer is not counted.
+    /// The number of hosts that answer for a published site has changed:
+    /// "3 asked, 2 answered". The copy of this computer is not counted. It is
+    /// not the number of copies there are, which nobody can know from here
+    /// ([`crate::hosting`]).
     HostingChanged {
         /// The site.
         site: SiteId,
         /// How many copies were asked for.
         asked: u8,
-        /// How many hosts have proved lately that they have it, those in one
-        /// failure domain counted as one ([`crate::hosting`]).
-        verified: u8,
+        /// How many hosts answered an audit of the newest version within the
+        /// last day, those in one failure domain counted as one.
+        answered: u8,
     },
     /// The key of a site has signed two different versions with one number.
     /// The one that came first is kept.

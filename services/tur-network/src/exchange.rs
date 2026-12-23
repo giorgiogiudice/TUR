@@ -27,10 +27,11 @@
 //! most one offer under way on a stream.
 //!
 //! [`HostRequest::Challenge`] is answered with [`HostReply::Proof`] or
-//! [`HostReply::Missing`], also while an offer is under way. There is at most
-//! one challenge without an answer on a stream.
+//! [`HostReply::Missing`], also while an offer is under way. The challenges of
+//! one audit ([`crate::hosting::AUDIT_BLOBS`] at most) are sent together and
+//! answered in their order. The next audit begins after the last answer.
 //!
-//! # What a passed challenge shows
+//! # What an answered challenge shows
 //!
 //! The proof is the hash of a number the challenger has just drawn and the
 //! bytes of the blob, so it cannot be prepared. It shows that at that moment
@@ -40,11 +41,13 @@
 //! * that the host will still have it tomorrow, or has the rest of the site;
 //! * that the host keeps it itself. It may have fetched it from another holder
 //!   just then. The challenger does not give it to the host while it waits
-//!   for the proof, but others may;
+//!   for the answers, but others may. So two hosts that answer may share one
+//!   copy;
 //! * that two hosts are two computers, or two disks, or in two places.
 //!
 //! Many challenges for random blobs over time make a host that keeps only a
-//! part likely to be noticed. The other two are beyond what this can show.
+//! part likely to be noticed ([`crate::hosting`] has the numbers). The other
+//! two are beyond what this can show.
 
 use serde::{Deserialize, Serialize};
 
