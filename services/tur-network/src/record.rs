@@ -143,7 +143,7 @@ pub struct AddressRecord {
 
 impl AddressRecord {
     /// The kind of envelope an address record travels in.
-    pub const KIND: &'static str = "tur-network/address-record";
+    pub const KIND: &'static str = "address-record";
 
     /// Checks the record against its signer and the time.
     ///
@@ -210,7 +210,7 @@ pub struct Grant {
 
 impl Grant {
     /// The kind of envelope a grant travels in.
-    pub const KIND: &'static str = "tur-network/grant";
+    pub const KIND: &'static str = "grant";
 
     /// Checks the grant against its signer and the time.
     ///
@@ -251,7 +251,7 @@ pub struct Revocation {
 
 impl Revocation {
     /// The kind of envelope a revocation travels in.
-    pub const KIND: &'static str = "tur-network/revocation";
+    pub const KIND: &'static str = "revocation";
 
     /// Checks the revocation against its signer. Time plays no part: refusing
     /// a revocation because of a wrong clock would keep the trust alive.

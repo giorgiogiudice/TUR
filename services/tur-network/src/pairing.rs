@@ -18,6 +18,20 @@
 //!
 //! Both sides then show the same six digits. People who compare them know
 //! that they paired with each other.
+//!
+//! # What a stranger can spoil
+//!
+//! While an invitation is open, any node that can reach this one may present
+//! a proof, and [`MAX_ATTEMPTS`] wrong ones make the invitation void. So a
+//! stranger who can reach the node can **prevent** a pairing, as often as
+//! they like. They can never bring about a wrong one, and they learn nothing.
+//!
+//! The trade is deliberate. An invitation that stayed open whatever happened
+//! would have to rely on its secret alone for as long as it is open; with the
+//! limit, guessing ends after three attempts, however fast they come and
+//! however many identities make them. The person sees that it happened and
+//! creates another invitation, if need be when the node cannot be reached by
+//! strangers.
 
 use std::fmt;
 

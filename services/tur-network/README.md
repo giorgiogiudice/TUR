@@ -35,6 +35,14 @@ the network are passed in. `src/node.rs` is the place to begin.
 Participation is switched off by default, and no relay or bootstrap server is
 built in.
 
+## Limits to know about
+
+- **A stranger can spoil an invitation.** Whoever can reach this node while an
+  invitation is open can send three wrong proofs, and the invitation is void.
+  Nobody is paired wrongly by that; a new invitation is needed. The other
+  choice, to allow more attempts, would let a stranger guess for longer, and a
+  failure that is seen is better than a pairing that is wrong.
+
 ## State directory
 
 `--state-dir`, or `$XDG_STATE_HOME/tur-network`, or

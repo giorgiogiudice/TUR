@@ -10,7 +10,9 @@
 //! there is no canonical form of JSON to agree on. The signature covers
 //! `tur-network/1`, a zero byte, the kind, a zero byte and the payload. The
 //! prefix keeps these signatures apart from any other use of the key, and the
-//! kind keeps a statement made for one purpose from being used for another.
+//! kind keeps a statement made for one purpose from being used for another. A
+//! kind consists of lowercase letters, digits and hyphens only, so the zero
+//! byte after it is always the first one and the two can never run together.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -46,8 +48,8 @@ impl Envelope {
     ///
     /// # Errors
     ///
-    /// * [`NetworkCode::EnvelopeKind`]: the kind is empty or holds a control
-    ///   character. The zero byte after the kind must be the first one.
+    /// * [`NetworkCode::EnvelopeKind`]: the kind is empty or has a character
+    ///   other than `a-z`, `0-9` and `-`.
     /// * [`NetworkCode::EnvelopeInvalid`]: the statement is not expressible
     ///   as JSON.
     /// * [`NetworkCode::EnvelopeTooLarge`]: it is above [`MAX_PAYLOAD`].
@@ -56,12 +58,7 @@ impl Envelope {
         kind: &str,
         statement: &T,
     ) -> Result<Envelope, NetworkError> {
-        if kind.is_empty() || kind.chars().any(char::is_control) {
-            return Err(NetworkError::new(
-                NetworkCode::EnvelopeKind,
-                "the kind is empty or has a control character",
-            ));
-        }
+        check_kind(kind)?;
         let payload = serde_json::to_string(statement).map_err(|error| {
             NetworkError::new(
                 NetworkCode::EnvelopeInvalid,
@@ -101,6 +98,7 @@ impl Envelope {
             ));
         }
         check_size(&self.payload)?;
+        check_kind(&self.kind)?;
         if self.kind != expected_kind {
             return Err(NetworkError::new(
                 NetworkCode::EnvelopeKind,
@@ -138,6 +136,17 @@ impl Envelope {
     pub fn claimed_signer(&self) -> NodeId {
         self.signer
     }
+}
+
+fn check_kind(kind: &str) -> Result<(), NetworkError> {
+    let known = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    if kind.is_empty() || !kind.bytes().all(known) {
+        return Err(NetworkError::new(
+            NetworkCode::EnvelopeKind,
+            "a kind has lowercase letters, digits and hyphens only",
+        ));
+    }
+    Ok(())
 }
 
 fn check_size(payload: &str) -> Result<(), NetworkError> {
@@ -180,7 +189,7 @@ mod tests {
     }
 
     fn sealed() -> Envelope {
-        Envelope::seal(&secret(1), "test/a", &statement("hello")).expect("sealed")
+        Envelope::seal(&secret(1), "test-a", &statement("hello")).expect("sealed")
     }
 
     fn code_of(envelope: &Envelope, kind: &str) -> NetworkCode {
@@ -194,10 +203,10 @@ mod tests {
     fn a_statement_survives_the_journey() {
         let text = serde_json::to_string(&sealed()).expect("serialised");
         let read: Envelope = serde_json::from_str(&text).expect("parsed");
-        let (signer, opened) = read.open::<Statement>("test/a").expect("opened");
+        let (signer, opened) = read.open::<Statement>("test-a").expect("opened");
         assert_eq!(signer, secret(1).node_id());
         assert_eq!(opened, statement("hello"));
-        assert_eq!(read.kind(), "test/a");
+        assert_eq!(read.kind(), "test-a");
         assert_eq!(read.claimed_signer(), signer);
     }
 
@@ -205,36 +214,36 @@ mod tests {
     fn a_changed_payload_is_refused() {
         let mut envelope = sealed();
         envelope.payload = envelope.payload.replace("hello", "hullo");
-        assert_eq!(code_of(&envelope, "test/a"), NetworkCode::EnvelopeSignature);
+        assert_eq!(code_of(&envelope, "test-a"), NetworkCode::EnvelopeSignature);
         // Even white space counts: the text is signed, not its meaning.
         let mut envelope = sealed();
         envelope.payload.push(' ');
-        assert_eq!(code_of(&envelope, "test/a"), NetworkCode::EnvelopeSignature);
+        assert_eq!(code_of(&envelope, "test-a"), NetworkCode::EnvelopeSignature);
     }
 
     #[test]
     fn a_signature_for_one_kind_is_not_one_for_another() {
         let mut envelope = sealed();
-        assert_eq!(code_of(&envelope, "test/b"), NetworkCode::EnvelopeKind);
-        envelope.kind = "test/b".to_owned();
-        assert_eq!(code_of(&envelope, "test/b"), NetworkCode::EnvelopeSignature);
+        assert_eq!(code_of(&envelope, "test-b"), NetworkCode::EnvelopeKind);
+        envelope.kind = "test-b".to_owned();
+        assert_eq!(code_of(&envelope, "test-b"), NetworkCode::EnvelopeSignature);
     }
 
     #[test]
     fn another_signer_is_refused() {
         let mut envelope = sealed();
         envelope.signer = secret(2).node_id();
-        assert_eq!(code_of(&envelope, "test/a"), NetworkCode::EnvelopeSignature);
+        assert_eq!(code_of(&envelope, "test-a"), NetworkCode::EnvelopeSignature);
     }
 
     #[test]
     fn another_version_or_form_is_refused() {
         let mut envelope = sealed();
         envelope.v = 2;
-        assert_eq!(code_of(&envelope, "test/a"), NetworkCode::EnvelopeInvalid);
+        assert_eq!(code_of(&envelope, "test-a"), NetworkCode::EnvelopeInvalid);
         let mut envelope = sealed();
         envelope.sig.pop();
-        assert_eq!(code_of(&envelope, "test/a"), NetworkCode::EnvelopeInvalid);
+        assert_eq!(code_of(&envelope, "test-a"), NetworkCode::EnvelopeInvalid);
 
         let text = serde_json::to_string(&sealed()).expect("serialised");
         let more = text.replace("{\"v\":1", "{\"more\":1,\"v\":1");
@@ -244,25 +253,29 @@ mod tests {
 
     #[test]
     fn a_signed_payload_of_the_wrong_form_is_refused() {
-        let envelope = Envelope::seal(&secret(1), "test/a", &7u32).expect("sealed");
-        assert_eq!(code_of(&envelope, "test/a"), NetworkCode::EnvelopeInvalid);
+        let envelope = Envelope::seal(&secret(1), "test-a", &7u32).expect("sealed");
+        assert_eq!(code_of(&envelope, "test-a"), NetworkCode::EnvelopeInvalid);
     }
 
     #[test]
     fn an_oversized_payload_is_refused_on_both_sides() {
         let long = statement(&"x".repeat(MAX_PAYLOAD));
-        let error = Envelope::seal(&secret(1), "test/a", &long).expect_err("not sealed");
+        let error = Envelope::seal(&secret(1), "test-a", &long).expect_err("not sealed");
         assert_eq!(error.code, NetworkCode::EnvelopeTooLarge);
         let mut envelope = sealed();
         envelope.payload = "x".repeat(MAX_PAYLOAD + 1);
-        assert_eq!(code_of(&envelope, "test/a"), NetworkCode::EnvelopeTooLarge);
+        assert_eq!(code_of(&envelope, "test-a"), NetworkCode::EnvelopeTooLarge);
     }
 
     #[test]
     fn a_kind_cannot_hold_the_separator() {
-        for kind in ["", "a\0b", "a\n"] {
+        for kind in ["", "a\0b", "a\n", "a/b", "A", "a b", "é"] {
             let error = Envelope::seal(&secret(1), kind, &1u32).expect_err("refused");
-            assert_eq!(error.code, NetworkCode::EnvelopeKind);
+            assert_eq!(error.code, NetworkCode::EnvelopeKind, "{kind:?}");
+            // Nor in an envelope that says so and is expected to.
+            let mut envelope = sealed();
+            envelope.kind = kind.to_owned();
+            assert_eq!(code_of(&envelope, kind), NetworkCode::EnvelopeKind);
         }
     }
 }
