@@ -100,6 +100,7 @@ Everything but `run` asks a daemon that is running. All but `watch` take
 | `names status`, `names contact add/remove/list` | how far the ledger of names is here, and where its witnesses are |
 | `names resolve NAME`, `names show NAME`, `names history NAME` | what a name shows, whose it is, and what happened to it |
 | `names submit FILE`, `names wait OPERATION`, `names tracked` | hand in a signed operation, and see what becomes of it |
+| `names state export FILE` | write what is verified here for `tur-names op … --state` |
 | `names offers KEY` | the names that are offered to somebody |
 
 A peer may fetch only after `peer set NODE --abilities connect,message,blob-fetch`.
@@ -167,6 +168,10 @@ disagree, 64 guests at once, a full queue, epochs of the usual length, a name th
 shows one version only, a browser, and the text commands below: the tests speak to
 the control socket and sign with the library.
 
+Written after that run and **not yet run**: exporting the state, keeping a version
+a name shows, and keeping the proofs of broken rules. Two more tests in
+`tests/names.rs` are for the first two, and use the text commands.
+
 A ledger says who owns which name and which site it shows. The rules are those of
 [`tur-names`](../tur-names); this daemon carries them.
 
@@ -202,6 +207,41 @@ tur-networkd names submit announce.json
 tur-networkd names submit register.json
 tur-networkd names wait OPERATION --timeout 120
 ```
+
+For everything on a name that exists, `tur-names` takes the epoch, the version and
+the identifiers from a saved state:
+
+```sh
+tur-networkd names state export state.json
+tur-names op transfer-start --name mycompany.tur.alt --key alice.json \
+    --state state.json --to BOBS-KEY --out offer.json
+tur-networkd names submit offer.json
+```
+
+The daemon gives the state it has verified, and the command writes the file, open
+to its owner only: the file belongs to whoever asks, and the daemon writes nowhere
+but in its own directories. A saved state that is there is replaced, any other file
+is left alone. While enough witnesses do not confirm what is here, nothing is
+exported (`TUR-NETWORK-NAMES-009`), except with `--even-if-stale`. Export again
+after each operation: the next one is made for the next version.
+
+### A name that shows one version
+
+`site status` and `site list` print the current version as `pin: NUMBER:RECORD`, and
+`names show` does so if the site is on this computer. `tur-names` takes that:
+
+```sh
+tur-networkd site status home
+tur-names op set-target --name mycompany.tur.alt --key alice.json --state state.json \
+    --target SITE --pin NUMBER:RECORD --out target.json
+```
+
+Otherwise a node keeps the newest version of a site only. A version that a name
+shows is kept as well, on every node that follows the ledger and has the site,
+**if it is still there when the name shows it**. So let the name show it first, wait
+until that is recorded, and publish the next version then. A node that fetches the
+site later gets the newest version only, and its gateway answers 404 with
+`TUR-NETWORK-NAMES-012`. A version that was withdrawn is not kept and not served.
 
 ### Whom you trust
 
@@ -246,6 +286,12 @@ is on the disk before it is sent. If that fails, the witness stops. **Never rest
 an old copy of the directory of a witness, and never start one again with an empty
 one.** It would not know what it has signed.
 
+If a witness signs two things for the same epoch, the other witnesses that see it
+keep both statements with their signatures in `evidence/`: one file for each
+witness and epoch, never written again, at most 64. `names status` says how many
+there are and which is the newest. Nobody is told, and nothing follows from it by
+itself.
+
 ### Known limits
 
 - **A browser keeps cookies and storage for a name.** After a transfer, the site of
@@ -271,8 +317,16 @@ one.** It would not know what it has signed.
   through the gateway which of the sites behind them are here.
 - A witness sees which node asks it and what it hands in, but not which names it
   looks up: a follower has all of them.
-- Two votes of one witness for the same epoch are counted and logged, and the
-  proof is not kept.
+- One witness that breaks the rules in 64 epochs fills the room for proofs. Those
+  against others are then only counted and logged.
+- **Anybody with a name can let it show a version of your site**, and your node then
+  keeps that version: at most 64 versions in all. Somebody can also take these 64
+  places. The bytes are not limited.
+- A version a name shows is found through the records of the site. They are the last
+  256, and those before a gap are forgotten: a node that was away while several
+  versions came out can lose the version the name shows. Then it answers 404.
+- Exporting the state takes the task of the ledger as long as it takes to write all
+  names down. On a witness of a large ledger that can cost a vote.
 
 ## Control protocol
 
