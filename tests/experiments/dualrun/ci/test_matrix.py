@@ -98,6 +98,26 @@ class Bookkeeping(unittest.TestCase):
         self.assertFalse(matrix.enough(rows("RRRRRxxx", "RRRRRRRR"), 16))
         self.assertFalse(matrix.enough([], 4))
 
+    def test_what_failed_at_fast_startup_is_never_counted(self):
+        early = [dict(r, outcome=k + ": why") for r, k in zip(rows("RR", ""), matrix.BEFORE)]
+        done = matrix.reading(rows("SSSSRR", "RRRRRRRR") + early, 16)
+        self.assertEqual((done["counts"][TUR]["measured"], done["counts"][TUR]["not resumed"]), (6, 4))
+        self.assertEqual((done["measured"], done["failures"], done["fisher"]["one_sided"]), (14, 4, 0.01499))
+        self.assertEqual([done["counts"][TUR][k] for k in matrix.BEFORE], [1, 1])
+        self.assertFalse(matrix.enough(rows("RRRRR", "RRRRRRRR") + early, 16))       # five and two are not six
+        self.assertIn("2 attempts failed already at Fast Startup", matrix.reading(rows("RRRRR", "R" * 8) + early, 16)["text"])
+        self.assertEqual(matrix.compact(early), "1T:d 2T:f")
+
+    def test_steps(self):
+        self.assertEqual([s for s in matrix.STEPS[matrix.FAST] if "fast" not in s], matrix.STEPS[matrix.COLD])
+        steps = Parts(matrix.STEPS[matrix.FAST])
+        steps.set("order", DONE)
+        self.assertEqual(matrix.stopped_at({"steps": steps.records}), "start: not done")
+        steps.set("start", DONE)
+        steps.set("fast-startup-shutdown", FAILED, "hung")
+        self.assertEqual(matrix.stopped_at({"steps": steps.records}), "fast-startup-shutdown: failed")
+        self.assertIsNone(matrix.stopped_at({}))
+
     def test_readings(self):
         for tur, windows, verdict in (
                 ("SSSSRRRR", "RRRRRRRR", "TUR's order fails more"), ("SFSFSSSS", "RRRRRRRR", "TUR's order fails more"),
@@ -107,7 +127,8 @@ class Bookkeeping(unittest.TestCase):
                 ("SSSSSxxx", "RRRRRRRR", "not enough"), ("SSSSRRxx", "RRRRRRxx", "TUR's order fails more")):
             self.assertEqual(matrix.reading(rows(tur, windows), 16)["verdict"], verdict, (tur, windows))
         done = matrix.reading(rows("SFRRRRRx", "RRRRRRRR"), 16)
-        self.assertEqual(done["counts"][TUR], {RESUMED: 5, FRESH: 1, STALLED: 1, "not done": 1, "measured": 7, "not resumed": 2})
+        self.assertEqual(done["counts"][TUR], {RESUMED: 5, FRESH: 1, STALLED: 1, "not done": 1, "measured": 7, "not resumed": 2,
+                                                **{k: 0 for k in matrix.BEFORE}})
         self.assertIn("below 17 %".replace(" %", "%"), matrix.reading(rows("R" * 8, "R" * 8), 16)["text"])
         self.assertIn("not needed for a failure", matrix.reading(rows("SSRRRRRR", "SSRRRRRR"), 16)["text"])
 
@@ -134,8 +155,8 @@ class Bookkeeping(unittest.TestCase):
         record["reading"] = matrix.reading(record["rows"], 16)
         text = matrix.markdown(dict(record, stopped="the time budget"))
         self.assertIn("a \\| b", text)
-        self.assertIn("| TUR first | 1 | 1 | 0 | 1 | 0 |", text)
-        self.assertIn("| Windows first | 1 | 1 | 1 | 0 | 0 |", text)
+        self.assertIn("| TUR first | 1 | 1 | 0 | 1 | 0 | 0 |", text)
+        self.assertIn("| Windows first | 1 | 1 | 1 | 0 | 0 | 0 |", text)
         self.assertIn("Stopped early: the time budget", text)
         self.assertEqual(matrix.compact(record["rows"]), "1T:S 2T:R 1W:R 2W:F")
 

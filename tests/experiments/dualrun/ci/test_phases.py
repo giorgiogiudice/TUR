@@ -304,9 +304,12 @@ def drive(case_path: str, phase: str) -> int:
             m = self.machine
             if m.name in knobs.get("dead", []) + knobs.get("silent", []):
                 return ""
-            if script == gs.MATRIX_SETUP:
+            if script == gs.matrix_setup(False):
                 (tmp / "fast-startup-off").write_text("yes")
                 return "HiberbootEnabled before=1\nexit=0\nexit=0\nHiberbootEnabled=0\nHibernateEnabled=1\n"
+            if script == gs.matrix_setup(True):
+                (tmp / "fast-startup-off").unlink(missing_ok=True)
+                return "HiberbootEnabled before=0\nexit=0\nexit=0\nHiberbootEnabled=1\nHibernateEnabled=1\n"
             if script == gs.AGENT_LOG:
                 return "2026-12-10T00:00:00Z pid 1 started\n"
             if "HiberbootEnabled 1" in script:
@@ -608,7 +611,8 @@ def drive(case_path: str, phase: str) -> int:
     args = ["--phase", phase, "--work", str(work), "--iso", str(work / "media" / "windows.iso"), "--out", str(out),
             "--budget-minutes", str(case.get("budget", 300)), "--install-minutes", "75"]
     if case.get("matrix"):
-        args += ["--matrix-attempts", str(case["matrix"][0]), "--matrix-first", case["matrix"][1]]
+        args += ["--matrix-attempts", str(case["matrix"][0]), "--matrix-first", case["matrix"][1],
+                 "--matrix-history", case["matrix"][2]]
     if case.get("job_started"):
         args += ["--job-started", str(case["job_started"]), "--job-minutes", str(case["job_minutes"])]
     return experiment.main(args)
@@ -1716,8 +1720,8 @@ class Phased(unittest.TestCase):
         self.assertEqual([s["tag"] for s in run.results()["sessions"]], ["install", "native-0", "native-0-again"])
         self.assertTrue(run.state()["windows_ok"])
 
-    def matrix(self, knobs=None, attempts=4, first="tur", before=("install", "native0")) -> Run:
-        run = self.make(dict({"matrix_wait": 0.5, "native_wait": 0.5}, **(knobs or {})), matrix=[attempts, first])
+    def matrix(self, knobs=None, attempts=4, first="tur", before=("install", "native0"), history="cold") -> Run:
+        run = self.make(dict({"matrix_wait": 0.5, "native_wait": 0.5}, **(knobs or {})), matrix=[attempts, first, history])
         for name in before:
             self.assertEqual(run.phase(name), 0)
         self.code = run.phase("resume-matrix")
@@ -1802,8 +1806,60 @@ class Phased(unittest.TestCase):
         self.assertEqual(run.results()["phases"]["resume-matrix"]["status"], "not done: tur-first, windows-first")
         self.assertEqual(self.order(run), ["0003", "0002", "0000"])
 
+    def steps(self, row: dict) -> list:
+        return [(s["name"], s["result"].split(":")[0]) for s in row["steps"]]
+
+    def test_matrix_with_the_history_of_states(self):
+        import matrix
+        run = self.matrix(history="fast-startup")
+        self.assertEqual(self.code, 0, run.stdout[-3000:])
+        record = json.loads((run.out / "matrix.json").read_text())
+        self.assertEqual(record["history"], "fast-startup")
+        for row in record["rows"]:
+            self.assertEqual(self.steps(row), [(n, "done") for n in matrix.STEPS["fast-startup"]])
+            self.assertEqual((row["cold_boot_type"], row["fast_startup_boot_type"], row["boot_type"], row["outcome"]),
+                             ("0x0", "0x1", "0x2", "resumed"))
+            self.assertEqual((row["fast_startup_image"]["state"], row["fast_startup_image"]["written_by"]),
+                             ("hibernated", row["fast_startup_image"]["asked"]))
+            self.assertEqual((row["image"]["written_by"], row["image_verified"]), ("shutdown /h", True))
+            self.assertEqual(len(set(row["firmware_loaded"])), 1)
+            self.assertEqual(len(row["firmware_loaded"]), 3)
+        self.assertEqual([s["tag"] for s in run.results()["sessions"]][3:6],
+                         ["matrix-01-start", "matrix-01-after-fast", "matrix-01-resume"])
+        self.assertEqual(run.results()["phases"]["resume-matrix"]["status"], "ran")
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+        self.assertIn("History of the hibernated session: fast-startup.", (run.out / "results.md").read_text())
+        self.assertEqual(run.phase("final"), 0)
+
+    def test_matrix_failures_at_fast_startup_have_their_own_outcome(self):
+        # 1: the start from Fast Startup stalls. 2: it starts afresh. 3: the Fast Startup shutdown hangs, power cut.
+        # 4: the agent silent once in the start from Fast Startup: recovered, and measured. 5: the resume itself stalls.
+        dead = ["pc-matrix-01-after-fast", "pc-matrix-05-resume"]
+        run = self.matrix({"dead": dead, "fresh": ["pc-matrix-02-after-fast"], "silent": ["pc-matrix-04-after-fast"],
+                           "shutdown_ignored": ["pc-matrix-03-start"],
+                           "power_button_ignored": [*dead, "pc-matrix-03-start"]}, attempts=8, history="fast-startup")
+        self.assertEqual(self.code, 0, run.stdout[-3000:])
+        rows = json.loads((run.out / "matrix.json").read_text())["rows"]
+        self.assertEqual([r["outcome"].split(":")[0] for r in rows],
+                         ["Fast Startup resume failed", "Fast Startup resume failed", "Fast Startup shutdown failed",
+                          "resumed", "stalled", "resumed", "resumed", "resumed"])
+        self.assertEqual(self.steps(rows[0])[2:], [("fast-startup-shutdown", "done"), ("start-from-fast-startup", "failed"),
+                                                   ("hibernate", "not done"), ("power-on", "not done")])
+        self.assertEqual(self.steps(rows[2])[2:4], [("fast-startup-shutdown", "failed"), ("start-from-fast-startup", "not done")])
+        self.assertEqual(self.steps(rows[4])[4:], [("hibernate", "done"), ("power-on", "failed")])
+        self.assertIsNone(rows[0]["image_verified"])                     # no hibernation was asked for
+        self.assertEqual(len(rows[3]["recoveries"]), 1)
+        self.assertIn("sessions/matrix-04-start-for-the-next/", rows[3]["files"])
+        # After a power cut the next attempt begins with a cleaning start.
+        self.assertEqual([bool(r.get("cleaning_starts")) for r in rows], [False, True, False, True, True, False, False, False])
+        parts = self.parts(run, "resume-matrix")                         # 2 counted with TUR's first, 3 with Windows'
+        self.assertIn("2 of 4 attempts measured, 3 needed; 2 failed at Fast Startup", parts["tur-first"]["result"])
+        self.assertEqual(parts["windows-first"]["result"], "done")
+        self.assertEqual(self.outcome(run, "resume-matrix")[0], 1)
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+
     def test_matrix_stopped_from_outside_is_put_back_by_the_next_phase(self):
-        run = self.make({"die_on_start": ["pc-matrix-01-resume"]}, matrix=[4, "tur"])
+        run = self.make({"die_on_start": ["pc-matrix-01-resume"]}, matrix=[4, "tur", "cold"])
         for name in ("install", "native0"):
             self.assertEqual(run.phase(name), 0)
         run.phase("resume-matrix")
@@ -2423,7 +2479,7 @@ class Workflow(unittest.TestCase):
         # The matrix ends itself inside its step, with the margin every phase keeps; a stalled attempt fits what is left.
         self.assertLess(experiment.MATRIX_TOTAL_MINUTES,
                         experiment.PHASE_MINUTES["resume-matrix"] - experiment.PHASE_MARGIN_MINUTES)
-        self.assertLess(experiment.MATRIX_ATTEMPT_LEAST_MINUTES, experiment.MATRIX_ATTEMPT_MOST_MINUTES)
+        self.assertLess(experiment.MATRIX_ATTEMPT_LEAST_MINUTES, min(experiment.MATRIX_ATTEMPT_MOST_MINUTES.values()))
         # All nineteen are never selected together (states twice over): 458, past every budget offered.
         self.assertEqual(all_sum, 458)
         description = re.search(r"budget_minutes:\n\s+description: \"([^\"]*)\"", self.text).group(1)
@@ -2439,7 +2495,10 @@ class Workflow(unittest.TestCase):
         import experiment
         self.assertEqual(self.options("matrix_attempts"), ([str(n) for n in experiment.MATRIX_ATTEMPTS], "16"))
         self.assertEqual(self.options("matrix_first"), (["tur", "windows"], "tur"))
+        self.assertEqual(self.options("matrix_history"), (["fast-startup", "cold"], "fast-startup"))
         step = self.step_with("--phase resume-matrix ")
+        self.assertIn('--matrix-history "$MATRIX_HISTORY"', step)
+        self.assertIn("MATRIX_HISTORY: ${{ inputs.matrix_history }}", step)
         self.assertIn('--matrix-attempts "$MATRIX_ATTEMPTS" --matrix-first "$MATRIX_FIRST"', step)
         self.assertIn("MATRIX_ATTEMPTS: ${{ inputs.matrix_attempts }}", step)
         self.assertIn("MATRIX_FIRST: ${{ inputs.matrix_first }}", step)

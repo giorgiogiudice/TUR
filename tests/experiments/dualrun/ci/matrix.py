@@ -12,7 +12,15 @@ import math
 
 TUR, WINDOWS = "TUR first", "Windows first"
 RESUMED, FRESH, STALLED, NOT_DONE = "resumed", "fresh start", "stalled", "not done"
-MEASURED = (RESUMED, FRESH, STALLED)
+MEASURED = (RESUMED, FRESH, STALLED)              # what the 2x2 table counts: a verified hibernation was powered on
+# History `fast-startup`: Windows failed BEFORE the hibernation. Measurements, but of another thing: never in the table.
+FAST_SHUTDOWN, FAST_RESUME = "Fast Startup shutdown failed", "Fast Startup resume failed"
+BEFORE = (FAST_SHUTDOWN, FAST_RESUME)
+
+# What the session that is hibernated has behind it, and the steps of an attempt (each a record as in ci/parts.py).
+FAST, COLD = "fast-startup", "cold"
+STEPS = {COLD: ["order", "start", "hibernate", "power-on"],
+         FAST: ["order", "start", "fast-startup-shutdown", "start-from-fast-startup", "hibernate", "power-on"]}
 ALPHA = 0.05                    # one-sided, fixed before the run
 CONFIDENCE = 0.95
 
@@ -26,7 +34,7 @@ def orders(attempts: int, first: str) -> list[str]:
 def needed(attempts: int) -> int:
     """How many MEASURED attempts per order make the phase "ran": three quarters of those asked, rounded up (6 of 8
     in the full matrix, 3 of 4, 2 of 2). Nothing excuses fewer, not even a recorded reason to stop: the phase is
-    then "not done", and the reason is named."""
+    then "not done", and the reason is named. An attempt that failed at Fast Startup is not one of them."""
     return math.ceil(attempts / 2 * 0.75)
 
 
@@ -40,7 +48,7 @@ def count(rows: list[dict]) -> dict:
     out = {}
     for order in (TUR, WINDOWS):
         kinds = [kind(r) for r in rows if r.get("order") == order]
-        out[order] = {k: kinds.count(k) for k in (*MEASURED, NOT_DONE)}
+        out[order] = {k: kinds.count(k) for k in (*MEASURED, *BEFORE, NOT_DONE)}
         out[order]["measured"] = sum(kinds.count(k) for k in MEASURED)
         out[order]["not resumed"] = out[order][FRESH] + out[order][STALLED]
     return out
@@ -81,6 +89,8 @@ def reading(rows: list[dict], attempts: int) -> dict:
         verdict, text = "not enough", (
             f"Not enough attempts were measured ({t['measured']} with TUR's entry first, {w['measured']} with Windows' "
             f"first; {needed(attempts)} of each are needed): nothing is concluded about the order.")
+        early = sum(counts[o][k] for o in (TUR, WINDOWS) for k in BEFORE)
+        text += f" {early} attempts failed already at Fast Startup, before the hibernation." if early else ""
     elif failures == 0:
         verdict, text = "no failure", (
             f"No resume failed in {tries}: on this host the failure rate of this sequence is below "
@@ -143,14 +153,20 @@ def answered(before: dict, after: dict, parse) -> tuple[str, str]:
     return FRESH, "no boot type logged; Windows' boot time is new"
 
 
+def stopped_at(row: dict) -> str | None:
+    """The first step of the attempt that was not done: where a failure belongs."""
+    return next((f"{s['name']}: {s['result'].split(':', 1)[0]}" for s in row.get("steps") or [] if s["result"] != "done"), None)
+
+
 def compact(rows: list[dict]) -> str:
     """Every outcome in one short line, for the heartbeat's check run: it outlives a lost runner."""
-    letter = {RESUMED: "R", FRESH: "F", STALLED: "S", NOT_DONE: "x"}
+    letter = {RESUMED: "R", FRESH: "F", STALLED: "S", FAST_SHUTDOWN: "d", FAST_RESUME: "f", NOT_DONE: "x"}
     return " ".join(f"{r.get('attempt')}{'T' if r.get('order') == TUR else 'W'}:{letter.get(kind(r), '?')}" for r in rows)
 
 
-COLUMNS = [("Attempt", "attempt"), ("Order", "order"), ("Hibernate (s)", "hibernate_seconds"),
-           ("Image verified", "image_verified"), ("Outcome", "outcome"), ("To agent (s)", "seconds_to_agent"),
+COLUMNS = [("Attempt", "attempt"), ("Order", "order"), ("Start from Fast Startup", "fast_startup_boot_type"),
+           ("Hibernate (s)", "hibernate_seconds"),
+           ("Image verified", "image_verified"), ("Outcome", "outcome"), ("At step", "step"), ("To agent (s)", "seconds_to_agent"),
            ("Boot type", "boot_type"), ("Why", "why"), ("Attempt took (s)", "seconds"), ("Host processor", "cpu"),
            ("Files", "files")]
 
@@ -165,18 +181,19 @@ def markdown(record: dict) -> str:
         return "–" if value in (None, "") else " ".join(str(value).split()).replace("|", "\\|")[:300]
 
     rows, asked = record.get("rows") or [], record.get("attempts_asked") or 0
-    lines = ["# The resume matrix (report 5.27)", "",
-             f"{len(rows)} of {asked} attempts recorded. R = resumed, F = fresh start, S = stalled, x = not done: "
+    lines = ["# The resume matrix (report 5.27)", "", f"History of the hibernated session: {record.get('history')}.", "",
+             f"{len(rows)} of {asked} attempts recorded. R = resumed, F = fresh start, S = stalled, "
+             f"d and f = Fast Startup shutdown or resume failed (not counted), x = not done: "
              f"{compact(rows) or 'none yet'}", "",
              "| " + " | ".join(name for name, _ in COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
-    lines += ["| " + " | ".join(cell(r.get(key)) for _, key in COLUMNS) + " |" for r in rows]
+    lines += ["| " + " | ".join(cell(dict(r, step=stopped_at(r)).get(key)) for _, key in COLUMNS) + " |" for r in rows]
     result = record.get("reading")
     if result:
         counts, test = result["counts"], result["fisher"]
-        lines += ["", "| Order | Resumed | Not resumed | of which fresh start | of which stalled | Not done (not counted) |",
-                  "|---|---|---|---|---|---|"]
+        lines += ["", "| Order | Resumed | Not resumed | of which fresh start | of which stalled "
+                      "| Fast Startup failed (not counted) | Not done (not counted) |", "|---|---|---|---|---|---|---|"]
         lines += [f"| {o} | {counts[o][RESUMED]} | {counts[o]['not resumed']} | {counts[o][FRESH]} | {counts[o][STALLED]} "
-                  f"| {counts[o][NOT_DONE]} |" for o in (TUR, WINDOWS)]
+                  f"| {sum(counts[o][k] for k in BEFORE)} | {counts[o][NOT_DONE]} |" for o in (TUR, WINDOWS)]
         lines += ["", f"Fisher's exact test: one-sided (more failures with TUR's entry first) p = {test['one_sided']}, "
                       f"two-sided p = {test['two_sided']}.", "",
                   f"**Reading** (rules fixed before the run, report 5.27): {result['text']}"]

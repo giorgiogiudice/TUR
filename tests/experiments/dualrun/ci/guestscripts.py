@@ -114,17 +114,22 @@ $types = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Micro
 @{ boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o'); now=(Get-Date).ToUniversalTime().ToString('o'); boot_types=$types } | ConvertTo-Json -Depth 3 -Compress
 '''
 
-# Hibernation on with a full-size file, Fast Startup OFF: every `shutdown /s`, and the power button too, is then a
-# full shutdown, so that every start of the matrix that is not a resume is a cold one.
-MATRIX_SETUP = r'''
+# Hibernation on with a full-size file, and Fast Startup on or off (0: every `shutdown /s`, and the power button too, is
+# then a full shutdown). FAST_STARTUP is replaced by matrix_setup().
+_MATRIX_SETUP = r'''
 $power = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
 "HiberbootEnabled before=" + (Get-ItemProperty $power).HiberbootEnabled
 powercfg /h on 2>&1; "exit=$LASTEXITCODE"
 powercfg /h /type full 2>&1; "exit=$LASTEXITCODE"
-Set-ItemProperty $power HiberbootEnabled 0
+Set-ItemProperty $power HiberbootEnabled FAST_STARTUP
 "HiberbootEnabled=" + (Get-ItemProperty $power).HiberbootEnabled
 "HibernateEnabled=" + (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power').HibernateEnabled
 '''
+
+
+def matrix_setup(fast_startup: bool) -> str:
+    return _MATRIX_SETUP.replace("FAST_STARTUP", "1" if fast_startup else "0")
+
 
 # What TUR's own agent wrote about itself (guest/agent.ps1): its starts, the serial port, why it stopped.
 AGENT_LOG = r'''
