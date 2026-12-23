@@ -1,0 +1,9 @@
+{
+  "spdx": "SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0",
+  "what": "The evaluation medium whose licence terms the owner accepted on 16 November 2026 (report section 2.1: runs 43549695840 and 43753952778). ci/medium.py compares each run's licence text with licence_sha256 and stops the run if it differs; the ISO's hash is only recorded. The values are those of terms.json and media.json of run 43782185137.",
+  "licence_path_in_image": "Windows/System32/en-US/Licenses/Eval/EnterpriseEval/license.rtf",
+  "licence_sha256": "6b5d4b32236a921bacdefe19852ec0699ca2eacd72d4e57f50a2de06ede21c8e",
+  "iso_name": "26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso",
+  "iso_bytes": 8225329152,
+  "iso_sha256": "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38"
+}

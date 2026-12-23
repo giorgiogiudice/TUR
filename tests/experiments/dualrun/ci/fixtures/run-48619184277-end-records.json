@@ -1,0 +1,1716 @@
+{
+ "spdx": "SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0",
+ "what": "Windows' own end records (guestscripts.END_REASONS) of four starts of run 48619184277, as its artifact exp-dualrun-experiment holds them in facts/<start>-end-record.json, with the moment of reading taken from facts/<start>.json ('now'). ci/test_phases.py reads them with experiment.previous_end: native-1 (after shutdown.exe's 'shutdown'), state-after-fast (after a Fast Startup shutdown), state-resume (after hibernation) and native-final (after the harness's power cut); each holds the Setup-era start dated hours after the run (report 5.16.1, anomaly 8).",
+ "records": {
+  "native-1": {
+   "now": "2026-12-10T19:13:35.4225975Z",
+   "boot": "2026-12-10T19:12:26.5000000Z",
+   "events": [
+    {
+     "t": "2026-12-10T18:56:53.1765366Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\winlogon.exe (TUR-MTRRAV8AHA0) has initiated the restart of computer TUR-MTRRAV8AHA0 on behalf of user NT AUTHORITY\\SYSTEM for the following reason: Operating System: Upgrade (Planned) Reason Code: 0x80020003 Shutdown Type: restart Comment:"
+    },
+    {
+     "t": "2026-12-10T18:56:55.9432274Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T18:57:00.5132125Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Reboot Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T18:57:01.7764338Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T18:57:01.776413400Z."
+    },
+    {
+     "t": "2026-12-10T18:57:09.8178330Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T18:57:09.500000000Z."
+    },
+    {
+     "t": "2026-12-10T18:57:09.8182340Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T18:57:09.8208391Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T18:57:29.1814744Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T18:57:29.1818629Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:02:10.8684566Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:02:28.9423554Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:02:44.1584637Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:04:27.2337207Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:04:27.233657300Z."
+    },
+    {
+     "t": "2026-12-10T19:05:51.7919710Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:05:51.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:05:51.7926665Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:05:51.7951289Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:06:00.0383869Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:06:00.0401352Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:08:48.1838108Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:08:56.6320993Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:08:58.6051157Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:09:00.7032851Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:09:00.703258700Z."
+    },
+    {
+     "t": "2026-12-10T19:09:12.7883233Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:09:12.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:09:12.7891837Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:09:12.7937336Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:09:21.5892528Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:09:21.5908732Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:12:07.2960050Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:12:16.5581001Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:12:18.3050736Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:12:19.2301083Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:12:19.229562700Z."
+    },
+    {
+     "t": "2026-12-10T19:12:26.7907199Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:12:26.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:12:26.7917525Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:12:26.7949230Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:12:34.2050276Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:12:34.2070136Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6004594Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎11T02:53:14.500000000Z."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6009895Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6011364Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-11T02:54:27.8698606Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-11T02:54:27.8699670Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    }
+   ]
+  },
+  "state-after-fast": {
+   "now": "2026-12-10T19:33:42.2584148Z",
+   "boot": "2026-12-10T19:30:23.5000000Z",
+   "events": [
+    {
+     "t": "2026-12-10T19:16:11.5029263Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:17:41.4610449Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:17:49.2322092Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:17:53.8195856Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:17:55.5383306Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:17:55.538303400Z."
+    },
+    {
+     "t": "2026-12-10T19:18:06.6076580Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:18:06.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:18:06.6078967Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:18:06.6079428Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:18:09.9861257Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:18:09.9866642Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:19:23.4523516Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:19:29.3938087Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:19:29.8667703Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:19:30.2094584Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:19:30.209456400Z."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8118615Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:19:38.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8125817Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8151300Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:19:46.3585756Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:19:46.3602402Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:21:15.3656808Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:21:23.1529310Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:21:24.4401486Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:21:26.0461289Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:21:26.046103200Z."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6126911Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:21:36.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6129547Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6130010Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:21:40.0102050Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:21:40.0164979Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:22:53.8867669Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\winlogon.exe (DUALRUN-PC) has initiated the power off of computer DUALRUN-PC on behalf of user NT AUTHORITY\\SYSTEM for the following reason: No title for this reason could be found Reason Code: 0x500ff Shutdown Type: power off Comment:"
+    },
+    {
+     "t": "2026-12-10T19:22:54.1595298Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:22:54.5445492Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Off Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:22:54.8841237Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:22:54.884122100Z."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7889808Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:23:02.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7899137Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7936560Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:23:09.7139944Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:23:09.7169687Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:24:29.8465094Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:24:37.6063424Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:24:38.7669939Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:24:40.2328781Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:24:40.232856200Z."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6089870Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:24:48.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6092120Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6092571Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:24:51.7692868Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:24:51.7697176Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:25:57.8058524Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:26:03.5845973Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:26:04.0284547Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:26:04.3432604Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:26:04.343259600Z."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8228936Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:26:11.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8236569Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8267137Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:26:18.7036693Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:26:18.7046657Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:29:07.9450325Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:29:15.9838929Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:29:17.3015196Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:29:18.6874402Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:29:18.687418400Z."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7942018Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:29:29.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7947903Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7972301Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:29:36.7193042Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:29:36.7212909Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:30:08.7828791Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:30:11.7068684Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:30:14.6637008Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:30:16.2736755Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:30:16.273652800Z."
+    },
+    {
+     "t": "2026-12-10T19:30:23.7999763Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:30:23.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:30:23.8009843Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:30:23.8043484Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:30:30.9614452Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:30:30.9646305Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:31:33.4406613Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the power off of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: power off Comment:"
+    },
+    {
+     "t": "2026-12-10T19:31:37.3621144Z",
+     "p": "Kernel-Power",
+     "id": 42,
+     "m": "The system is entering sleep. Sleep Reason: Application API"
+    },
+    {
+     "t": "2026-12-10T19:31:38.7389130Z",
+     "p": "Kernel-Power",
+     "id": 107,
+     "m": "The system has resumed from sleep."
+    },
+    {
+     "t": "2026-12-10T19:32:57.7143307Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x1."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6004594Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎11T02:53:14.500000000Z."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6009895Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6011364Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    }
+   ]
+  },
+  "state-resume": {
+   "now": "2026-12-10T19:35:03.0294820Z",
+   "boot": "2026-12-10T19:30:23.5000000Z",
+   "events": [
+    {
+     "t": "2026-12-10T19:17:53.8195856Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:17:55.5383306Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:17:55.538303400Z."
+    },
+    {
+     "t": "2026-12-10T19:18:06.6076580Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:18:06.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:18:06.6078967Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:18:06.6079428Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:18:09.9861257Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:18:09.9866642Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:19:23.4523516Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:19:29.3938087Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:19:29.8667703Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:19:30.2094584Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:19:30.209456400Z."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8118615Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:19:38.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8125817Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8151300Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:19:46.3585756Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:19:46.3602402Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:21:15.3656808Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:21:23.1529310Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:21:24.4401486Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:21:26.0461289Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:21:26.046103200Z."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6126911Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:21:36.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6129547Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6130010Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:21:40.0102050Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:21:40.0164979Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:22:53.8867669Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\winlogon.exe (DUALRUN-PC) has initiated the power off of computer DUALRUN-PC on behalf of user NT AUTHORITY\\SYSTEM for the following reason: No title for this reason could be found Reason Code: 0x500ff Shutdown Type: power off Comment:"
+    },
+    {
+     "t": "2026-12-10T19:22:54.1595298Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:22:54.5445492Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Off Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:22:54.8841237Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:22:54.884122100Z."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7889808Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:23:02.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7899137Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7936560Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:23:09.7139944Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:23:09.7169687Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:24:29.8465094Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:24:37.6063424Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:24:38.7669939Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:24:40.2328781Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:24:40.232856200Z."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6089870Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:24:48.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6092120Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6092571Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:24:51.7692868Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:24:51.7697176Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:25:57.8058524Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:26:03.5845973Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:26:04.0284547Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:26:04.3432604Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:26:04.343259600Z."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8228936Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:26:11.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8236569Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8267137Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:26:18.7036693Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:26:18.7046657Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:29:07.9450325Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:29:15.9838929Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:29:17.3015196Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:29:18.6874402Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:29:18.687418400Z."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7942018Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:29:29.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7947903Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7972301Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:29:36.7193042Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:29:36.7212909Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:30:08.7828791Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:30:11.7068684Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:30:14.6637008Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:30:16.2736755Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:30:16.273652800Z."
+    },
+    {
+     "t": "2026-12-10T19:30:23.7999763Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:30:23.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:30:23.8009843Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:30:23.8043484Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:30:30.9614452Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:30:30.9646305Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:31:33.4406613Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the power off of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: power off Comment:"
+    },
+    {
+     "t": "2026-12-10T19:31:37.3621144Z",
+     "p": "Kernel-Power",
+     "id": 42,
+     "m": "The system is entering sleep. Sleep Reason: Application API"
+    },
+    {
+     "t": "2026-12-10T19:31:38.7389130Z",
+     "p": "Kernel-Power",
+     "id": 107,
+     "m": "The system has resumed from sleep."
+    },
+    {
+     "t": "2026-12-10T19:32:57.7143307Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x1."
+    },
+    {
+     "t": "2026-12-10T19:34:06.8640200Z",
+     "p": "Kernel-Power",
+     "id": 42,
+     "m": "The system is entering sleep. Sleep Reason: Application API"
+    },
+    {
+     "t": "2026-12-10T19:34:07.3847586Z",
+     "p": "Kernel-Power",
+     "id": 107,
+     "m": "The system has resumed from sleep."
+    },
+    {
+     "t": "2026-12-10T19:34:18.7613166Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x2."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6004594Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎11T02:53:14.500000000Z."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6009895Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6011364Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    }
+   ]
+  },
+  "native-final": {
+   "now": "2026-12-10T19:43:39.6285655Z",
+   "boot": "2026-12-10T19:42:19.5000000Z",
+   "events": [
+    {
+     "t": "2026-12-10T19:19:23.4523516Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:19:29.3938087Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:19:29.8667703Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:19:30.2094584Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:19:30.209456400Z."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8118615Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:19:38.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8125817Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:19:38.8151300Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:19:46.3585756Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:19:46.3602402Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:21:15.3656808Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:21:23.1529310Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:21:24.4401486Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:21:26.0461289Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:21:26.046103200Z."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6126911Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:21:36.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6129547Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:21:36.6130010Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:21:40.0102050Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:21:40.0164979Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:22:53.8867669Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\winlogon.exe (DUALRUN-PC) has initiated the power off of computer DUALRUN-PC on behalf of user NT AUTHORITY\\SYSTEM for the following reason: No title for this reason could be found Reason Code: 0x500ff Shutdown Type: power off Comment:"
+    },
+    {
+     "t": "2026-12-10T19:22:54.1595298Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:22:54.5445492Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Off Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:22:54.8841237Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:22:54.884122100Z."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7889808Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:23:02.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7899137Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:23:02.7936560Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:23:09.7139944Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:23:09.7169687Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:24:29.8465094Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:24:37.6063424Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:24:38.7669939Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:24:40.2328781Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:24:40.232856200Z."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6089870Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:24:48.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6092120Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:24:48.6092571Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:24:51.7692868Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:24:51.7697176Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:25:57.8058524Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:26:03.5845973Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:26:04.0284547Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:26:04.3432604Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:26:04.343259600Z."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8228936Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:26:11.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8236569Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:26:11.8267137Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:26:18.7036693Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:26:18.7046657Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:29:07.9450325Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:29:15.9838929Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:29:17.3015196Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:29:18.6874402Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:29:18.687418400Z."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7942018Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:29:29.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7947903Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:29:29.7972301Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:29:36.7193042Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:29:36.7212909Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:30:08.7828791Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the shutdown of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: shutdown Comment:"
+    },
+    {
+     "t": "2026-12-10T19:30:11.7068684Z",
+     "p": "EventLog",
+     "id": 6006,
+     "m": "The Event log service was stopped."
+    },
+    {
+     "t": "2026-12-10T19:30:14.6637008Z",
+     "p": "Kernel-Power",
+     "id": 109,
+     "m": "The kernel power manager has initiated a shutdown transition. Action: Power Action Shutdown Event Code: 0x0 Reason: Kernel API"
+    },
+    {
+     "t": "2026-12-10T19:30:16.2736755Z",
+     "p": "Kernel-General",
+     "id": 13,
+     "m": "The operating system is shutting down at system time ‎2026‎-‎12‎-‎10T19:30:16.273652800Z."
+    },
+    {
+     "t": "2026-12-10T19:30:23.7999763Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:30:23.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:30:23.8009843Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:30:23.8043484Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:30:30.9614452Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:30:30.9646305Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-10T19:31:33.4406613Z",
+     "p": "User32",
+     "id": 1074,
+     "m": "The process C:\\WINDOWS\\system32\\shutdown.exe (DUALRUN-PC) has initiated the power off of computer DUALRUN-PC on behalf of user DUALRUN-PC\\tester for the following reason: No title for this reason could be found Reason Code: 0x800000ff Shutdown Type: power off Comment:"
+    },
+    {
+     "t": "2026-12-10T19:31:37.3621144Z",
+     "p": "Kernel-Power",
+     "id": 42,
+     "m": "The system is entering sleep. Sleep Reason: Application API"
+    },
+    {
+     "t": "2026-12-10T19:31:38.7389130Z",
+     "p": "Kernel-Power",
+     "id": 107,
+     "m": "The system has resumed from sleep."
+    },
+    {
+     "t": "2026-12-10T19:32:57.7143307Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x1."
+    },
+    {
+     "t": "2026-12-10T19:34:06.8640200Z",
+     "p": "Kernel-Power",
+     "id": 42,
+     "m": "The system is entering sleep. Sleep Reason: Application API"
+    },
+    {
+     "t": "2026-12-10T19:34:07.3847586Z",
+     "p": "Kernel-Power",
+     "id": 107,
+     "m": "The system has resumed from sleep."
+    },
+    {
+     "t": "2026-12-10T19:34:18.7613166Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x2."
+    },
+    {
+     "t": "2026-12-10T19:42:19.8209923Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎10T19:42:19.500000000Z."
+    },
+    {
+     "t": "2026-12-10T19:42:19.8226767Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was false. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-10T19:42:19.8252348Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    },
+    {
+     "t": "2026-12-10T19:42:21.4241225Z",
+     "p": "Kernel-Power",
+     "id": 41,
+     "m": "The system has rebooted without cleanly shutting down first. This error could be caused if the system stopped responding, crashed, or lost power unexpectedly."
+    },
+    {
+     "t": "2026-12-10T19:42:27.7254085Z",
+     "p": "EventLog",
+     "id": 6008,
+     "m": "The previous system shutdown at 7:30:31 PM on ‎12/‎10/‎2026 was unexpected."
+    },
+    {
+     "t": "2026-12-10T19:42:27.7283261Z",
+     "p": "EventLog",
+     "id": 6009,
+     "m": "Microsoft (R) Windows (R) 10.00. 26300 Multiprocessor Free."
+    },
+    {
+     "t": "2026-12-10T19:42:27.7284090Z",
+     "p": "EventLog",
+     "id": 6005,
+     "m": "The Event log service was started."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6004594Z",
+     "p": "Kernel-General",
+     "id": 12,
+     "m": "The operating system started at system time ‎2026‎-‎12‎-‎11T02:53:14.500000000Z."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6009895Z",
+     "p": "Kernel-Boot",
+     "id": 20,
+     "m": "The last shutdown's success status was true. The last boot's success status was true."
+    },
+    {
+     "t": "2026-12-11T02:53:14.6011364Z",
+     "p": "Kernel-Boot",
+     "id": 27,
+     "m": "The boot type was 0x0."
+    }
+   ]
+  }
+ }
+}
