@@ -329,13 +329,7 @@ mod tests {
         let mut pins = Pins::default();
         let keys = SealedKeys::default();
         let result = import(
-            directory,
-            &mut store,
-            &mut book,
-            &mut pins,
-            &keys,
-            false,
-            NOW,
+            directory, &mut store, &mut book, &mut pins, &keys, false, NOW,
         );
         assert_eq!(store.ids(), Ok(Vec::new()));
         assert_eq!(book, SiteBook::default());

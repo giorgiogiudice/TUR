@@ -1036,7 +1036,15 @@ mod tests {
     /// Signs the first version of site 1 in epoch 1 with read key 1.
     fn sign(store: &mut MemoryStore, content: &SealedContent, title: &str) -> SiteRecord {
         let key = read_key(1);
-        let signed = sign_with_key(store, &sealed_secret(1), (1, &key), None, content, title, NOW);
+        let signed = sign_with_key(
+            store,
+            &sealed_secret(1),
+            (1, &key),
+            None,
+            content,
+            title,
+            NOW,
+        );
         signed.expect("signed").1
     }
 
