@@ -12,7 +12,10 @@
 //! * **It opens no network socket before the settings `enabled` and `listen`
 //!   are both true.** Until then it runs and answers on the control socket, and
 //!   that is all. [`transport::Transport`] exists only in between, and its
-//!   constructor is the one place that opens a socket.
+//!   constructor is the one place that opens a socket to other computers. The
+//!   gateway for browsers is a TCP socket of its own. It exists only if the
+//!   daemon was started with `--gateway`, and only on a loopback address, so
+//!   no other computer reaches it. See [`gateway`].
 //! * **It contacts no server that is not in its own settings**: no relay, no
 //!   discovery service, no name server but those of the system. A relay another
 //!   node names is used only if it is in the settings too. There are no default
@@ -28,8 +31,10 @@
 //! Everything else sends it events over bounded channels: a task for each
 //! connection and each stream ([`links`]), one that accepts connections
 //! ([`transport`]), one for each client of the control socket
-//! ([`control_server`]). The actions the node answers with are carried out in
-//! their order before the next event is looked at, so a change of the state is
+//! ([`control_server`]). Long work on files, such as publishing a directory,
+//! is done in threads of its own ([`sites`], [`store`]), and the gateway reads
+//! the store without asking the node ([`gateway`]). The actions the node
+//! answers with are carried out in their order before the next event is looked at, so a change of the state is
 //! on disk before anything that follows from it is sent.
 
 #![forbid(unsafe_code)]
@@ -43,10 +48,13 @@ pub mod control_server;
 pub mod core_glue;
 pub mod daemon;
 pub mod errors;
+pub mod gateway;
 pub mod links;
 pub mod log;
 pub mod mailbox;
 pub mod notices;
+pub mod sites;
+pub mod store;
 pub mod transport;
 
 #[cfg(test)]

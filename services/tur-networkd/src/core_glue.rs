@@ -8,19 +8,24 @@
 //!   form of the key file, because the core does not give out the seed, which
 //!   the transport needs ([`load_identity`]);
 //! * `NodeState::load`, `NodeState::save`, `StateFile`;
-//! * `Node::new` ([`new_node`]);
+//! * `Node::new` ([`new_node`]), with a store of [`crate::store`], which is the
+//!   core's own `DirStore` in the core's own place;
+//! * `files::StateLock` ([`lock_state`]);
 //! * every variant of `Event` and `Command`, each built in one function here;
 //! * `pairing::PairSecret::from_bytes`, `pairing::Ticket`;
 //! * `encoding::{hex_encode, hex_decode_array}`.
 //!
 //! What the core gives back is read elsewhere, and with a final arm for what
 //! this version does not know: `Action` in [`crate::daemon`], `Notice` in
-//! [`crate::notices`]. `StateFile` is never taken apart: it is passed to
-//! `NodeState::save` as it is, so a new kind of file needs no change. Also
-//! used elsewhere: `wire::{Open, FrameDecoder, encode_frame, encode_body,
+//! [`crate::notices`]. Sites are published, exported and imported with the
+//! core's functions in [`crate::sites`] and [`crate::daemon`], and read by
+//! [`crate::gateway`]. `StateFile` is never taken apart: it is passed to
+//! `NodeState::save` as it is, so a new kind of file needs no change; only the
+//! site book has a second way to the disk, `files::write_atomic` in
+//! [`crate::sites::save_book`]. Also used elsewhere: `wire::{Open, FrameDecoder, encode_frame, encode_body,
 //! decode_body}` in [`crate::links`], `record::AddrHint` in
-//! [`crate::address`], and `Node::{handle, state, link, stream_count, id}` in
-//! [`crate::daemon`].
+//! [`crate::address`], and `Node::{handle, state, link, stream_count, id,
+//! store, replication}` in [`crate::daemon`].
 
 use std::fs;
 use std::path::Path;
@@ -29,13 +34,17 @@ use iroh::SecretKey;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use tur_network::backoff::PathKind;
+use tur_network::blobstore::BlobStore;
 use tur_network::encoding::{hex_decode_array, hex_encode};
+use tur_network::envelope::Envelope;
+use tur_network::files::StateLock;
 use tur_network::identity::{self, KEY_FILE};
 use tur_network::pairing::{PairSecret, Ticket};
 use tur_network::record::{Ability, AddrHint};
 use tur_network::trust::Role;
 use tur_network::{
-    Command, Event, NetworkCode, NetworkError, Node, NodeId, NodeSecret, NodeState, StateFile,
+    Command, Event, NetworkCode, NetworkError, Node, NodeId, NodeSecret, NodeState, SiteId,
+    StateFile,
 };
 
 use crate::errors::{Failure, ShellCode};
@@ -91,7 +100,7 @@ fn unusable_key() -> NetworkError {
 }
 
 /// Overwrites a copy of the seed that is not needed any more.
-fn wipe(bytes: &mut [u8]) {
+pub fn wipe(bytes: &mut [u8]) {
     bytes.fill(0);
     // Keeps the compiler from leaving the line above out.
     let _ = std::hint::black_box(bytes);
@@ -110,6 +119,22 @@ pub fn check_same_node(node: &NodeId, transport: &SecretKey) -> Result<(), Failu
         ShellCode::IdentityMismatch,
         "the public keys differ",
     ))
+}
+
+/// Makes sure that this is the only program that changes a state directory. The
+/// commands of `tur-network` that write take the same lock.
+///
+/// # Errors
+///
+/// [`ShellCode::AlreadyRunning`], and `NetworkCode::StateUnwritable`.
+pub fn lock_state(directory: &Path) -> Result<StateLock, Failure> {
+    StateLock::acquire(directory).map_err(|error| {
+        if error.code == NetworkCode::StateInUse {
+            Failure::new(ShellCode::AlreadyRunning, error.detail)
+        } else {
+            error.into()
+        }
+    })
 }
 
 /// Reads what the node remembers. `now` is in Unix seconds.
@@ -131,8 +156,13 @@ pub fn save_state(node: &Node, file: StateFile, directory: &Path) -> Result<(), 
 }
 
 /// The node itself.
-pub fn new_node(secret: NodeSecret, label: &str, state: NodeState) -> Node {
-    Node::new(secret, label, state)
+pub fn new_node(
+    secret: NodeSecret,
+    label: &str,
+    state: NodeState,
+    store: Box<dyn BlobStore>,
+) -> Node {
+    Node::new(secret, label, state, store)
 }
 
 /// `N` bytes of the random generator of the operating system.
@@ -170,6 +200,7 @@ pub fn tick(random: &SystemRandom) -> Result<Event, Failure> {
     let bytes: [u8; 8] = random_bytes(random)?;
     Ok(Event::Tick {
         jitter: u64::from_be_bytes(bytes),
+        random: random_bytes(random)?,
     })
 }
 
@@ -225,11 +256,13 @@ pub fn stream_closed(stream: u64) -> Event {
     Event::StreamClosed { stream }
 }
 
-/// Create an invitation. The other node may connect and send messages.
+/// Create an invitation. The other node may connect and send messages. With
+/// `confirm` it is trusted only after the person here has confirmed it.
 pub fn create_invitation(
     secret: [u8; 16],
     role: Role,
     label: Option<String>,
+    confirm: bool,
     minutes: u64,
 ) -> Event {
     Event::Command(Command::CreateInvitation {
@@ -237,6 +270,7 @@ pub fn create_invitation(
         role,
         abilities: vec![Ability::Connect, Ability::Message],
         label,
+        confirm,
         lifetime: minutes.saturating_mul(60),
     })
 }
@@ -244,6 +278,16 @@ pub fn create_invitation(
 /// Use a ticket.
 pub fn join(ticket: Ticket, role: Role) -> Event {
     Event::Command(Command::Join { ticket, role })
+}
+
+/// The person compared the digits and trusts the node.
+pub fn confirm_pairing(peer: NodeId) -> Event {
+    Event::Command(Command::ConfirmPairing { peer })
+}
+
+/// The person does not want the pairing that waits.
+pub fn reject_pairing(peer: NodeId) -> Event {
+    Event::Command(Command::RejectPairing { peer })
 }
 
 /// Send a message.
@@ -266,9 +310,73 @@ pub fn set_addresses(hints: Vec<AddrHint>) -> Event {
     Event::Command(Command::SetAddresses { hints })
 }
 
+/// Change what a node may do and what it shares its fate with.
+pub fn set_peer(peer: NodeId, abilities: Vec<Ability>, domain: Option<String>) -> Event {
+    Event::Command(Command::SetPeer {
+        peer,
+        abilities,
+        domain,
+    })
+}
+
+/// Change whether and how much is kept for others.
+pub fn set_hosting(enabled: bool, quota_bytes: u64, per_peer_bytes: u64) -> Event {
+    Event::Command(Command::SetHosting {
+        enabled,
+        quota_bytes,
+        per_peer_bytes,
+    })
+}
+
+/// A version of a site is in the store and signed.
+pub fn published_site(envelope: Envelope) -> Event {
+    Event::Command(Command::PublishedSite { envelope })
+}
+
+/// Ask for copies on other nodes.
+pub fn set_replication(site: SiteId, copies: u8) -> Event {
+    Event::Command(Command::SetReplication { site, copies })
+}
+
+/// Fetch a site.
+pub fn fetch_site(site: SiteId, from: Option<NodeId>) -> Event {
+    Event::Command(Command::FetchSite { site, from })
+}
+
+/// Withdraw versions of a site.
+pub fn withdraw_site(envelope: Envelope) -> Event {
+    Event::Command(Command::WithdrawSite { envelope })
+}
+
+/// Give up the copy of a site that was fetched or imported.
+pub fn unpin_site(site: SiteId) -> Event {
+    Event::Command(Command::UnpinSite { site })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Scratch;
+
+    #[test]
+    fn a_state_directory_can_be_locked_once() {
+        let scratch = Scratch::new("lock");
+        let first = lock_state(scratch.path()).expect("locked");
+        let failure = lock_state(scratch.path()).expect_err("locked already");
+        assert_eq!(failure.code, ShellCode::AlreadyRunning.as_str());
+        drop(first);
+        assert!(lock_state(scratch.path()).is_ok());
+    }
+
+    #[test]
+    fn every_tick_has_new_random_bytes() {
+        let random = SystemRandom::new();
+        let drawn = || match tick(&random).expect("random") {
+            Event::Tick { random, .. } => random,
+            other => panic!("not a tick: {other:?}"),
+        };
+        assert_ne!(drawn(), drawn());
+    }
 
     // RFC 8032 section 7.1, test 1.
     const SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";

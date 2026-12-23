@@ -23,6 +23,9 @@ pub struct Config {
     /// The one address to listen on. Without it, every IPv4 address and, where
     /// there is IPv6, every IPv6 address, on a port the system chooses.
     pub bind: Option<SocketAddr>,
+    /// Where a browser on this computer can read sites. Without it, nowhere. It
+    /// has to be a loopback address; see [`crate::gateway`].
+    pub gateway: Option<SocketAddr>,
     /// A PEM file with certificates to accept for relays, in addition to those
     /// of the public authorities. For a relay with a certificate of its own.
     pub relay_ca: Option<PathBuf>,
@@ -60,6 +63,7 @@ impl Config {
             state_dir,
             control,
             bind: None,
+            gateway: None,
             relay_ca: None,
             allow_loopback: false,
             allow_root: false,
@@ -182,6 +186,7 @@ mod tests {
         let config = Config::new(PathBuf::from("/s"), PathBuf::from("/c"));
         assert!(!config.allow_loopback);
         assert!(!config.allow_root);
+        assert!(config.gateway.is_none());
         assert!(config.relay_ca.is_none());
         assert!(!config.testing.relay_only);
         assert!(config.testing.relay_tls.is_none());

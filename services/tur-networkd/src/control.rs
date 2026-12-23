@@ -27,10 +27,28 @@
 //! | `disable` | – | [`Participation`] |
 //! | `invite` | [`Invite`] | [`Invitation`] |
 //! | `join` | [`Join`] | [`Joining`] |
+//! | `pairings` | – | [`Pairings`] |
+//! | `confirm` | [`Confirm`] | [`Nothing`] |
+//! | `reject` | [`Confirm`] | [`Nothing`] |
 //! | `peers` | – | [`Peers`] |
+//! | `peer_set` | [`PeerSet`] | [`Peer`] |
 //! | `revoke` | [`Revoke`] | [`Nothing`] |
 //! | `send` | [`Send`] | [`Sent`] |
 //! | `mailbox` | [`ReadMailbox`] | [`Messages`] |
+//! | `hosting` | – | [`Hosting`] |
+//! | `hosting_set` | [`HostingSet`] | [`Hosting`] |
+//! | `site_create` | [`SiteCreate`] | [`SiteCreated`] |
+//! | `site_publish` | [`SitePublish`] | [`Operation`] |
+//! | `site_list` | – | [`Sites`] |
+//! | `site_status` | [`SiteName`] | [`SiteStatus`] |
+//! | `site_replicate` | [`SiteReplicate`] | [`Replication`] |
+//! | `site_fetch` | [`SiteFetch`] | [`Operation`] |
+//! | `site_unpin` | [`SiteName`] | [`Nothing`] |
+//! | `site_withdraw` | [`SiteName`] | [`Nothing`] |
+//! | `site_export` | [`SiteExport`] | [`Operation`] |
+//! | `site_import` | [`SiteImport`] | [`Operation`] |
+//! | `store` | – | [`Store`] |
+//! | `operations` | – | [`Operations`] |
 //! | `subscribe` | – | [`Nothing`], then lines of the form [`EventLine`] |
 //! | `shutdown` | – | [`Nothing`], then the daemon stops |
 //!
@@ -38,9 +56,36 @@
 //! it. A subscriber that does not keep up is disconnected. The events are
 //! described in [`crate::notices`].
 //!
-//! While participation is switched off, `invite`, `join` and `send` are
-//! refused with `TUR-NETWORK-NODE-009`. While it is on but the setting `listen`
+//! While participation is switched off, `invite`, `join`, `confirm`, `reject`,
+//! `send`, `site_publish`, `site_replicate`, `site_fetch` and `site_withdraw`
+//! are refused with `TUR-NETWORK-NODE-009`. While it is on but the setting `listen`
 //! is off, `invite` and `join` are refused with `TUR-NETWORK-DAEMON-005`.
+//!
+//! # Pairing
+//!
+//! `invite` waits for the person unless `confirm` is false: when the other
+//! node has used the ticket, both sides have an entry in `pairings` with the
+//! same six digits. The two people compare them, and the one who created the
+//! ticket sends `confirm` or `reject`. Nobody is trusted before that.
+//!
+//! # Work that takes a while
+//!
+//! `site_publish`, `site_fetch`, `site_export` and `site_import` answer at once
+//! with an [`Operation`] that is `running`. How it goes on is told by
+//! `operations`, by `site_status` for the site, and by the event `operation`
+//! when it ends. The daemon answers other requests meanwhile. An operation is
+//! remembered until the daemon stops or [`MAX_OPERATIONS`] newer ones exist.
+//!
+//! # Sites
+//!
+//! Where a site is asked for, its identifier or its name on this computer can
+//! be given. Directories are absolute paths, because the daemon has another
+//! working directory than the client; the daemon reads and writes them with
+//! the rights of the person who runs it.
+//!
+//! How many hosts "answered" is the number of hosts that have answered an
+//! audit of the newest version within the last day, those with the same
+//! failure domain counted once. It is not the number of copies that exist.
 //!
 //! The ticket in the result of `invite` is a secret until it is used: whoever
 //! has it can become a peer.
@@ -48,9 +93,10 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tur_network::NodeId;
 use tur_network::message::Message;
+use tur_network::record::Ability;
 use tur_network::trust::Role;
+use tur_network::{ContentId, NodeId, SiteId};
 
 use crate::errors::{Failure, ShellCode};
 
@@ -72,6 +118,9 @@ pub const DEFAULT_MINUTES: u32 = 10;
 
 /// For how many minutes an invitation can be open at most.
 pub const MAX_MINUTES: u32 = 24 * 60;
+
+/// How many operations the daemon remembers.
+pub const MAX_OPERATIONS: usize = 32;
 
 /// A request line. `params` belongs to the method; see [`Call`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -190,14 +239,51 @@ pub enum Call {
     Invite(Invite),
     /// Use a ticket.
     Join(Join),
+    /// List the pairings that wait for a person.
+    Pairings(Nothing),
+    /// Trust the node that used a ticket of this one: the digits are the same.
+    Confirm(Confirm),
+    /// Do not trust the node that used a ticket of this one. The ticket stays
+    /// used.
+    Reject(Confirm),
     /// List the nodes this one trusts or has revoked.
     Peers(Nothing),
+    /// Change what a trusted node may do and where it is said to be.
+    PeerSet(PeerSet),
     /// Stop trusting a node, at once.
     Revoke(Revoke),
     /// Send a message.
     Send(Send),
     /// Read the messages that arrived.
     Mailbox(ReadMailbox),
+    /// What is kept for others.
+    Hosting(Nothing),
+    /// Change whether and how much is kept for others.
+    HostingSet(HostingSet),
+    /// Create the key of a new site.
+    SiteCreate(SiteCreate),
+    /// Publish a directory as the next version of a site of this computer.
+    SitePublish(SitePublish),
+    /// List the sites this computer knows.
+    SiteList(Nothing),
+    /// Everything about one site.
+    SiteStatus(SiteName),
+    /// Ask for copies on other nodes.
+    SiteReplicate(SiteReplicate),
+    /// Fetch a site from other nodes.
+    SiteFetch(SiteFetch),
+    /// Give up the copy of a site that was fetched or imported.
+    SiteUnpin(SiteName),
+    /// Withdraw every version of a site of this computer so far.
+    SiteWithdraw(SiteName),
+    /// Write a site to a new directory, to carry it on any medium.
+    SiteExport(SiteExport),
+    /// Verify a site that was exported, and take it over.
+    SiteImport(SiteImport),
+    /// How much is stored, and why.
+    Store(Nothing),
+    /// List the work that takes a while.
+    Operations(Nothing),
     /// Be told what happens.
     Subscribe(Nothing),
     /// Stop the daemon.
@@ -223,6 +309,15 @@ pub struct Invite {
     /// [`DEFAULT_MINUTES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
+    /// Whether a node that uses the ticket has to wait until the person here
+    /// has compared the digits and sent `confirm`. True if it is left out.
+    /// False means that whoever has the ticket first is trusted.
+    #[serde(default = "yes")]
+    pub confirm: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The parameters of `join`.
@@ -242,6 +337,117 @@ impl std::fmt::Debug for Join {
             .field("role", &self.role)
             .finish_non_exhaustive()
     }
+}
+
+/// The parameters of `confirm` and `reject`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confirm {
+    /// The identifier of the node, as in `pairings`.
+    pub node: String,
+}
+
+/// The parameters of `peer_set`. What is left out stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerSet {
+    /// The identifier of the node.
+    pub node: String,
+    /// Everything it may do from now on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<Vec<Ability>>,
+    /// Its failure domain: a word for what it shares its fate with, such as
+    /// the house it is in. An empty text removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+}
+
+/// The parameters of `hosting_set`. What is left out stays as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostingSet {
+    /// Whether to keep sites for nodes with the ability `blob-store`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// How many bytes to keep for all of them together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_bytes: Option<u64>,
+    /// How many bytes to keep for each of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_peer_bytes: Option<u64>,
+}
+
+/// The parameters of `site_create`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteCreate {
+    /// What to call it on this computer: 1 to 63 characters of a-z, 0-9 and -.
+    pub name: String,
+    /// The title others will see, at most 80 characters. Without one it is
+    /// empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// The parameters of `site_publish`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SitePublish {
+    /// The site.
+    pub site: String,
+    /// The directory. Every file in it is published, hidden ones too. Symbolic
+    /// links are refused.
+    pub directory: String,
+    /// A new title. Without one the site keeps the title it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// The parameters of a method that is about one site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteName {
+    /// The site.
+    pub site: String,
+}
+
+/// The parameters of `site_replicate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteReplicate {
+    /// The site, which has to be published here.
+    pub site: String,
+    /// How many copies, from 0 to 32.
+    pub copies: u8,
+}
+
+/// The parameters of `site_fetch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteFetch {
+    /// The site.
+    pub site: String,
+    /// The only node to ask. Without one, every trusted node is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// The parameters of `site_export`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteExport {
+    /// The site.
+    pub site: String,
+    /// A directory that is empty or does not exist.
+    pub directory: String,
+}
+
+/// The parameters of `site_import`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteImport {
+    /// The directory that `site_export` has written.
+    pub directory: String,
 }
 
 /// The parameters of `revoke`.
@@ -319,6 +525,15 @@ pub struct Status {
     /// The code of the reason why there is no network socket although there
     /// should be one.
     pub bind_failure: Option<String>,
+    /// Where the gateway for browsers listens, if there is one.
+    pub gateway: Option<String>,
+    /// How many pairings wait for a person.
+    pub pairings: u64,
+    /// How many operations are running.
+    pub operations: u64,
+    /// How many streams were given up because the other node read too slowly,
+    /// since the daemon was started.
+    pub slow_streams: u64,
 }
 
 /// One node in the result of `status`.
@@ -405,13 +620,46 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
-/// The result of `join`. Pairing goes on in the background; its end is one of
-/// the events `paired` and `pairing_failed`.
+/// The result of `join`. Pairing goes on in the background: `pairings` and the
+/// event `pairing_waiting` have the digits while the other person has to
+/// confirm it, and its end is one of the events `paired` and `pairing_failed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Joining {
     /// The node that created the ticket.
     pub node: NodeId,
+}
+
+/// The result of `pairings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pairings {
+    /// Those that wait.
+    pub pairings: Vec<Pairing>,
+}
+
+/// A pairing that waits for a person, here or at the other computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pairing {
+    /// The other node.
+    pub node: NodeId,
+    /// The short form of its identifier.
+    pub fingerprint: String,
+    /// What it will be called here.
+    pub label: String,
+    /// What it will be here.
+    pub role: Role,
+    /// The six digits that have to be the same on both sides.
+    pub short_code: String,
+    /// For how many seconds it has been waiting.
+    pub age: u64,
+    /// Whether this is the side that confirms it. If not, the other person has
+    /// to.
+    pub confirm_here: bool,
+    /// It was confirmed here while the other node was not connected. It is done
+    /// when that node comes back.
+    pub confirmed: bool,
 }
 
 /// The result of `peers`.
@@ -441,6 +689,216 @@ pub struct Peer {
     /// The code both people can compare to be sure that nobody is in between.
     /// Known only until the daemon stops.
     pub short_code: Option<String>,
+    /// What it may do here.
+    pub abilities: Vec<Ability>,
+    /// Its failure domain, if the person has given it one.
+    pub domain: Option<String>,
+    /// If another node of the same person has revoked it, that node. Known only
+    /// until the daemon stops.
+    pub revoked_by: Option<NodeId>,
+    /// How many wrong blobs it has sent since the daemon was started.
+    pub wrong_blobs: u32,
+}
+
+/// The result of `hosting` and `hosting_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hosting {
+    /// Whether anything is kept for others.
+    pub enabled: bool,
+    /// How many bytes may be used for all of them together.
+    pub quota_bytes: u64,
+    /// How many bytes may be used for each of them.
+    pub per_peer_bytes: u64,
+    /// How many bytes are used.
+    pub used_bytes: u64,
+    /// What is kept.
+    pub sites: Vec<Pinned>,
+}
+
+/// The result of `store`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Store {
+    /// How many bytes are stored.
+    pub bytes: u64,
+    /// In how many blobs.
+    pub blobs: u64,
+    /// How many of the bytes are kept for others.
+    pub hosted_bytes: u64,
+    /// Why something is stored. What nothing here needs is deleted soon.
+    pub pins: Vec<Pinned>,
+}
+
+/// A version of a site that is kept, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pinned {
+    /// The site.
+    pub site: SiteId,
+    /// The tree manifest of the version.
+    pub root: ContentId,
+    /// Why it is kept.
+    pub reason: Reason,
+    /// If it is hosted, for which node.
+    pub for_node: Option<NodeId>,
+    /// Since when, in Unix seconds.
+    pub since: u64,
+    /// The publisher has withdrawn it. It is kept, but nobody gets it from here.
+    pub withdrawn: bool,
+}
+
+/// Why a version of a site is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// It was published here.
+    Published,
+    /// The person fetched or imported it.
+    Fetched,
+    /// It is kept for another node.
+    Hosted,
+}
+
+/// The result of `site_create`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteCreated {
+    /// The identifier of the new site.
+    pub site: SiteId,
+    /// Its name on this computer.
+    pub name: String,
+}
+
+/// The result of `site_list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sites {
+    /// The sites.
+    pub sites: Vec<Site>,
+}
+
+/// A site this computer knows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Site {
+    /// Its identifier.
+    pub site: SiteId,
+    /// Its names on this computer.
+    pub names: Vec<String>,
+    /// The title its publisher gave it.
+    pub title: String,
+    /// Whether its secret key is on this computer.
+    pub own: bool,
+    /// The number of the newest version, if there is one here.
+    pub version: Option<u64>,
+    /// The tree manifest of that version.
+    pub root: Option<ContentId>,
+    /// When it was published, in Unix seconds, by the clock of its publisher.
+    pub published_at: Option<u64>,
+    /// Whether that version was withdrawn.
+    pub withdrawn: bool,
+}
+
+/// The result of `site_status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteStatus {
+    /// The site.
+    pub site: Site,
+    /// Whether everything of the newest version is on this computer.
+    pub complete: bool,
+    /// How many bytes of the newest version are stored here. What appears in it
+    /// several times is stored once.
+    pub stored_bytes: u64,
+    /// How many of its versions have their signed record here.
+    pub history: u64,
+    /// Why versions of it are kept here.
+    pub pins: Vec<Pinned>,
+    /// The copies on other nodes, if some were ever asked for.
+    pub replication: Option<Replication>,
+    /// What was done and is being done with it.
+    pub operations: Vec<Operation>,
+}
+
+/// The copies of a site on other nodes. The one on this computer is not
+/// counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replication {
+    /// How many were asked for.
+    pub asked: u8,
+    /// How many hosts have answered an audit of the newest version within the
+    /// last day. Those with the same failure domain count as one.
+    pub answered: u8,
+    /// Whether everything of the newest version is on this computer.
+    pub own_copy: bool,
+}
+
+/// The result of `operations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operations {
+    /// The operations, the oldest first.
+    pub operations: Vec<Operation>,
+}
+
+/// Work that takes a while.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operation {
+    /// Its number, until the daemon stops.
+    pub id: u64,
+    /// What it does.
+    pub kind: Work,
+    /// The site. For an import it is not known before the end.
+    pub site: Option<SiteId>,
+    /// How far it is.
+    pub state: Progress,
+    /// The stable code of the reason, if it has failed.
+    pub code: Option<String>,
+    /// The reason for people, if it has failed.
+    pub message: Option<String>,
+    /// The number of the version, when it is done.
+    pub version: Option<u64>,
+    /// For `publish`: how many files are done.
+    pub files: u64,
+    /// For `publish`: how many bytes were read. For `fetch`: how many bytes
+    /// other nodes have sent since it began, for everything that was being
+    /// fetched or hosted meanwhile. Otherwise zero.
+    pub bytes: u64,
+    /// For `publish`: how many bytes there are to read.
+    pub total_bytes: Option<u64>,
+    /// When it began, in Unix milliseconds.
+    pub started_ms: u64,
+    /// When it ended, in Unix milliseconds.
+    pub ended_ms: Option<u64>,
+}
+
+/// What an operation does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Work {
+    /// `site_publish`.
+    Publish,
+    /// `site_fetch`.
+    Fetch,
+    /// `site_export`.
+    Export,
+    /// `site_import`.
+    Import,
+}
+
+/// How far an operation is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    /// It is not done yet.
+    Running,
+    /// It is done.
+    Done,
+    /// It was not done; `code` and `message` say why.
+    Failed,
 }
 
 /// The result of `send`.
@@ -532,11 +990,13 @@ mod tests {
                 role: Role::OwnNode,
                 label: Some("Kitchen".to_owned()),
                 minutes: Some(5),
+                confirm: false,
             }),
             Call::Invite(Invite {
                 role: Role::Peer,
                 label: None,
                 minutes: None,
+                confirm: true,
             }),
             Call::Join(Join {
                 ticket: "tur-pair:x".to_owned(),
@@ -546,6 +1006,65 @@ mod tests {
             Call::Revoke(Revoke {
                 node: "x".to_owned(),
             }),
+            Call::Pairings(Nothing {}),
+            Call::Confirm(Confirm {
+                node: "x".to_owned(),
+            }),
+            Call::Reject(Confirm {
+                node: "x".to_owned(),
+            }),
+            Call::PeerSet(PeerSet {
+                node: "x".to_owned(),
+                abilities: Some(vec![Ability::Connect, Ability::BlobStore]),
+                domain: Some("home".to_owned()),
+            }),
+            Call::PeerSet(PeerSet {
+                node: "x".to_owned(),
+                abilities: None,
+                domain: None,
+            }),
+            Call::Hosting(Nothing {}),
+            Call::HostingSet(HostingSet {
+                enabled: Some(true),
+                quota_bytes: Some(u64::MAX),
+                per_peer_bytes: None,
+            }),
+            Call::SiteCreate(SiteCreate {
+                name: "garden".to_owned(),
+                title: Some("My garden".to_owned()),
+            }),
+            Call::SitePublish(SitePublish {
+                site: "garden".to_owned(),
+                directory: "/a b".to_owned(),
+                title: None,
+            }),
+            Call::SiteList(Nothing {}),
+            Call::SiteStatus(SiteName {
+                site: "garden".to_owned(),
+            }),
+            Call::SiteReplicate(SiteReplicate {
+                site: "garden".to_owned(),
+                copies: 3,
+            }),
+            Call::SiteFetch(SiteFetch {
+                site: "garden".to_owned(),
+                from: Some("x".to_owned()),
+            }),
+            Call::SiteUnpin(SiteName {
+                site: "garden".to_owned(),
+            }),
+            Call::SiteWithdraw(SiteName {
+                site: "garden".to_owned(),
+            }),
+            Call::SiteExport(SiteExport {
+                site: "garden".to_owned(),
+                directory: "/a".to_owned(),
+            }),
+            Call::SiteImport(SiteImport {
+                directory: "/a".to_owned(),
+            }),
+            Call::Store(Nothing {}),
+            Call::Operations(Nothing {}),
             Call::Send(Send {
                 to: "x".to_owned(),
                 body: "one\ntwo".to_owned(),
@@ -582,6 +1101,16 @@ mod tests {
     }
 
     #[test]
+    fn an_invitation_waits_for_the_person_unless_told_otherwise() {
+        let line = br#"{"v":1,"id":3,"method":"invite","params":{"role":"peer"}}"#;
+        let (_, call) = parse_request(line);
+        let Ok(Call::Invite(invite)) = call else {
+            panic!("another call");
+        };
+        assert!(invite.confirm);
+    }
+
+    #[test]
     fn what_is_not_described_is_refused() {
         let invalid = ShellCode::RequestInvalid.as_str().to_owned();
         for (line, id) in [
@@ -601,6 +1130,15 @@ mod tests {
                 r#"{"v":1,"id":4,"method":"invite","params":{"role":"admin"}}"#,
                 4,
             ),
+            (
+                r#"{"v":1,"id":4,"method":"peer_set","params":{"node":"x","abilities":["root"]}}"#,
+                4,
+            ),
+            (
+                r#"{"v":1,"id":4,"method":"site_replicate","params":{"site":"x","copies":256}}"#,
+                4,
+            ),
+            (r#"{"v":1,"id":4,"method":"site_fetch"}"#, 4),
         ] {
             assert_eq!(code(line), (id, invalid.clone()), "{line}");
         }

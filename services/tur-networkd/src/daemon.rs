@@ -3,11 +3,31 @@
 //! The daemon: one task that owns the node and does what it says.
 //!
 //! Everything else reports to this task over two bounded channels, one for the
-//! network and one for the control socket. For each event the node is asked
+//! network and one for the control socket, and threads that work on files over
+//! a third ([`crate::sites`]). For each event the node is asked
 //! once, and its actions are carried out in their order before the next event
 //! is looked at. That includes writing the state files, so this task blocks
 //! for the time a write to the disk takes; nothing that follows from a change
 //! is sent before the change is saved.
+//!
+//! # The node reads files
+//!
+//! The node answers a question for a blob by reading and hashing it, and
+//! verifies what it gets in the same way, all within `Node::handle`. So the
+//! event is handed to it inside [`tokio::task::block_in_place`]: the worker
+//! thread of the runtime first gives its other tasks away, so connections,
+//! the control socket, timers and the gateway go on. The alternative, a thread
+//! of its own for the node with channels in both directions, would do the same
+//! for more code and one more place where the order of things can go wrong.
+//! `block_in_place` needs the runtime with several threads, which
+//! [`crate::cli`] builds; on another one it panics.
+//!
+//! What remains is that this task does one thing at a time. While the node
+//! verifies one large thing, such as all blobs of a site whose download is
+//! complete, its other work and the answers on the control socket wait for
+//! that. A blob is at most 1 MiB, so an ordinary step is short; the steps that
+//! look at a whole site read its manifests and the sizes of its chunks, not
+//! the chunks. Collecting garbage lists the whole store.
 //!
 //! # Two connections with the same node
 //!
@@ -25,47 +45,53 @@
 //! with a failure, and tries again with every tick. Messages that arrived wait
 //! in memory in the meantime.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use iroh::SecretKey;
 use iroh::endpoint::Connection;
 use ring::rand::SystemRandom;
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::{AbortHandle, JoinSet, block_in_place, spawn_blocking};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 use tur_network::backoff::{LinkState, PathKind};
-use tur_network::files::{FILE_MODE, create_private_directory};
+use tur_network::blobstore::{Pin, PinReason, Walk};
+use tur_network::files::create_private_directory;
 use tur_network::message::Message;
 use tur_network::pairing::Ticket;
-use tur_network::record::AddrHint;
-use tur_network::{Action, Event, NetworkCode, NetworkError, Node, NodeId, Notice, StateFile};
+use tur_network::record::{Ability, AddrHint};
+use tur_network::site::{
+    SiteBook, SiteSecret, SiteWithdrawal, clean_title, sign_version, site_key_path,
+    write_new_site_key,
+};
+use tur_network::trust::{Role, TrustEntry};
+use tur_network::{
+    Action, ContentId, Event, NetworkCode, NetworkError, Node, NodeId, Notice, SiteId, StateFile,
+};
 
 use crate::address::{self, Keep};
 use crate::config::{Config, effective_uid, refuse_root};
 use crate::control::{
-    self, Call, DEFAULT_MESSAGES, DEFAULT_MINUTES, MAX_MINUTES, MAX_RETURNED_MESSAGES,
+    self, Call, DEFAULT_MESSAGES, DEFAULT_MINUTES, MAX_MINUTES, MAX_RETURNED_MESSAGES, Work,
 };
 use crate::control_server::{ControlSocket, Reply, Request};
 use crate::core_glue;
 use crate::errors::{Failure, ShellCode};
+use crate::gateway::{self, Browsable, Gateway};
 use crate::links::{
-    CloseCode, FLUSH_TIMEOUT, LinkEvent, LinkHandle, LinkRef, StreamHandle, close_now, link,
-    path_kind,
+    CloseCode, Counters, FLUSH_TIMEOUT, LinkEvent, LinkHandle, LinkRef, Queued, StreamHandle,
+    close_now, link, path_kind,
 };
 use crate::log::{Field, Level, Logger, now_ms};
 use crate::mailbox::{MAILBOX_FILE, Mailbox};
 use crate::notices::{self, Published};
+use crate::sites::{self, Finished, Notes, Operations, Package, Source};
+use crate::store::Blobs;
 use crate::transport::Transport;
-
-/// The file that keeps a second daemon from using the same state.
-pub const LOCK_FILE: &str = "daemon.lock";
 
 /// How many connections there may be with nodes that are not trusted, and by
 /// how many the setting `max_peers` may be exceeded because of them.
@@ -97,28 +123,49 @@ const SUBSCRIBER_QUEUE: usize = 256;
 pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> Result<(), Failure> {
     let uid = effective_uid()?;
     refuse_root(uid, config.allow_root)?;
+    if let Some(address) = &config.gateway {
+        gateway::check_address(address)?;
+    }
     create_private_directory(&config.state_dir)?;
     // Held until the end. The system releases it even if the process is
     // killed.
-    let _lock = lock(&config.state_dir)?;
+    let _lock = core_glue::lock_state(&config.state_dir)?;
     let identity = core_glue::load_identity(&config.state_dir)?;
     let state = core_glue::load_state(&config.state_dir, now_ms() / 1000)?;
     let mailbox = Mailbox::open(&config.state_dir)?;
     let socket = ControlSocket::bind(&config.control, uid)?;
 
+    let gateway = match config.gateway {
+        Some(address) => Some(Gateway::bind(address).await?),
+        None => None,
+    };
+
     let (events, mut reports) = mpsc::channel(EVENT_QUEUE);
     let (requests, mut calls) = mpsc::channel(REQUEST_QUEUE);
     let mut server: JoinSet<()> = JoinSet::new();
     server.spawn(socket.serve(requests));
+    // One for each piece of work that was begun, and that number is limited.
+    let (work, mut results) = mpsc::unbounded_channel();
+    let blobs = Blobs::new(&config.state_dir);
+    let browsable = watch::Sender::new(Arc::new(sites::browsable(&state.sites, &state.pins)));
+    let gateway_address = gateway.as_ref().map(Gateway::address);
+    if let Some(gateway) = gateway {
+        server.spawn(gateway.serve(config.state_dir.clone(), browsable.subscribe()));
+    }
 
     let mut daemon = Daemon {
         logger: Logger::new(config.verbose_ids),
-        node: core_glue::new_node(identity.node, &config.label, state),
+        node: core_glue::new_node(
+            identity.node,
+            &config.label,
+            state,
+            Box::new(blobs.for_node()),
+        ),
         key: identity.transport,
         config,
         random: SystemRandom::new(),
         events,
-        numbers: Arc::new(AtomicU64::new(1)),
+        counters: Arc::new(Counters::default()),
         next: 1,
         transport: None,
         bind_failure: None,
@@ -129,6 +176,15 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
         dials: HashMap::new(),
         parked: HashMap::new(),
         short_codes: HashMap::new(),
+        joining: HashSet::new(),
+        waiting: BTreeMap::new(),
+        revoked_by: HashMap::new(),
+        blobs,
+        notes: Notes::default(),
+        operations: Operations::default(),
+        work,
+        browsable,
+        gateway: gateway_address,
         subscribers: Vec::new(),
         mailbox,
         undelivered: VecDeque::new(),
@@ -145,6 +201,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
             () = &mut shutdown => break None,
             _ = ticks.tick() => daemon.tick().await,
             Some(report) = reports.recv() => daemon.report(report),
+            Some(finished) = results.recv() => block_in_place(|| daemon.finished(finished)),
             Some(request) = calls.recv() => {
                 if let Some(written) = daemon.answer(request).await {
                     break Some(written);
@@ -159,32 +216,6 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
     let result = daemon.stop().await;
     server.shutdown().await;
     result
-}
-
-/// Makes sure that this is the only daemon for a state directory.
-fn lock(directory: &Path) -> Result<File, Failure> {
-    let path = directory.join(LOCK_FILE);
-    let unusable = |error: std::io::Error| {
-        NetworkError::new(
-            NetworkCode::StateUnwritable,
-            format!("cannot lock {}: {error}", path.display()),
-        )
-    };
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(FILE_MODE)
-        .open(&path)
-        .map_err(unusable)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Failure::new(
-            ShellCode::AlreadyRunning,
-            format!("{} is locked", path.display()),
-        )),
-        Err(TryLockError::Error(error)) => Err(unusable(error).into()),
-    }
 }
 
 /// A connection the node knows of.
@@ -211,6 +242,17 @@ struct Parked {
     since: Instant,
 }
 
+/// A pairing that waits for a person.
+struct Waiting {
+    label: String,
+    role: Role,
+    short_code: String,
+    since: Instant,
+    /// This node created the ticket, so the person here decides.
+    here: bool,
+    confirmed: bool,
+}
+
 /// What came of an event, for the program that caused it.
 #[derive(Default)]
 struct Outcome {
@@ -226,8 +268,8 @@ struct Daemon {
     config: Config,
     random: SystemRandom,
     events: mpsc::Sender<LinkEvent>,
-    /// Numbers for streams, counted up by their tasks.
-    numbers: Arc<AtomicU64>,
+    /// What the tasks of the streams count.
+    counters: Arc<Counters>,
     /// The next number for a connection, an attempt or a binding.
     next: u64,
     transport: Option<Transport>,
@@ -240,6 +282,21 @@ struct Daemon {
     dials: HashMap<NodeId, Dial>,
     parked: HashMap<NodeId, Parked>,
     short_codes: HashMap<NodeId, String>,
+    /// The nodes whose ticket is being used here.
+    joining: HashSet<NodeId>,
+    /// The pairings that wait for a person, on either side.
+    waiting: BTreeMap<NodeId, Waiting>,
+    /// Which other node of the person has revoked a node.
+    revoked_by: HashMap<NodeId, NodeId>,
+    blobs: Blobs,
+    /// What the site book of the node lacks.
+    notes: Notes,
+    operations: Operations,
+    /// For the threads that work on files.
+    work: mpsc::UnboundedSender<Finished>,
+    /// For the gateway.
+    browsable: watch::Sender<Arc<Browsable>>,
+    gateway: Option<SocketAddr>,
     subscribers: Vec<mpsc::Sender<String>>,
     mailbox: Mailbox,
     /// Messages that could not be written to the mailbox yet.
@@ -271,14 +328,17 @@ impl Daemon {
     /// Tells the node what happened and does what it answers, including what
     /// follows from that at once.
     fn step(&mut self, event: Event) -> Outcome {
-        let mut outcome = Outcome::default();
-        let mut queue = VecDeque::from([event]);
-        while let Some(event) = queue.pop_front() {
-            for action in self.node.handle(event, now_ms()) {
-                self.carry_out(action, &mut queue, &mut outcome);
+        // See the top of this file.
+        block_in_place(|| {
+            let mut outcome = Outcome::default();
+            let mut queue = VecDeque::from([event]);
+            while let Some(event) = queue.pop_front() {
+                for action in self.node.handle(event, now_ms()) {
+                    self.carry_out(action, &mut queue, &mut outcome);
+                }
             }
-        }
-        outcome
+            outcome
+        })
     }
 
     // The last arm is for actions the core will have later. Until then the
@@ -332,11 +392,13 @@ impl Daemon {
         let Some((peer, handle)) = self.streams.get(&stream) else {
             return;
         };
-        if handle.send(body) {
-            return;
-        }
-        let fields = [("peer", Field::Node(*peer))];
-        self.logger.write(Level::Warning, "stream_stuck", &fields);
+        let (level, event) = match handle.send(body) {
+            Queued::Yes => return,
+            Queued::Full => (Level::Warning, "stream_stuck"),
+            Queued::Broken => (Level::Info, "stream_broken"),
+        };
+        self.logger
+            .write(level, event, &[("peer", Field::Node(*peer))]);
         if let Some((_, handle)) = self.streams.remove(&stream) {
             handle.give_up();
         }
@@ -350,16 +412,67 @@ impl Daemon {
         match notice {
             Notice::InvitationCreated { ticket } => outcome.ticket = Some(ticket),
             Notice::CommandRefused { code } => outcome.refused = Some(code),
+            Notice::PairingWaiting {
+                peer,
+                label,
+                role,
+                short_code,
+            } => {
+                let here = !self.joining.contains(&peer);
+                // It is told again when the other node comes back.
+                let since = self
+                    .waiting
+                    .get(&peer)
+                    .map_or_else(Instant::now, |waiting| waiting.since);
+                let waiting = Waiting {
+                    label,
+                    role,
+                    short_code,
+                    since,
+                    here,
+                    confirmed: false,
+                };
+                self.waiting.insert(peer, waiting);
+            }
             Notice::Paired {
                 peer, short_code, ..
             } => {
+                self.joining.remove(&peer);
+                self.waiting.remove(&peer);
+                self.revoked_by.remove(&peer);
                 self.short_codes.insert(peer, short_code);
             }
+            Notice::PairingFailed { peer, .. } => self.pairing_failed(&peer),
             Notice::Revoked { peer } => {
+                self.pairing_failed(&peer);
                 self.short_codes.remove(&peer);
+            }
+            Notice::RevokedByOwnNode { peer, by, .. } => {
+                self.revoked_by.insert(peer, by);
+            }
+            Notice::SiteFetched { site, seq, .. } | Notice::SiteUpdated { site, seq, .. } => {
+                self.fetch_ended(&site, Ok(seq));
+            }
+            Notice::SiteFetchFailed { site, code } => {
+                self.fetch_ended(&site, Err(code.into()));
+            }
+            Notice::SiteUnpinned { site } => {
+                let failure = Failure::from(NetworkError::new(
+                    NetworkCode::SiteUnknown,
+                    "the copy was given up meanwhile",
+                ));
+                self.fetch_ended(&site, Err(failure));
             }
             _ => {}
         }
+    }
+
+    /// A second node that comes with a used ticket fails too, and that does not
+    /// end the pairing that waits with the first one: the node says which one
+    /// it is.
+    fn pairing_failed(&mut self, peer: &NodeId) {
+        self.joining.remove(peer);
+        self.waiting.remove(peer);
     }
 
     /// Sends an event to everybody who asked for them. Who does not keep up is
@@ -376,7 +489,18 @@ impl Daemon {
     // ----- The disk ------------------------------------------------------
 
     fn save(&mut self, file: StateFile) -> Result<(), Failure> {
-        let result = core_glue::save_state(&self.node, file, &self.config.state_dir);
+        let result = if file == StateFile::Sites {
+            sites::save_book(&self.book(), &self.config.state_dir)
+        } else {
+            core_glue::save_state(&self.node, file, &self.config.state_dir)
+        };
+        if matches!(file, StateFile::Sites | StateFile::Pins) {
+            // Also if it was not saved: what is in memory counts, above all
+            // that a site was withdrawn.
+            let state = self.node.state();
+            let browsable = sites::browsable(&state.sites, &state.pins);
+            self.browsable.send_replace(Arc::new(browsable));
+        }
         self.unsaved.retain(|other| *other != file);
         if let Err(failure) = &result {
             self.unsaved.push(file);
@@ -387,6 +511,11 @@ impl Daemon {
             self.logger.write(Level::Error, "not_saved", &fields);
         }
         result
+    }
+
+    /// The site book of the node with what was added to it here.
+    fn book(&self) -> Cow<'_, SiteBook> {
+        self.notes.merged(&self.node.state().sites)
     }
 
     fn deliver(&mut self, message: Message) {
@@ -471,6 +600,17 @@ impl Daemon {
         let Some(transport) = self.transport.take() else {
             return;
         };
+        self.drop_all_links(code);
+        let links = &mut self.link_tasks;
+        let finish = async { while links.join_next().await.is_some() {} };
+        let _ = timeout(FLUSH_TIMEOUT + TICK, finish).await;
+        self.link_tasks.shutdown().await;
+        transport.close().await;
+        self.logger.write(Level::Info, "stopped_listening", &[]);
+    }
+
+    /// Ends every connection and every attempt. The node is not told.
+    fn drop_all_links(&mut self, code: CloseCode) {
         let peers: Vec<NodeId> = self.links.keys().copied().collect();
         for peer in peers {
             self.drop_link(&peer, code, true);
@@ -481,12 +621,6 @@ impl Daemon {
         for (_, dial) in self.dials.drain() {
             dial.task.abort();
         }
-        let links = &mut self.link_tasks;
-        let finish = async { while links.join_next().await.is_some() {} };
-        let _ = timeout(FLUSH_TIMEOUT + TICK, finish).await;
-        self.link_tasks.shutdown().await;
-        transport.close().await;
-        self.logger.write(Level::Info, "stopped_listening", &[]);
     }
 
     fn set_addresses(&mut self, hints: Vec<AddrHint>) {
@@ -496,6 +630,7 @@ impl Daemon {
     }
 
     async fn stop(&mut self) -> Result<(), Failure> {
+        self.blobs.stop_work();
         self.close_transport(CloseCode::Stopping).await;
         self.write_mailbox();
         let mut result = Ok(());
@@ -682,6 +817,11 @@ impl Daemon {
                 if self.streams.contains_key(&stream) {
                     self.step(core_glue::frame(stream, body));
                 }
+                // What there is to answer is queued now. Until enough of it
+                // has left, the stream reports nothing more.
+                if let Some((_, handle)) = self.streams.get(&stream) {
+                    handle.handled();
+                }
             }
             LinkEvent::StreamClosed { stream } => {
                 if self.streams.remove(&stream).is_some() {
@@ -798,7 +938,7 @@ impl Daemon {
         let (handle, task) = link(
             LinkRef { peer, number },
             connection.clone(),
-            Arc::clone(&self.numbers),
+            Arc::clone(&self.counters),
             self.events.clone(),
         );
         self.link_tasks.spawn(task);
@@ -837,12 +977,45 @@ impl Daemon {
                 return Some(wait);
             }
             Call::Subscribe(_) => self.subscribe(),
+            // Looks at every blob, so it is not done here.
+            Call::Hosting(_) => {
+                self.report_store(reply, true);
+                return None;
+            }
+            Call::Store(_) => {
+                self.report_store(reply, false);
+                return None;
+            }
+            Call::HostingSet(parameters) => match self.set_hosting(parameters) {
+                Ok(()) => {
+                    self.report_store(reply, true);
+                    return None;
+                }
+                Err(failure) => Err(failure),
+            },
             Call::Status(_) => result(&self.status()),
             Call::Enable(_) => self.switch(true).await,
             Call::Disable(_) => self.switch(false).await,
             Call::Invite(parameters) => self.invite(parameters),
             Call::Join(parameters) => self.join(&parameters),
+            Call::Pairings(_) => result(&self.pairings()),
+            Call::Confirm(parameters) => self.confirm(&parameters.node),
+            Call::Reject(parameters) => self.reject(&parameters.node),
             Call::Peers(_) => result(&self.peers()),
+            Call::PeerSet(parameters) => self.set_peer(parameters),
+            Call::SiteCreate(parameters) => self.create_site(parameters),
+            Call::SitePublish(parameters) => self.publish_site(parameters),
+            Call::SiteList(_) => result(&sites::describe_all(&self.book(), &self.config.state_dir)),
+            Call::SiteStatus(parameters) => block_in_place(|| self.site_status(&parameters.site)),
+            Call::SiteReplicate(parameters) => self.replicate_site(&parameters),
+            Call::SiteFetch(parameters) => self.fetch_site(&parameters),
+            Call::SiteUnpin(parameters) => self.unpin_site(&parameters.site),
+            Call::SiteWithdraw(parameters) => self.withdraw_site(&parameters.site),
+            Call::SiteExport(parameters) => self.export_site(&parameters),
+            Call::SiteImport(parameters) => self.import_site(&parameters),
+            Call::Operations(_) => result(&control::Operations {
+                operations: self.operations.list(None, self.blobs.stored_by_node()),
+            }),
             Call::Revoke(parameters) => self.revoke(&parameters.node),
             Call::Send(parameters) => self.send(parameters),
             Call::Mailbox(parameters) => self.read_mailbox(parameters),
@@ -872,17 +1045,24 @@ impl Daemon {
         if let Some(code) = outcome.refused {
             return Err(code.into());
         }
-        if let Some(mut failure) = outcome.unsaved {
-            failure
-                .message
-                .push_str(" It was done, but it is not saved yet; the daemon keeps trying.");
-            return Err(failure);
+        match outcome.unsaved {
+            Some(failure) => Err(not_saved(failure)),
+            None => Ok(outcome.ticket),
         }
-        Ok(outcome.ticket)
     }
 
     async fn switch(&mut self, enabled: bool) -> Result<Reply, Failure> {
         let done = self.command(core_glue::set_enabled(enabled));
+        if !enabled {
+            // The node ends both without a word.
+            self.joining.clear();
+            self.waiting.clear();
+            for (_, site) in self.operations.all_running(Work::Fetch) {
+                if let Some(site) = site {
+                    self.fetch_ended(&site, Err(NetworkCode::NodeDisabled.into()));
+                }
+            }
+        }
         // Also if it could not be saved: what is in memory counts.
         self.apply_transport().await?;
         done?;
@@ -928,6 +1108,7 @@ impl Daemon {
             secret,
             parameters.role,
             parameters.label,
+            parameters.confirm,
             u64::from(minutes),
         );
         let ticket = self
@@ -944,8 +1125,453 @@ impl Daemon {
         self.check_reachable()?;
         let ticket = Ticket::parse(parameters.ticket.trim())?;
         let node = ticket.inviter;
-        self.command(core_glue::join(ticket, parameters.role))?;
+        // Before the node may say that it waits.
+        let first = self.joining.insert(node);
+        let joined = self.command(core_glue::join(ticket, parameters.role));
+        if joined.is_err() && first {
+            self.joining.remove(&node);
+        }
+        joined?;
         result(&control::Joining { node })
+    }
+
+    fn pairings(&self) -> control::Pairings {
+        let pairings = self
+            .waiting
+            .iter()
+            .map(|(node, waiting)| control::Pairing {
+                node: *node,
+                fingerprint: node.fingerprint(),
+                label: waiting.label.clone(),
+                role: waiting.role,
+                short_code: waiting.short_code.clone(),
+                age: waiting.since.elapsed().as_secs(),
+                confirm_here: waiting.here,
+                confirmed: waiting.confirmed,
+            })
+            .collect();
+        control::Pairings { pairings }
+    }
+
+    fn confirm(&mut self, node: &str) -> Result<Reply, Failure> {
+        self.check_enabled()?;
+        let peer = node.parse::<NodeId>()?;
+        self.command(core_glue::confirm_pairing(peer))?;
+        if let Some(waiting) = self.waiting.get_mut(&peer) {
+            // It goes on when the other node comes back.
+            waiting.confirmed = true;
+        } else if self.node.state().trust.active(&peer).is_none() {
+            // The node ended it instead, because the time was over.
+            return Err(NetworkCode::PairingUnconfirmed.into());
+        }
+        result(&control::Nothing {})
+    }
+
+    fn reject(&mut self, node: &str) -> Result<Reply, Failure> {
+        self.check_enabled()?;
+        let peer = node.parse::<NodeId>()?;
+        self.command(core_glue::reject_pairing(peer))?;
+        result(&control::Nothing {})
+    }
+
+    fn set_peer(&mut self, parameters: control::PeerSet) -> Result<Reply, Failure> {
+        let peer = parameters.node.parse::<NodeId>()?;
+        let entry = self.node.state().trust.active(&peer);
+        let (abilities, domain) = match entry {
+            Some(entry) => (entry.abilities.clone(), entry.domain.clone()),
+            None => return Err(NetworkCode::PeerUnknown.into()),
+        };
+        let abilities: Vec<Ability> = parameters.abilities.unwrap_or(abilities);
+        let domain = match parameters.domain {
+            Some(domain) => Some(domain).filter(|domain| !domain.is_empty()),
+            None => domain,
+        };
+        self.command(core_glue::set_peer(peer, abilities, domain))?;
+        let entry = self.node.state().trust.active(&peer);
+        let entry = entry.ok_or_else(|| Failure::from(NetworkCode::PeerUnknown))?;
+        result(&self.describe_peer(entry))
+    }
+
+    // ----- Sites ---------------------------------------------------------
+
+    fn set_hosting(&mut self, parameters: control::HostingSet) -> Result<(), Failure> {
+        let settings = &self.node.state().settings;
+        let event = core_glue::set_hosting(
+            parameters.enabled.unwrap_or(settings.hosting_enabled),
+            parameters
+                .quota_bytes
+                .unwrap_or(settings.hosting_quota_bytes),
+            parameters
+                .per_peer_bytes
+                .unwrap_or(settings.hosting_quota_per_peer_bytes),
+        );
+        self.command(event)?;
+        Ok(())
+    }
+
+    /// Answers with what is stored, or with the part of it that is about
+    /// hosting, from a thread that can take its time.
+    fn report_store(&self, reply: oneshot::Sender<Result<Reply, Failure>>, hosting: bool) {
+        let state = self.node.state();
+        let (book, pins) = (state.sites.clone(), state.pins.clone());
+        let settings = state.settings.clone();
+        let store = self.blobs.for_node();
+        spawn_blocking(move || {
+            let answer = if hosting {
+                sites::hosted_bytes(&store, &pins)
+                    .map_err(Failure::from)
+                    .and_then(|used_bytes| {
+                        let kept = |pin: &Pin| matches!(pin.reason, PinReason::Hosted { .. });
+                        result(&control::Hosting {
+                            enabled: settings.hosting_enabled,
+                            quota_bytes: settings.hosting_quota_bytes,
+                            per_peer_bytes: settings.hosting_quota_per_peer_bytes,
+                            used_bytes,
+                            sites: sites::describe_pins(&book, &pins, kept),
+                        })
+                    })
+            } else {
+                sites::describe_store(&store, &book, &pins)
+                    .map_err(Failure::from)
+                    .and_then(|store| result(&store))
+            };
+            let _ = reply.send(answer);
+        });
+    }
+
+    /// Creates the key of a site and writes its name to the disk.
+    fn create_site(&mut self, parameters: control::SiteCreate) -> Result<Reply, Failure> {
+        let mut seed: [u8; 32] = core_glue::random_bytes(&self.random)?;
+        let secret = SiteSecret::from_seed(seed);
+        core_glue::wipe(&mut seed);
+        let site = secret.site_id();
+        let title = clean_title(parameters.title.as_deref().unwrap_or_default());
+        // Checks the name, before there is a key without one.
+        self.notes
+            .add(&self.node.state().sites, site, &title, &parameters.name)?;
+        let path = site_key_path(&self.config.state_dir, &site);
+        if let Err(error) = write_new_site_key(&path, &secret) {
+            self.notes.remove(&site);
+            return Err(error.into());
+        }
+        self.save(StateFile::Sites).map_err(not_saved)?;
+        result(&control::SiteCreated {
+            site,
+            name: parameters.name,
+        })
+    }
+
+    fn check_work(&self) -> Result<(), Failure> {
+        if self.operations.count_work() < sites::MAX_WORK {
+            return Ok(());
+        }
+        Err(Failure::new(
+            ShellCode::Busy,
+            "too many directories are being worked on",
+        ))
+    }
+
+    /// Does something with files in a thread of its own. The daemon is told
+    /// when it is done, also if it panics.
+    fn spawn_work(
+        &self,
+        operation: u64,
+        work: impl FnOnce() -> Result<sites::Outcome, Failure> + Send + 'static,
+    ) {
+        let results = self.work.clone();
+        tokio::spawn(async move {
+            let result = spawn_blocking(work)
+                .await
+                .unwrap_or_else(|error| Err(Failure::new(ShellCode::Internal, error)));
+            let _ = results.send(Finished { operation, result });
+        });
+    }
+
+    fn operation(&self, id: u64) -> Result<Reply, Failure> {
+        let operation = self.operations.get(id, self.blobs.stored_by_node());
+        result(&operation.ok_or_else(|| Failure::new(ShellCode::Internal, "it is forgotten"))?)
+    }
+
+    fn publish_site(&mut self, parameters: control::SitePublish) -> Result<Reply, Failure> {
+        self.check_enabled()?;
+        let source = sites::absolute(&parameters.directory)?;
+        let site = self.book().resolve(&parameters.site)?;
+        // Only to see that there is one, before the work is done.
+        sites::key_of(&self.config.state_dir, &site)?;
+        if self.operations.running(Work::Publish, &site).is_some() {
+            return Err(Failure::new(
+                ShellCode::Busy,
+                "this site is being published already",
+            ));
+        }
+        self.check_work()?;
+        let meter = Arc::new(sites::Meter::default());
+        let numbers = Source::Meter(Arc::clone(&meter));
+        let id = self.operations.begin(Work::Publish, Some(site), numbers);
+        let state_dir = self.config.state_dir.clone();
+        let (mut store, hold) = self.blobs.for_work();
+        let title = parameters.title;
+        self.spawn_work(id, move || {
+            let root = sites::publish_files(&source, &state_dir, &mut store, &meter)?;
+            Ok(sites::Outcome::Stored {
+                site,
+                root,
+                title,
+                hold,
+            })
+        });
+        self.operation(id)
+    }
+
+    fn export_site(&mut self, parameters: &control::SiteExport) -> Result<Reply, Failure> {
+        let target = sites::absolute(&parameters.directory)?;
+        let book = self.book().into_owned();
+        let site = book.resolve(&parameters.site)?;
+        self.check_work()?;
+        let id = self
+            .operations
+            .begin(Work::Export, Some(site), Source::Nothing);
+        let (store, _) = self.blobs.for_work();
+        self.spawn_work(id, move || {
+            let record = sites::export(&store, &book, &site, &target)?;
+            Ok(sites::Outcome::Exported(record))
+        });
+        self.operation(id)
+    }
+
+    fn import_site(&mut self, parameters: &control::SiteImport) -> Result<Reply, Failure> {
+        let source = sites::absolute(&parameters.directory)?;
+        self.check_importable()?;
+        self.check_work()?;
+        let id = self.operations.begin(Work::Import, None, Source::Nothing);
+        let book = self.node.state().sites.clone();
+        let (mut store, hold) = self.blobs.for_work();
+        self.spawn_work(id, move || {
+            let package = sites::import(&source, &mut store, book, now_ms() / 1000)?;
+            Ok(sites::Outcome::Imported { package, hold })
+        });
+        self.operation(id)
+    }
+
+    /// See [`Daemon::take_package`].
+    fn check_importable(&self) -> Result<(), Failure> {
+        let pairing = !self.joining.is_empty() || !self.waiting.is_empty();
+        if pairing || !self.operations.all_running(Work::Fetch).is_empty() {
+            return Err(Failure::new(
+                ShellCode::Busy,
+                "a site cannot be imported while a pairing waits or a site is being fetched",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Work on files has ended. What is held is let go at the end of this,
+    /// when the node has pinned it or it is of no use.
+    fn finished(&mut self, finished: Finished) {
+        let Finished { operation, result } = finished;
+        let (site, result) = match result {
+            Ok(sites::Outcome::Stored {
+                site,
+                root,
+                title,
+                hold,
+            }) => {
+                let result = self.sign(site, root, title);
+                drop(hold);
+                (Some(site), result)
+            }
+            Ok(sites::Outcome::Exported(record)) => (Some(record.site), Ok(record.seq)),
+            Ok(sites::Outcome::Imported { package, hold }) => {
+                let site = package.record.site;
+                let result = self.take_package(&package);
+                drop(hold);
+                (Some(site), result)
+            }
+            Err(failure) => (None, Err(failure)),
+        };
+        self.end_operation(operation, site, result);
+    }
+
+    /// Signs the next version of a site and hands it to the node. Returns its
+    /// number.
+    fn sign(
+        &mut self,
+        site: SiteId,
+        root: ContentId,
+        title: Option<String>,
+    ) -> Result<u64, Failure> {
+        let secret = sites::key_of(&self.config.state_dir, &site)?;
+        let title = title.unwrap_or_else(|| sites::present_title(&self.book(), &site));
+        let newest = self.node.state().sites.newest(&site);
+        let previous = newest.map(|(_, envelope)| envelope);
+        let (envelope, record) = sign_version(&secret, previous, root, &title, now_ms() / 1000)?;
+        self.command(core_glue::published_site(envelope))?;
+        Ok(record.seq)
+    }
+
+    /// Takes a site over whose blobs are stored.
+    ///
+    /// The core has no command for that, and nothing but the node itself can
+    /// change its state. So the site is added to a copy of the state, that is
+    /// written to the disk, and a new node goes on with it, as after a restart
+    /// of the daemon. The connections are closed for that and made again.
+    /// Pairings and fetches that are under way would be lost, so there must be
+    /// none.
+    fn take_package(&mut self, package: &Package) -> Result<u64, Failure> {
+        self.check_importable()?;
+        let now = now_ms() / 1000;
+        let record = &package.record;
+        let mut state = self.node.state().clone();
+        state.sites = self.book().into_owned();
+        state.sites.insert_chain(&package.chain, now)?;
+        state.pins.replace(Pin {
+            root: record.root,
+            reason: PinReason::Fetched { site: record.site },
+            since: now,
+        });
+        let identity = core_glue::load_identity(&self.config.state_dir)?;
+        // In this order, as the core does it: a pin without a record would be
+        // worth less than a record without a pin.
+        state.save(StateFile::Sites, &self.config.state_dir)?;
+        state.save(StateFile::Pins, &self.config.state_dir)?;
+        self.drop_all_links(CloseCode::NotWanted);
+        self.notes = Notes::default();
+        self.node = core_glue::new_node(
+            identity.node,
+            &self.config.label,
+            state,
+            Box::new(self.blobs.for_node()),
+        );
+        // What the old node could not save is in the new one as well.
+        for file in self.unsaved.clone() {
+            let _ = self.save(file);
+        }
+        let _ = self.save(StateFile::Pins);
+        if let Some(transport) = &self.transport {
+            let hints = transport.hints();
+            self.set_addresses(hints);
+        }
+        Ok(record.seq)
+    }
+
+    fn end_operation(&mut self, id: u64, site: Option<SiteId>, result: Result<u64, Failure>) {
+        let stored = self.blobs.stored_by_node();
+        let Some(operation) = self.operations.end(id, site, result, stored) else {
+            return;
+        };
+        let level = if operation.code.is_some() {
+            Level::Warning
+        } else {
+            Level::Info
+        };
+        let fields = [
+            ("operation", Field::Number(id)),
+            ("code", Field::Text(operation.code.as_deref().unwrap_or("-"))),
+        ];
+        self.logger.write(level, "operation_ended", &fields);
+        if let Ok(data) = control::to_value(&operation) {
+            let event = "operation";
+            self.publish(&Published { event, data });
+        }
+    }
+
+    fn fetch_ended(&mut self, site: &SiteId, result: Result<u64, Failure>) {
+        if let Some(id) = self.operations.running(Work::Fetch, site) {
+            self.end_operation(id, Some(*site), result);
+        }
+    }
+
+    fn fetch_site(&mut self, parameters: &control::SiteFetch) -> Result<Reply, Failure> {
+        self.check_reachable()?;
+        let site = self.book().resolve(&parameters.site)?;
+        let from = match &parameters.from {
+            Some(node) => Some(node.parse::<NodeId>()?),
+            None => None,
+        };
+        // Asked for again, the node begins again, and so it is still the same
+        // operation.
+        let running = self.operations.running(Work::Fetch, &site);
+        let id = running.unwrap_or_else(|| {
+            let before = Source::Stored(self.blobs.stored_by_node());
+            self.operations.begin(Work::Fetch, Some(site), before)
+        });
+        if let Err(failure) = self.command(core_glue::fetch_site(site, from)) {
+            if running.is_none() {
+                self.operations.cancel(id);
+            }
+            return Err(failure);
+        }
+        self.operation(id)
+    }
+
+    fn unpin_site(&mut self, site: &str) -> Result<Reply, Failure> {
+        let site = self.book().resolve(site)?;
+        self.command(core_glue::unpin_site(site))?;
+        result(&control::Nothing {})
+    }
+
+    fn withdraw_site(&mut self, site: &str) -> Result<Reply, Failure> {
+        self.check_enabled()?;
+        let site = self.book().resolve(site)?;
+        let secret = sites::key_of(&self.config.state_dir, &site)?;
+        let newest = self.node.state().sites.newest(&site);
+        let Some(last) = newest.map(|(record, _)| record.seq) else {
+            return Err(NetworkCode::SiteUnknown.into());
+        };
+        let withdrawal = SiteWithdrawal::sign(&secret, last, now_ms() / 1000)?;
+        self.command(core_glue::withdraw_site(withdrawal))?;
+        result(&control::Nothing {})
+    }
+
+    fn replicate_site(&mut self, parameters: &control::SiteReplicate) -> Result<Reply, Failure> {
+        self.check_enabled()?;
+        let site = self.book().resolve(&parameters.site)?;
+        self.command(core_glue::set_replication(site, parameters.copies))?;
+        let replication = block_in_place(|| self.replication(&site));
+        // Zero copies are a goal like any other.
+        result(&replication.unwrap_or(control::Replication {
+            asked: parameters.copies,
+            answered: 0,
+            own_copy: true,
+        }))
+    }
+
+    fn replication(&self, site: &SiteId) -> Option<control::Replication> {
+        let report = self.node.replication(site, now_ms() / 1000)?;
+        Some(control::Replication {
+            asked: report.asked,
+            answered: report.answered,
+            own_copy: report.own_copy,
+        })
+    }
+
+    fn site_status(&self, site: &str) -> Result<Reply, Failure> {
+        let book = self.book();
+        let site = book.resolve(site)?;
+        let stored = self.blobs.stored_by_node();
+        let operations = self.operations.list(Some(&site), stored);
+        if operations.is_empty() && book.sites().all(|known| known != site) {
+            return Err(NetworkCode::SiteUnknown.into());
+        }
+        let described = sites::describe(&book, site, &self.config.state_dir);
+        let (complete, stored_bytes) = match &described.root {
+            Some(root) => {
+                let walk = Walk::of(self.node.store(), root)?;
+                let missing = walk.first_missing(self.node.store());
+                (missing.is_none(), walk.size(self.node.store()))
+            }
+            None => (false, 0),
+        };
+        let pins = &self.node.state().pins;
+        result(&control::SiteStatus {
+            history: book.history(&site).len() as u64,
+            pins: sites::describe_pins(&book, pins, |pin| pin.reason.site() == site),
+            replication: self.replication(&site),
+            site: described,
+            complete,
+            stored_bytes,
+            operations,
+        })
     }
 
     fn revoke(&mut self, node: &str) -> Result<Reply, Failure> {
@@ -1031,6 +1657,10 @@ impl Daemon {
                 .bind_failure
                 .as_ref()
                 .map(|failure| failure.code.clone()),
+            gateway: self.gateway.map(|address| address.to_string()),
+            pairings: self.waiting.len() as u64,
+            operations: self.operations.count_running() as u64,
+            slow_streams: self.counters.slow(),
         }
     }
 
@@ -1076,23 +1706,35 @@ impl Daemon {
     }
 
     fn peers(&self) -> control::Peers {
-        let peers = self
-            .node
-            .state()
-            .trust
-            .iter()
-            .map(|entry| control::Peer {
-                node: entry.node,
-                fingerprint: entry.node.fingerprint(),
-                label: entry.label.clone(),
-                role: entry.role,
-                added_at: entry.added_at,
-                revoked_at: entry.revoked_at,
-                short_code: self.short_codes.get(&entry.node).cloned(),
-            })
-            .collect();
-        control::Peers { peers }
+        let trust = &self.node.state().trust;
+        control::Peers {
+            peers: trust.iter().map(|entry| self.describe_peer(entry)).collect(),
+        }
     }
+
+    fn describe_peer(&self, entry: &TrustEntry) -> control::Peer {
+        control::Peer {
+            node: entry.node,
+            fingerprint: entry.node.fingerprint(),
+            label: entry.label.clone(),
+            role: entry.role,
+            added_at: entry.added_at,
+            revoked_at: entry.revoked_at,
+            short_code: self.short_codes.get(&entry.node).cloned(),
+            abilities: entry.abilities.clone(),
+            domain: entry.domain.clone(),
+            revoked_by: self.revoked_by.get(&entry.node).copied(),
+            wrong_blobs: self.node.wrong_blobs(&entry.node),
+        }
+    }
+}
+
+/// The failure of a request that was carried out but not written.
+fn not_saved(mut failure: Failure) -> Failure {
+    failure
+        .message
+        .push_str(" It was done, but it is not saved yet; the daemon keeps trying.");
+    failure
 }
 
 fn path_name(path: PathKind) -> &'static str {
@@ -1105,20 +1747,4 @@ fn path_name(path: PathKind) -> &'static str {
 
 fn result<T: serde::Serialize>(value: &T) -> Result<Reply, Failure> {
     Ok(Reply::Result(control::to_value(value)?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::Scratch;
-
-    #[test]
-    fn a_state_directory_can_be_locked_once() {
-        let scratch = Scratch::new("lock");
-        let first = lock(scratch.path()).expect("locked");
-        let failure = lock(scratch.path()).expect_err("locked already");
-        assert_eq!(failure.code, ShellCode::AlreadyRunning.as_str());
-        drop(first);
-        assert!(lock(scratch.path()).is_ok());
-    }
 }

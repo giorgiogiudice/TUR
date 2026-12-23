@@ -60,7 +60,10 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HANDSHAKES: usize = 32;
 
 /// How many bytes may be on their way to this node on one stream and on one
-/// connection. A frame can be larger: it is taken in as it arrives.
+/// connection. A frame can be larger, up to `wire::MAX_FRAME` (1 MiB, a tree
+/// manifest), because it is taken in as it arrives. The chunks of files have
+/// 256 KiB. On a link with a delay of 100 ms there and back, the window of a
+/// stream allows about 2.5 MB in a second.
 const STREAM_WINDOW: u32 = 256 * 1024;
 const CONNECTION_WINDOW: u32 = 2 * 1024 * 1024;
 

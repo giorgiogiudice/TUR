@@ -28,28 +28,37 @@ pub enum ShellCode {
     NotListening,
     /// A relay in the settings has an address the transport cannot use.
     RelayUnusable,
+    /// The gateway was to listen where other computers could reach it.
+    GatewayNotLoopback,
+    /// The socket of the gateway could not be bound.
+    GatewayFailed,
     /// A line on the control socket is not a request of this version.
     RequestInvalid,
     /// No daemon answers.
     Unavailable,
     /// The control socket cannot be used safely.
     SocketUnusable,
+    /// The daemon is busy with something that has to end first.
+    Busy,
     /// Something that cannot happen did.
     Internal,
 }
 
 impl ShellCode {
     /// Every code, in the order of the declaration.
-    pub const ALL: [ShellCode; 10] = [
+    pub const ALL: [ShellCode; 13] = [
         ShellCode::AlreadyRunning,
         ShellCode::RunningAsRoot,
         ShellCode::IdentityMismatch,
         ShellCode::BindFailed,
         ShellCode::NotListening,
         ShellCode::RelayUnusable,
+        ShellCode::GatewayNotLoopback,
+        ShellCode::GatewayFailed,
         ShellCode::RequestInvalid,
         ShellCode::Unavailable,
         ShellCode::SocketUnusable,
+        ShellCode::Busy,
         ShellCode::Internal,
     ];
 
@@ -62,10 +71,13 @@ impl ShellCode {
             ShellCode::BindFailed => "TUR-NETWORK-DAEMON-004",
             ShellCode::NotListening => "TUR-NETWORK-DAEMON-005",
             ShellCode::RelayUnusable => "TUR-NETWORK-DAEMON-006",
+            ShellCode::GatewayNotLoopback => "TUR-NETWORK-DAEMON-007",
+            ShellCode::GatewayFailed => "TUR-NETWORK-DAEMON-008",
             ShellCode::RequestInvalid => "TUR-NETWORK-CTRL-001",
             ShellCode::Unavailable => "TUR-NETWORK-CTRL-002",
             ShellCode::SocketUnusable => "TUR-NETWORK-CTRL-003",
             ShellCode::Internal => "TUR-NETWORK-CTRL-004",
+            ShellCode::Busy => "TUR-NETWORK-CTRL-005",
         }
     }
 
@@ -95,6 +107,13 @@ impl ShellCode {
                 "A relay in the settings has an address that cannot be used. Correct it or remove \
                  it, and start the daemon again."
             }
+            ShellCode::GatewayNotLoopback => {
+                "The gateway is for the browser on this computer only, so its address must be a \
+                 loopback address such as 127.0.0.1:8088. Nothing was started."
+            }
+            ShellCode::GatewayFailed => {
+                "The gateway could not open its socket. Choose another port with --gateway."
+            }
             ShellCode::RequestInvalid => "The request is not one this version understands.",
             ShellCode::Unavailable => {
                 "The TUR Network daemon does not answer. Start it with \"tur-networkd run\"."
@@ -102,6 +121,9 @@ impl ShellCode {
             ShellCode::SocketUnusable => {
                 "The control socket cannot be used. It must be in a directory of yours that nobody \
                  else can enter."
+            }
+            ShellCode::Busy => {
+                "TUR Network is busy with something else. Try again when that is done."
             }
             ShellCode::Internal => "Something went wrong inside TUR Network. This is a bug.",
         }

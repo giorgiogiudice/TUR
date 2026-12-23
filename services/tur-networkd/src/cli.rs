@@ -8,13 +8,16 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::signal::unix::{SignalKind, signal};
+use tur_network::NetworkCode;
+use tur_network::hosting::MAX_COPIES;
+use tur_network::record::Ability;
 use tur_network::trust::Role;
 
 use crate::client::Client;
@@ -27,6 +30,9 @@ use crate::errors::{Failure, ShellCode};
 const SUCCESS: u8 = 0;
 const FAILURE: u8 = 1;
 const USAGE: u8 = 2;
+
+/// How often to ask whether an operation has ended.
+const POLL: Duration = Duration::from_millis(300);
 
 /// The command line.
 #[derive(Debug, Parser)]
@@ -60,18 +66,100 @@ pub enum Command {
     Invite(InviteArgs),
     /// Use a ticket from another node
     Join(JoinArgs),
+    /// List the pairings that wait for somebody to compare the digits
+    Pairings(OutputArgs),
+    /// Trust the node that used a ticket of this one: the digits are the same
+    Confirm(NodeArgs),
+    /// Do not trust the node that used a ticket of this one
+    Reject(NodeArgs),
     /// List the trusted and the revoked nodes
     Peers(OutputArgs),
+    /// Change what is noted about a trusted node
+    Peer {
+        /// What to do
+        #[command(subcommand)]
+        command: PeerCommand,
+    },
     /// Stop trusting a node
-    Revoke(RevokeArgs),
+    Revoke(NodeArgs),
     /// Send a message to a trusted node
     Send(SendArgs),
     /// Show the messages that arrived
     Mailbox(MailboxArgs),
+    /// What is kept on this computer for other nodes
+    Hosting {
+        /// What to do
+        #[command(subcommand)]
+        command: HostingCommand,
+    },
+    /// Publish, fetch and look after sites
+    Site {
+        /// What to do
+        #[command(subcommand)]
+        command: SiteCommand,
+    },
+    /// What is stored on this computer
+    Store {
+        /// What to do
+        #[command(subcommand)]
+        command: StoreCommand,
+    },
+    /// Show the work that takes a while
+    Operations(OutputArgs),
     /// Show what happens until interrupted, one JSON object for each line
     Watch,
     /// Stop the daemon
     Shutdown(OutputArgs),
+}
+
+/// The commands under `peer`.
+#[derive(Debug, Subcommand)]
+pub enum PeerCommand {
+    /// Change what a node may do, and where it is said to be
+    Set(PeerSetArgs),
+}
+
+/// The commands under `hosting`.
+#[derive(Debug, Subcommand)]
+pub enum HostingCommand {
+    /// Show what is kept for others, and how much there may be
+    Status(OutputArgs),
+    /// Change whether and how much is kept for others
+    Set(HostingSetArgs),
+}
+
+/// The commands under `site`.
+#[derive(Debug, Subcommand)]
+pub enum SiteCommand {
+    /// Create the key of a new site and give it a name on this computer
+    Create(SiteCreateArgs),
+    /// Publish a directory as the next version of a site. Every file in it is
+    /// published, hidden ones too; symbolic links are refused
+    Publish(SitePublishArgs),
+    /// List the sites this computer knows
+    List(OutputArgs),
+    /// Show a site, its copies and what is being done with it
+    Status(SiteArgs),
+    /// Ask for copies on nodes that keep sites for this one
+    Replicate(SiteReplicateArgs),
+    /// Fetch a site from trusted nodes, and follow its later versions
+    Fetch(SiteFetchArgs),
+    /// Give up the copy of a site that was fetched or imported
+    Unpin(SiteArgs),
+    /// Withdraw every version of a site of this computer so far
+    Withdraw(SiteArgs),
+    /// Write a site to a new directory, to carry it on any medium. Its key is
+    /// not in it
+    Export(SiteExportArgs),
+    /// Verify a site that was exported, and take it over
+    Import(SiteImportArgs),
+}
+
+/// The commands under `store`.
+#[derive(Debug, Subcommand)]
+pub enum StoreCommand {
+    /// Show how much is stored, and why
+    Status(OutputArgs),
 }
 
 /// Options of `run`.
@@ -84,6 +172,11 @@ pub struct RunArgs {
     /// address, on a port the system chooses]
     #[arg(long, value_name = "ADDRESS")]
     pub bind: Option<SocketAddr>,
+    /// Let browsers on this computer read sites at
+    /// http://<site identifier>.localhost:<port>/. The address has to be a
+    /// loopback address, such as 127.0.0.1:8088 [default: no gateway]
+    #[arg(long, value_name = "ADDRESS")]
+    pub gateway: Option<SocketAddr>,
     /// A PEM file with certificates to accept for relays, in addition to those
     /// of the public authorities. For a relay with a certificate of its own
     #[arg(long, value_name = "FILE")]
@@ -127,6 +220,10 @@ pub struct InviteArgs {
         value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_MINUTES))
     )]
     pub minutes: u32,
+    /// Trust whoever uses the ticket first, without a person who compares the
+    /// digits. For computers nobody sits at
+    #[arg(long)]
+    pub no_confirm: bool,
     /// How to print
     #[command(flatten)]
     pub output: OutputArgs,
@@ -141,14 +238,18 @@ pub struct JoinArgs {
     /// Whose node created the ticket
     #[arg(long, value_enum, value_name = "ROLE")]
     pub role: RoleArg,
+    /// Do not wait for the other person and do not show the digits; "pairings"
+    /// has them. With --json it is always like this
+    #[arg(long)]
+    pub no_wait: bool,
     /// How to print
     #[command(flatten)]
     pub output: OutputArgs,
 }
 
-/// Options of `revoke`.
+/// Options of the commands that are about one node.
 #[derive(Debug, Args)]
-pub struct RevokeArgs {
+pub struct NodeArgs {
     /// The identifier of the node
     pub node: String,
     /// How to print
@@ -186,6 +287,151 @@ pub struct MailboxArgs {
     /// How to print
     #[command(flatten)]
     pub output: OutputArgs,
+}
+
+/// Options of `peer set`. What is left out stays as it is.
+#[derive(Debug, Args)]
+pub struct PeerSetArgs {
+    /// The identifier of the node
+    pub node: String,
+    /// Everything it may do, separated by commas: connect, message, blob-fetch
+    /// (fetch sites from here), blob-store (have sites kept here)
+    #[arg(long, value_name = "LIST", value_delimiter = ',', value_parser = ability)]
+    pub abilities: Option<Vec<Ability>>,
+    /// Its failure domain: a word for what it shares its fate with, such as the
+    /// house it is in. Copies in one domain count once. "" removes it
+    #[arg(long, value_name = "LABEL")]
+    pub domain: Option<String>,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of `hosting set`. What is left out stays as it is.
+#[derive(Debug, Args)]
+pub struct HostingSetArgs {
+    /// Keep sites for nodes with the ability blob-store
+    #[arg(long, conflicts_with = "off")]
+    pub on: bool,
+    /// Keep nothing for others, and delete what is kept
+    #[arg(long)]
+    pub off: bool,
+    /// How many bytes to keep for all of them together
+    #[arg(long, value_name = "BYTES")]
+    pub quota: Option<u64>,
+    /// How many bytes to keep for each of them
+    #[arg(long, value_name = "BYTES")]
+    pub per_peer: Option<u64>,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of `site create`.
+#[derive(Debug, Args)]
+pub struct SiteCreateArgs {
+    /// What to call it on this computer: a-z, 0-9 and -
+    pub name: String,
+    /// The title others will see
+    #[arg(long, value_name = "TITLE")]
+    pub title: Option<String>,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of the commands that are about one site.
+#[derive(Debug, Args)]
+pub struct SiteArgs {
+    /// Its identifier, or its name on this computer
+    pub site: String,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of `site publish`.
+#[derive(Debug, Args)]
+pub struct SitePublishArgs {
+    /// The directory
+    pub directory: PathBuf,
+    /// The identifier of the site, or its name on this computer
+    #[arg(long, value_name = "SITE")]
+    pub site: String,
+    /// A new title [default: the site keeps the one it has]
+    #[arg(long, value_name = "TITLE")]
+    pub title: Option<String>,
+    /// Return when it is done, and not when it has begun
+    #[arg(long)]
+    pub wait: bool,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of `site replicate`.
+#[derive(Debug, Args)]
+pub struct SiteReplicateArgs {
+    /// The identifier of the site, or its name on this computer
+    pub site: String,
+    /// How many copies there should be on other nodes
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u8).range(0..=i64::from(MAX_COPIES))
+    )]
+    pub copies: u8,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of `site fetch`.
+#[derive(Debug, Args)]
+pub struct SiteFetchArgs {
+    /// The identifier of the site, or its name on this computer
+    pub site: String,
+    /// The only node to ask [default: every trusted node]
+    #[arg(long, value_name = "NODE")]
+    pub from: Option<String>,
+    /// Return when it is done, and not when it has begun
+    #[arg(long)]
+    pub wait: bool,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of `site export`.
+#[derive(Debug, Args)]
+pub struct SiteExportArgs {
+    /// The identifier of the site, or its name on this computer
+    pub site: String,
+    /// A directory that is empty or does not exist
+    pub directory: PathBuf,
+    /// Return when it is done, and not when it has begun
+    #[arg(long)]
+    pub wait: bool,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of `site import`.
+#[derive(Debug, Args)]
+pub struct SiteImportArgs {
+    /// The directory that "site export" has written
+    pub directory: PathBuf,
+    /// Return when it is done, and not when it has begun
+    #[arg(long)]
+    pub wait: bool,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+fn ability(text: &str) -> Result<Ability, String> {
+    Ability::from_text(text).ok_or_else(|| format!("{text} is not a known ability"))
 }
 
 /// Whose node it is.
@@ -244,7 +490,7 @@ fn execute(cli: Cli) -> Result<(), Failure> {
     }
     let mut client = Client::connect(&control)?;
     let mut stdout = std::io::stdout().lock();
-    ask(cli.command, &mut client, &mut stdout)
+    ask(cli.command, &control, &mut client, &mut stdout)
 }
 
 fn run_daemon(arguments: RunArgs, control: PathBuf) -> Result<(), Failure> {
@@ -261,6 +507,7 @@ fn run_daemon(arguments: RunArgs, control: PathBuf) -> Result<(), Failure> {
         })?;
     let mut config = Config::new(state_dir, control);
     config.bind = arguments.bind;
+    config.gateway = arguments.gateway;
     config.relay_ca = arguments.relay_ca;
     config.label = arguments.label;
     config.allow_loopback = arguments.allow_loopback;
@@ -291,7 +538,12 @@ fn no_signals(error: std::io::Error) -> Failure {
 }
 
 /// Asks the daemon and prints the answer.
-fn ask(command: Command, client: &mut Client, out: &mut impl Write) -> Result<(), Failure> {
+fn ask(
+    command: Command,
+    control: &Path,
+    client: &mut Client,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
     match command {
         // Handled before there is a client.
         Command::Run(_) => Ok(()),
@@ -312,24 +564,66 @@ fn ask(command: Command, client: &mut Client, out: &mut impl Write) -> Result<()
                 role: arguments.role.into(),
                 label: arguments.label,
                 minutes: Some(arguments.minutes),
+                confirm: !arguments.no_confirm,
             }))?;
-            show(out, arguments.output, value, invitation_text)
+            let confirm = !arguments.no_confirm;
+            show(out, arguments.output, value, |invitation: control::Invitation| {
+                invitation_text(invitation, confirm)
+            })
         }
-        Command::Join(arguments) => {
-            let value = client.call(&Call::Join(control::Join {
-                ticket: argument_or_input(arguments.ticket)?.trim().to_owned(),
-                role: arguments.role.into(),
+        Command::Join(arguments) => join(arguments, control, client, out),
+        Command::Pairings(output) => {
+            let value = client.call(&Call::Pairings(Nothing {}))?;
+            show(out, output, value, pairings_text)
+        }
+        Command::Confirm(arguments) => {
+            let value = client.call(&Call::Confirm(control::Confirm {
+                node: arguments.node,
             }))?;
-            show(out, arguments.output, value, |joining: control::Joining| {
-                format!(
-                    "Pairing with node {}. \"peers\" shows it when it is done.\n",
-                    joining.node
-                )
+            show(out, arguments.output, value, |_: Nothing| {
+                "Confirmed.\n".to_owned()
+            })
+        }
+        Command::Reject(arguments) => {
+            let value = client.call(&Call::Reject(control::Confirm {
+                node: arguments.node,
+            }))?;
+            show(out, arguments.output, value, |_: Nothing| {
+                "Rejected. The ticket cannot be used again.\n".to_owned()
             })
         }
         Command::Peers(output) => {
             let value = client.call(&Call::Peers(Nothing {}))?;
             show(out, output, value, peers_text)
+        }
+        Command::Peer {
+            command: PeerCommand::Set(arguments),
+        } => {
+            let value = client.call(&Call::PeerSet(control::PeerSet {
+                node: arguments.node,
+                abilities: arguments.abilities,
+                domain: arguments.domain,
+            }))?;
+            show(out, arguments.output, value, |peer: control::Peer| {
+                peers_text(control::Peers { peers: vec![peer] })
+            })
+        }
+        Command::Hosting { command } => hosting(command, client, out),
+        Command::Site { command } => site(command, client, out),
+        Command::Store {
+            command: StoreCommand::Status(output),
+        } => {
+            let value = client.call(&Call::Store(Nothing {}))?;
+            show(out, output, value, store_text)
+        }
+        Command::Operations(output) => {
+            let value = client.call(&Call::Operations(Nothing {}))?;
+            show(out, output, value, |all: control::Operations| {
+                if all.operations.is_empty() {
+                    return "Nothing is being done.\n".to_owned();
+                }
+                all.operations.iter().map(operation_text).collect()
+            })
         }
         Command::Revoke(arguments) => {
             let value = client.call(&Call::Revoke(control::Revoke {
@@ -370,6 +664,209 @@ fn ask(command: Command, client: &mut Client, out: &mut impl Write) -> Result<()
     }
 }
 
+/// Uses a ticket. For a person it also shows the digits and waits until the
+/// other person has compared them.
+fn join(
+    arguments: JoinArgs,
+    control: &Path,
+    client: &mut Client,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    // What "invite" has printed below the ticket may be there too.
+    let text = argument_or_input(arguments.ticket)?;
+    let ticket = text.trim().lines().next().unwrap_or_default();
+    let call = Call::Join(control::Join {
+        ticket: ticket.to_owned(),
+        role: arguments.role.into(),
+    });
+    if arguments.output.json || arguments.no_wait {
+        let value = client.call(&call)?;
+        return show(out, arguments.output, value, |joining: control::Joining| {
+            format!(
+                "Pairing with node {}. \"pairings\" shows the digits to compare, and \"peers\" \
+                 shows the node when it is done.\n",
+                joining.node
+            )
+        });
+    }
+    // Before the ticket is used, so that nothing is missed.
+    let mut events = Client::connect(control)?;
+    events.call(&Call::Subscribe(Nothing {}))?;
+    let joining = read::<control::Joining>(client.call(&call)?)?;
+    print(
+        out,
+        &format!("Asking node {} to pair.\n", joining.node.fingerprint()),
+    )?;
+    while let Some(event) = events.next_event()? {
+        if event.data["node"] != joining.node.to_string() {
+            continue;
+        }
+        let text = |name: &str| plain(event.data[name].as_str().unwrap_or_default());
+        match event.event.as_str() {
+            "pairing_waiting" => {
+                let code = text("short_code");
+                let text = format!(
+                    "Digits: {code}\nCompare them with the other person, who confirms if they are \
+                     the same. Waiting for that.\n"
+                );
+                print(out, &text)?;
+            }
+            "paired" => {
+                let text = format!("Paired with {}.\n", text("label"));
+                return print(out, &text);
+            }
+            "pairing_failed" => {
+                let failure = NetworkCode::from_text(&text("code")).map(Failure::from);
+                return Err(failure.unwrap_or_else(|| {
+                    Failure::new(ShellCode::Internal, "the daemon gave no known reason")
+                }));
+            }
+            _ => {}
+        }
+    }
+    Err(Failure::new(
+        ShellCode::Unavailable,
+        "it stopped before the pairing was done",
+    ))
+}
+
+fn hosting(
+    command: HostingCommand,
+    client: &mut Client,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let (call, output) = match command {
+        HostingCommand::Status(output) => (Call::Hosting(Nothing {}), output),
+        HostingCommand::Set(arguments) => (
+            Call::HostingSet(control::HostingSet {
+                enabled: (arguments.on || arguments.off).then_some(arguments.on),
+                quota_bytes: arguments.quota,
+                per_peer_bytes: arguments.per_peer,
+            }),
+            arguments.output,
+        ),
+    };
+    let value = client.call(&call)?;
+    show(out, output, value, hosting_text)
+}
+
+fn site(command: SiteCommand, client: &mut Client, out: &mut impl Write) -> Result<(), Failure> {
+    match command {
+        SiteCommand::Create(arguments) => {
+            let value = client.call(&Call::SiteCreate(control::SiteCreate {
+                name: arguments.name,
+                title: arguments.title,
+            }))?;
+            show(out, arguments.output, value, |made: control::SiteCreated| {
+                format!("{}\n", made.site)
+            })
+        }
+        SiteCommand::Publish(arguments) => {
+            let call = Call::SitePublish(control::SitePublish {
+                site: arguments.site,
+                directory: absolute(&arguments.directory)?,
+                title: arguments.title,
+            });
+            operation(&call, arguments.wait, arguments.output, client, out)
+        }
+        SiteCommand::List(output) => {
+            let value = client.call(&Call::SiteList(Nothing {}))?;
+            show(out, output, value, sites_text)
+        }
+        SiteCommand::Status(arguments) => {
+            let value = client.call(&Call::SiteStatus(control::SiteName {
+                site: arguments.site,
+            }))?;
+            show(out, arguments.output, value, site_text)
+        }
+        SiteCommand::Replicate(arguments) => {
+            let value = client.call(&Call::SiteReplicate(control::SiteReplicate {
+                site: arguments.site,
+                copies: arguments.copies,
+            }))?;
+            show(out, arguments.output, value, replication_text)
+        }
+        SiteCommand::Fetch(arguments) => {
+            let call = Call::SiteFetch(control::SiteFetch {
+                site: arguments.site,
+                from: arguments.from,
+            });
+            operation(&call, arguments.wait, arguments.output, client, out)
+        }
+        SiteCommand::Unpin(arguments) => {
+            let value = client.call(&Call::SiteUnpin(control::SiteName {
+                site: arguments.site,
+            }))?;
+            show(out, arguments.output, value, |_: Nothing| {
+                "Your copy was given up. What nothing else needs is deleted.\n".to_owned()
+            })
+        }
+        SiteCommand::Withdraw(arguments) => {
+            let value = client.call(&Call::SiteWithdraw(control::SiteName {
+                site: arguments.site,
+            }))?;
+            show(out, arguments.output, value, |_: Nothing| {
+                "Withdrawn. Nodes that hear of it stop giving it out. Copies that people have \
+                 fetched stay with them.\n"
+                    .to_owned()
+            })
+        }
+        SiteCommand::Export(arguments) => {
+            let call = Call::SiteExport(control::SiteExport {
+                site: arguments.site,
+                directory: absolute(&arguments.directory)?,
+            });
+            operation(&call, arguments.wait, arguments.output, client, out)
+        }
+        SiteCommand::Import(arguments) => {
+            let call = Call::SiteImport(control::SiteImport {
+                directory: absolute(&arguments.directory)?,
+            });
+            operation(&call, arguments.wait, arguments.output, client, out)
+        }
+    }
+}
+
+/// The path as the daemon needs it, which has another working directory.
+fn absolute(path: &Path) -> Result<String, Failure> {
+    let unusable = |detail: String| Failure::new(ShellCode::RequestInvalid, detail);
+    std::path::absolute(path)
+        .map_err(|error| unusable(format!("{}: {error}", path.display())))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| unusable("the path is not UTF-8".to_owned()))
+}
+
+/// Begins an operation and, if asked to, waits until it has ended.
+fn operation(
+    call: &Call,
+    wait: bool,
+    output: OutputArgs,
+    client: &mut Client,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let mut value = client.call(call)?;
+    let mut operation = read::<control::Operation>(value.clone())?;
+    while wait && operation.state == control::Progress::Running {
+        std::thread::sleep(POLL);
+        let all = client.call(&Call::Operations(Nothing {}))?;
+        let all = read::<control::Operations>(all)?;
+        operation = all
+            .operations
+            .into_iter()
+            .find(|other| other.id == operation.id)
+            .ok_or_else(|| Failure::new(ShellCode::Internal, "the operation is forgotten"))?;
+        value = control::to_value(&operation)?;
+    }
+    show(out, output, value, |operation: control::Operation| {
+        operation_text(&operation)
+    })?;
+    match (operation.code, operation.message) {
+        (Some(code), Some(message)) => Err(Failure { code, message }),
+        _ => Ok(()),
+    }
+}
+
 /// The argument itself, or the whole standard input if it is `-`.
 fn argument_or_input(argument: String) -> Result<String, Failure> {
     if argument != "-" {
@@ -394,9 +891,12 @@ fn show<T: DeserializeOwned>(
     if output.json {
         return print(out, &format!("{value:#}\n"));
     }
-    let result = serde_json::from_value::<T>(value)
-        .map_err(|error| Failure::new(ShellCode::Internal, error))?;
+    let result = read::<T>(value)?;
     print(out, &text(result))
+}
+
+fn read<T: DeserializeOwned>(value: Value) -> Result<T, Failure> {
+    serde_json::from_value(value).map_err(|error| Failure::new(ShellCode::Internal, error))
 }
 
 fn print(out: &mut impl Write, text: &str) -> Result<(), Failure> {
@@ -473,6 +973,25 @@ fn status_text(status: control::Status) -> String {
             peer.outbox
         );
     }
+    if let Some(gateway) = &status.gateway {
+        let port = gateway.rsplit(':').next().unwrap_or_default();
+        text += &format!("Browsers: http://<site identifier>.localhost:{port}/\n");
+    }
+    if status.pairings > 0 {
+        text += &format!(
+            "{} pairings wait for somebody to compare the digits: see \"pairings\".\n",
+            status.pairings
+        );
+    }
+    if status.operations > 0 {
+        text += &format!("{} operations are running.\n", status.operations);
+    }
+    if status.slow_streams > 0 {
+        text += &format!(
+            "{} streams were given up because the other node read too slowly.\n",
+            status.slow_streams
+        );
+    }
     text += &format!("Mailbox: {} messages\n", status.mailbox);
     if status.mailbox_dropped > 0 {
         text += &format!(
@@ -486,11 +1005,40 @@ fn status_text(status: control::Status) -> String {
     text
 }
 
-fn invitation_text(invitation: control::Invitation) -> String {
+fn invitation_text(invitation: control::Invitation, confirm: bool) -> String {
     let mut text = format!("{}\n", invitation.ticket);
     if invitation.addresses == 0 {
         text +=
             "This node has no address to put into the ticket, so the other one cannot find it.\n";
+    }
+    if confirm {
+        text += "When it was used, \"pairings\" shows six digits. If they are the same as on the \
+                 other computer, use \"confirm\"; if not, \"reject\".\n";
+    }
+    text
+}
+
+fn pairings_text(pairings: control::Pairings) -> String {
+    if pairings.pairings.is_empty() {
+        return "No pairing waits.\n".to_owned();
+    }
+    let mut text = String::new();
+    for pairing in &pairings.pairings {
+        let next = if pairing.confirmed {
+            "confirmed; the other node is away"
+        } else if pairing.confirm_here {
+            "waits for you"
+        } else {
+            "waits for the other person"
+        };
+        text += &format!(
+            "{} {} {}\n  digits {}, since {} s: {next}\n",
+            pairing.node,
+            pairing.role,
+            plain(&pairing.label),
+            pairing.short_code,
+            pairing.age
+        );
     }
     text
 }
@@ -508,8 +1056,176 @@ fn peers_text(peers: control::Peers) -> String {
         if peer.revoked_at.is_some() {
             text += " REVOKED";
         }
+        if let Some(node) = &peer.revoked_by {
+            text += &format!(" by your node {}", node.fingerprint());
+        }
+        text.push('\n');
+        if peer.revoked_at.is_some() {
+            continue;
+        }
+        let abilities: Vec<&str> = peer.abilities.iter().map(|one| one.as_str()).collect();
+        text += &format!("  may: {}", abilities.join(", "));
+        if let Some(domain) = &peer.domain {
+            text += &format!("; failure domain: {}", plain(domain));
+        }
+        if peer.wrong_blobs > 0 {
+            text += &format!("; sent {} WRONG BLOBS", peer.wrong_blobs);
+        }
         text.push('\n');
     }
+    text
+}
+
+fn pins_text(pins: &[control::Pinned]) -> String {
+    let mut text = String::new();
+    for pin in pins {
+        let why = match (pin.reason, &pin.for_node) {
+            (control::Reason::Published, _) => "published here".to_owned(),
+            (control::Reason::Fetched, _) => "fetched or imported".to_owned(),
+            (control::Reason::Hosted, Some(node)) => {
+                format!("kept for node {}", node.fingerprint())
+            }
+            (control::Reason::Hosted, None) => "kept for another node".to_owned(),
+        };
+        let note = if pin.withdrawn {
+            " (withdrawn, not given to anybody)"
+        } else {
+            ""
+        };
+        text += &format!("  {}: {why}{note}\n", pin.site);
+    }
+    text
+}
+
+fn hosting_text(hosting: control::Hosting) -> String {
+    let state = if hosting.enabled { "on" } else { "off" };
+    format!(
+        "Hosting for others is {state}: {} of {} bytes used, at most {} for each node.\n{}",
+        hosting.used_bytes,
+        hosting.quota_bytes,
+        hosting.per_peer_bytes,
+        pins_text(&hosting.sites)
+    )
+}
+
+fn store_text(store: control::Store) -> String {
+    format!(
+        "{} bytes in {} blobs, {} of them kept for others.\n{}",
+        store.bytes,
+        store.blobs,
+        store.hosted_bytes,
+        pins_text(&store.pins)
+    )
+}
+
+fn described(site: &control::Site) -> String {
+    let mut notes: Vec<String> = Vec::new();
+    match site.version {
+        Some(version) => notes.push(format!("version {version}")),
+        None => notes.push("no version here".to_owned()),
+    }
+    if site.own {
+        notes.push("own".to_owned());
+    }
+    if site.withdrawn {
+        notes.push("withdrawn".to_owned());
+    }
+    if !site.names.is_empty() {
+        notes.push(format!("named {}", site.names.join(", ")));
+    }
+    format!(
+        "{}\n  {} [{}]\n",
+        site.site,
+        plain(&site.title),
+        notes.join("; ")
+    )
+}
+
+fn sites_text(sites: control::Sites) -> String {
+    if sites.sites.is_empty() {
+        return "No site is known.\n".to_owned();
+    }
+    sites.sites.iter().map(described).collect()
+}
+
+fn replication_text(replication: control::Replication) -> String {
+    format!(
+        "{} copies asked for; {} hosts answered an audit within the last day{}.\n",
+        replication.asked,
+        replication.answered,
+        if replication.own_copy {
+            ", besides the copy on this computer"
+        } else {
+            ". The copy on this computer is NOT complete"
+        }
+    )
+}
+
+fn site_text(status: control::SiteStatus) -> String {
+    let mut text = described(&status.site);
+    if status.site.version.is_some() {
+        text += &format!(
+            "  {}, {} bytes stored, the records of {} versions\n",
+            if status.complete {
+                "complete"
+            } else {
+                "PARTS ARE MISSING"
+            },
+            status.stored_bytes,
+            status.history
+        );
+    }
+    text += &pins_text(&status.pins);
+    if let Some(replication) = status.replication {
+        text += &replication_text(replication);
+    }
+    for operation in &status.operations {
+        text += &operation_text(operation);
+    }
+    text
+}
+
+fn operation_text(operation: &control::Operation) -> String {
+    let kind = match operation.kind {
+        control::Work::Publish => "publish",
+        control::Work::Fetch => "fetch",
+        control::Work::Export => "export",
+        control::Work::Import => "import",
+    };
+    let mut text = format!("Operation {}, {kind}", operation.id);
+    if let Some(site) = &operation.site {
+        text += &format!(" {site}");
+    }
+    match operation.state {
+        control::Progress::Running => {
+            text += ": running";
+            match operation.total_bytes {
+                Some(total) => {
+                    text += &format!(
+                        ", {} of {total} bytes in {} files",
+                        operation.bytes, operation.files
+                    );
+                }
+                None if operation.bytes > 0 => {
+                    text += &format!(", {} bytes received", operation.bytes);
+                }
+                None => {}
+            }
+        }
+        control::Progress::Done => {
+            text += ": done";
+            if let Some(version) = operation.version {
+                text += &format!(", version {version}");
+            }
+        }
+        control::Progress::Failed => {
+            text += ": failed";
+            if let Some(code) = &operation.code {
+                text += &format!(", {code}");
+            }
+        }
+    }
+    text.push('\n');
     text
 }
 
@@ -550,6 +1266,8 @@ mod tests {
             "/c/control.sock",
             "--bind",
             "127.0.0.1:0",
+            "--gateway",
+            "127.0.0.1:8088",
             "--relay-ca",
             "/r.pem",
             "--allow-loopback",
@@ -561,6 +1279,7 @@ mod tests {
         };
         assert_eq!(arguments.state_dir, Some(PathBuf::from("/s")));
         assert_eq!(arguments.bind, "127.0.0.1:0".parse().ok());
+        assert_eq!(arguments.gateway, "127.0.0.1:8088".parse().ok());
         assert_eq!(arguments.relay_ca, Some(PathBuf::from("/r.pem")));
         assert!(arguments.allow_loopback);
         assert!(!arguments.allow_root);
@@ -575,9 +1294,59 @@ mod tests {
             vec!["tur-networkd", "invite"],
             vec!["tur-networkd", "invite", "--role", "peer", "--minutes", "0"],
             vec!["tur-networkd", "mailbox", "--limit", "1001"],
+            vec!["tur-networkd", "run", "--gateway", "8088"],
+            vec!["tur-networkd", "peer", "set", "x", "--abilities", "root"],
+            vec!["tur-networkd", "hosting", "set", "--on", "--off"],
+            vec!["tur-networkd", "site", "publish", "/a"],
+            vec!["tur-networkd", "site", "replicate", "x", "--copies", "33"],
         ] {
             assert!(Cli::try_parse_from(&arguments).is_err(), "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn the_abilities_are_a_list() {
+        let cli = Cli::try_parse_from([
+            "tur-networkd",
+            "peer",
+            "set",
+            "x",
+            "--abilities",
+            "connect,blob-fetch",
+            "--domain",
+            "",
+        ])
+        .expect("understood");
+        let Command::Peer {
+            command: PeerCommand::Set(arguments),
+        } = cli.command
+        else {
+            panic!("another command");
+        };
+        let expected = vec![Ability::Connect, Ability::BlobFetch];
+        assert_eq!(arguments.abilities, Some(expected));
+        assert_eq!(arguments.domain, Some(String::new()));
+    }
+
+    #[test]
+    fn the_copies_are_told_in_the_right_words() {
+        let text = replication_text(control::Replication {
+            asked: 3,
+            answered: 2,
+            own_copy: true,
+        });
+        assert_eq!(
+            text,
+            "3 copies asked for; 2 hosts answered an audit within the last day, besides the copy \
+             on this computer.\n"
+        );
+    }
+
+    #[test]
+    fn a_path_is_made_absolute_for_the_daemon() {
+        assert_eq!(absolute(Path::new("/a/b")), Ok("/a/b".to_owned()));
+        let relative = absolute(Path::new("a")).expect("absolute");
+        assert!(relative.starts_with('/') && relative.ends_with("/a"));
     }
 
     /// With every feature this crate has, too.

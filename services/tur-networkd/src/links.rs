@@ -10,8 +10,32 @@
 //!
 //! What another node can make this one hold is bounded: the number of its open
 //! streams by the transport, the bytes in flight by the windows of the
-//! transport, the frames waiting to be sent by [`WRITE_QUEUE`], and the time a
+//! transport, the bytes waiting to be sent by [`MAX_WAITING`], and the time a
 //! stream may stay silent before it says what it is for by [`OPEN_TIMEOUT`].
+//!
+//! # Questions wait until the answers have left
+//!
+//! A question for a blob is a few bytes, and its answer up to 1 MiB. The node
+//! answers at once and does not know how fast the answer leaves; it relies on
+//! this module to hold further questions back ([`tur_network::node`]). So the
+//! task that reads a stream reports a frame only when
+//!
+//! 1. the daemon has dealt with the frame before it, so that the answer to that
+//!    one is counted, and
+//! 2. at most [`WRITE_LOW`] bytes wait to be sent on the same stream.
+//!
+//! Until then it reads nothing either, so the windows of the transport fill up
+//! and the other node has to wait. For a stream that answers questions, that
+//! bounds what waits to [`WRITE_LOW`] and one answer, however many questions
+//! were sent and however slow the link is.
+//!
+//! What the node sends without being asked, such as the messages that waited
+//! for a connection, is not held back by this. There [`MAX_WAITING`] applies,
+//! and a stream above it is closed. It counts bytes and not frames, because a
+//! node that keeps many sites sends several hundred short questions at once.
+//!
+//! A slow link is not a dead one: writing is given up only if the transport
+//! takes nothing at all, not even [`WRITE_PIECE`] bytes, for some time.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,11 +48,27 @@ use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tur_network::NodeId;
 use tur_network::backoff::PathKind;
-use tur_network::wire::{FrameDecoder, OPEN_VERSION, Open, decode_body, encode_body, encode_frame};
+use tur_network::wire::{
+    FrameDecoder, MAX_FRAME, OPEN_VERSION, Open, decode_body, encode_body, encode_frame,
+};
 
-/// How many frames may wait on one stream. If the other side reads more slowly
-/// than that, the stream is closed.
-pub const WRITE_QUEUE: usize = 64;
+/// How many bytes may wait to be sent on one stream before no further frame
+/// from it is reported.
+pub const WRITE_LOW: usize = 1024 * 1024;
+
+/// How many bytes may wait to be sent on one stream at all. If the other side
+/// reads more slowly than that, the stream is closed.
+pub const MAX_WAITING: usize = 8 * 1024 * 1024;
+
+/// How many bytes are given to the transport at once.
+pub const WRITE_PIECE: usize = 16 * 1024;
+
+/// What a frame counts for besides its body, so that empty ones count too.
+const FRAME_COST: usize = 64;
+
+// The largest answer, which is a blob and the frame that announces it, always
+// fits when a question was let through.
+const _: () = assert!(WRITE_LOW + 2 * (MAX_FRAME + FRAME_COST) <= MAX_WAITING);
 
 /// How long a stream may take to open and to say what it is for.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,7 +76,7 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connection that is to be closed waits for what was sent before.
 pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// How long a single frame may take to be accepted by the transport.
+/// How long the transport may take to accept [`WRITE_PIECE`] bytes.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a stream that is to be closed waits for what was sent before.
@@ -176,12 +216,52 @@ pub enum LinkEvent {
     },
 }
 
+/// How far a stream is, for its reader.
+#[derive(Debug, Default)]
+struct Flow {
+    /// How many frames the daemon has dealt with.
+    handled: u64,
+    /// How many bytes wait to be sent.
+    waiting: usize,
+    /// Nothing is sent any more.
+    ended: bool,
+}
+
+/// What became of a frame that was to be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queued {
+    /// It will be sent.
+    Yes,
+    /// Too much waits already. The stream is of no use any more.
+    Full,
+    /// The stream is broken.
+    Broken,
+}
+
+/// What the streams of all connections count together.
+#[derive(Debug, Default)]
+pub struct Counters {
+    /// The last number that was given to a stream.
+    numbers: AtomicU64,
+    /// Streams that were given up because the other side read too slowly.
+    slow: AtomicU64,
+}
+
+impl Counters {
+    /// How many streams were given up because the other side read too slowly.
+    pub fn slow(&self) -> u64 {
+        self.slow.load(Ordering::Relaxed)
+    }
+}
+
 /// The daemon's end of a stream. Dropping it closes the stream after what was
 /// sent before is on its way.
 #[derive(Debug)]
 pub struct StreamHandle {
     number: u64,
-    queue: mpsc::Sender<Vec<u8>>,
+    queue: mpsc::UnboundedSender<Vec<u8>>,
+    flow: Arc<watch::Sender<Flow>>,
+    counters: Arc<Counters>,
     end: watch::Sender<bool>,
 }
 
@@ -191,10 +271,27 @@ impl StreamHandle {
         self.number
     }
 
-    /// Queues the body of a frame. `false` means that the queue is full or the
-    /// stream broken; the stream is then of no use any more.
-    pub fn send(&self, body: Vec<u8>) -> bool {
-        self.queue.try_send(body).is_ok()
+    /// Queues the body of a frame.
+    pub fn send(&self, body: Vec<u8>) -> Queued {
+        let cost = cost_of(&body);
+        // Only the daemon adds something, so it cannot become more meanwhile.
+        if self.flow.borrow().waiting.saturating_add(cost) > MAX_WAITING {
+            self.counters.slow.fetch_add(1, Ordering::Relaxed);
+            return Queued::Full;
+        }
+        // Counted first, because the writer can be quicker than this line.
+        self.flow.send_modify(|flow| flow.waiting += cost);
+        if self.queue.send(body).is_ok() {
+            Queued::Yes
+        } else {
+            Queued::Broken
+        }
+    }
+
+    /// The daemon has dealt with a frame of this stream, and has queued what
+    /// there is to answer.
+    pub fn handled(&self) {
+        self.flow.send_modify(|flow| flow.handled += 1);
     }
 
     /// Gives the stream up, with everything that waits.
@@ -203,21 +300,37 @@ impl StreamHandle {
     }
 }
 
+fn cost_of(body: &[u8]) -> usize {
+    body.len().saturating_add(FRAME_COST)
+}
+
 /// The other end of a [`StreamHandle`], for the task of the stream.
 struct StreamTask {
     number: u64,
-    queue: mpsc::Receiver<Vec<u8>>,
+    queue: mpsc::UnboundedReceiver<Vec<u8>>,
+    flow: Arc<watch::Sender<Flow>>,
+    counters: Arc<Counters>,
     end: watch::Receiver<bool>,
 }
 
-fn stream_pair(numbers: &AtomicU64) -> (StreamHandle, StreamTask) {
-    let number = numbers.fetch_add(1, Ordering::Relaxed);
-    let (queue, waiting) = mpsc::channel(WRITE_QUEUE);
+fn stream_pair(counters: &Arc<Counters>) -> (StreamHandle, StreamTask) {
+    let number = counters.numbers.fetch_add(1, Ordering::Relaxed) + 1;
+    // Bounded by the bytes in it, in `StreamHandle::send`.
+    let (queue, waiting) = mpsc::unbounded_channel();
+    let flow = Arc::new(watch::Sender::new(Flow::default()));
     let (end, ended) = watch::channel(false);
-    let handle = StreamHandle { number, queue, end };
+    let handle = StreamHandle {
+        number,
+        queue,
+        flow: Arc::clone(&flow),
+        counters: Arc::clone(counters),
+        end,
+    };
     let task = StreamTask {
         number,
         queue: waiting,
+        flow,
+        counters: Arc::clone(counters),
         end: ended,
     };
     (handle, task)
@@ -262,7 +375,7 @@ impl LinkHandle {
 pub fn link(
     link: LinkRef,
     connection: Connection,
-    numbers: Arc<AtomicU64>,
+    counters: Arc<Counters>,
     events: mpsc::Sender<LinkEvent>,
 ) -> (LinkHandle, impl Future<Output = ()> + Send + 'static) {
     let (open, open_requests) = mpsc::channel(OPEN_QUEUE);
@@ -270,7 +383,7 @@ pub fn link(
     let context = Context {
         link,
         connection,
-        numbers,
+        counters,
         events,
     };
     (
@@ -284,7 +397,7 @@ pub fn link(
 struct Context {
     link: LinkRef,
     connection: Connection,
-    numbers: Arc<AtomicU64>,
+    counters: Arc<Counters>,
     events: mpsc::Sender<LinkEvent>,
 }
 
@@ -401,7 +514,7 @@ async fn own_stream(context: Context, request: OpenRequest, mut closing: watch::
         let _ = context.events.send(event).await;
         return;
     };
-    let (handle, task) = stream_pair(&context.numbers);
+    let (handle, task) = stream_pair(&context.counters);
     let event = LinkEvent::OwnStream {
         link,
         token,
@@ -442,7 +555,7 @@ async fn remote_stream(
         let _ = recv.stop(STREAM_GIVEN_UP);
         return;
     };
-    let (handle, task) = stream_pair(&context.numbers);
+    let (handle, task) = stream_pair(&context.counters);
     let event = LinkEvent::RemoteStream {
         link: context.link,
         protocol: open.protocol,
@@ -474,10 +587,17 @@ async fn carry(
     decoder: FrameDecoder,
     events: &mpsc::Sender<LinkEvent>,
 ) {
-    let StreamTask { number, queue, end } = task;
+    let StreamTask {
+        number,
+        queue,
+        flow,
+        counters,
+        end,
+    } = task;
+    let progress = flow.subscribe();
     tokio::join!(
-        read_frames(number, recv, decoder, end.clone(), events),
-        write_frames(send, queue, end),
+        read_frames(number, recv, decoder, (progress, end.clone()), events),
+        write_frames(send, queue, &flow, &counters, end),
     );
 }
 
@@ -485,15 +605,20 @@ async fn read_frames(
     stream: u64,
     mut recv: RecvStream,
     mut decoder: FrameDecoder,
-    mut end: watch::Receiver<bool>,
+    (mut progress, mut end): (watch::Receiver<Flow>, watch::Receiver<bool>),
     events: &mpsc::Sender<LinkEvent>,
 ) {
     let mut buffer = vec![0u8; READ_BUFFER];
     let mut usable = true;
+    let mut reported: u64 = 0;
     while usable {
         // First what is in the decoder already.
         match decoder.next_frame() {
             Ok(Some(body)) => {
+                if !may_report(reported, &mut progress, &mut end).await {
+                    return;
+                }
+                reported += 1;
                 let event = LinkEvent::Frame { stream, body };
                 if !report(event, events, &mut end).await {
                     return;
@@ -515,6 +640,21 @@ async fn read_frames(
     report(LinkEvent::StreamClosed { stream }, events, &mut end).await;
 }
 
+/// Waits until the next frame can be reported: see the top of this file.
+/// `false` if the daemon has closed the stream meanwhile.
+async fn may_report(
+    reported: u64,
+    progress: &mut watch::Receiver<Flow>,
+    end: &mut watch::Receiver<bool>,
+) -> bool {
+    let ready =
+        |flow: &Flow| flow.handled >= reported && (flow.ended || flow.waiting <= WRITE_LOW);
+    tokio::select! {
+        waited = progress.wait_for(ready) => waited.is_ok(),
+        _ = end.changed() => false,
+    }
+}
+
 /// Reports something, unless the daemon has closed the stream meanwhile.
 async fn report(
     event: LinkEvent,
@@ -529,13 +669,17 @@ async fn report(
 
 async fn write_frames(
     mut send: SendStream,
-    mut queue: mpsc::Receiver<Vec<u8>>,
+    mut queue: mpsc::UnboundedReceiver<Vec<u8>>,
+    flow: &watch::Sender<Flow>,
+    counters: &Counters,
     end: watch::Receiver<bool>,
 ) {
     let finished = tokio::select! {
-        finished = write_queue(&mut send, &mut queue) => finished,
+        finished = write_queue(&mut send, &mut queue, flow, counters) => finished,
         () = until_given_up(end) => false,
     };
+    // Nothing that waits will leave any more, so nobody is to wait for it.
+    flow.send_modify(|flow| flow.ended = true);
     if !finished {
         let _ = send.reset(STREAM_GIVEN_UP);
     }
@@ -543,17 +687,28 @@ async fn write_frames(
 
 /// Writes what is queued until the daemon drops its end, and then waits until
 /// the other side has it all.
-async fn write_queue(send: &mut SendStream, queue: &mut mpsc::Receiver<Vec<u8>>) -> bool {
+async fn write_queue(
+    send: &mut SendStream,
+    queue: &mut mpsc::UnboundedReceiver<Vec<u8>>,
+    flow: &watch::Sender<Flow>,
+    counters: &Counters,
+) -> bool {
     while let Some(body) = queue.recv().await {
         let Ok(frame) = encode_frame(&body) else {
             return false;
         };
-        if !matches!(
-            timeout(WRITE_TIMEOUT, send.write_all(&frame)).await,
-            Ok(Ok(()))
-        ) {
-            return false;
+        for piece in frame.chunks(WRITE_PIECE) {
+            match timeout(WRITE_TIMEOUT, send.write_all(piece)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return false,
+                Err(_) => {
+                    counters.slow.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+            }
         }
+        let cost = cost_of(&body);
+        flow.send_modify(|flow| flow.waiting = flow.waiting.saturating_sub(cost));
     }
     send.finish().is_ok() && send.stopped().await.is_ok()
 }
@@ -565,5 +720,63 @@ async fn until_given_up(mut end: watch::Receiver<bool>) {
     let at_once = told && *end.borrow();
     if !at_once {
         sleep(STREAM_LINGER).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether the reader would go on now.
+    async fn goes_on(
+        reported: u64,
+        progress: &mut watch::Receiver<Flow>,
+        end: &mut watch::Receiver<bool>,
+    ) -> bool {
+        timeout(
+            Duration::from_millis(20),
+            may_report(reported, progress, end),
+        )
+        .await
+        .unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn a_question_waits_until_the_answers_have_left() {
+        let (handle, mut task) = stream_pair(&Arc::new(Counters::default()));
+        let mut progress = task.flow.subscribe();
+        assert!(goes_on(0, &mut progress, &mut task.end).await);
+        // The daemon has not dealt with the first one yet.
+        assert!(!goes_on(1, &mut progress, &mut task.end).await);
+        assert_eq!(handle.send(vec![0; WRITE_LOW]), Queued::Yes);
+        handle.handled();
+        // It has, and the answer waits.
+        assert!(!goes_on(1, &mut progress, &mut task.end).await);
+        task.flow.send_modify(|flow| flow.waiting = WRITE_LOW);
+        assert!(goes_on(1, &mut progress, &mut task.end).await);
+        // Where nothing is sent any more, nobody waits for it.
+        assert_eq!(handle.send(vec![0; WRITE_LOW]), Queued::Yes);
+        assert!(!goes_on(1, &mut progress, &mut task.end).await);
+        task.flow.send_modify(|flow| flow.ended = true);
+        assert!(goes_on(1, &mut progress, &mut task.end).await);
+        // A stream the daemon closed ends the waiting.
+        drop(handle);
+        assert!(!may_report(9, &mut progress, &mut task.end).await);
+    }
+
+    #[test]
+    fn what_waits_is_counted_in_bytes() {
+        let counters = Arc::new(Counters::default());
+        let (handle, task) = stream_pair(&counters);
+        // Far more frames than would fit if each could be a large one.
+        for _ in 0..2_000 {
+            assert_eq!(handle.send(vec![0; 100]), Queued::Yes);
+        }
+        assert_eq!(counters.slow(), 0);
+        assert_eq!(handle.send(vec![0; MAX_WAITING]), Queued::Full);
+        assert_eq!(counters.slow(), 1);
+        drop(task);
+        assert_eq!(handle.send(vec![0; 100]), Queued::Broken);
+        assert_eq!(counters.slow(), 1);
     }
 }
