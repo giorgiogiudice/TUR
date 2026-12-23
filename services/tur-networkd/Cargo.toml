@@ -18,6 +18,9 @@ publish = false
 tur-core = { path = "../../crates/tur-core" }
 # Everything a node decides. This program only does what it says.
 tur-network = { path = "../tur-network" }
+# The ledger of names: what a witness and a follower decide. Used only if the
+# daemon is started with `--names-ledger`. It brings no other new dependency.
+tur-names = { path = "../tur-names" }
 # The transport: QUIC connections dialled by Ed25519 key, with hole punching
 # and relays. Pinned exactly, because its interface is used in detail. Without
 # the default features there is no metrics, no port mapping and no post-quantum

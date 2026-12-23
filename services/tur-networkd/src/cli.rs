@@ -20,8 +20,15 @@ use tur_network::hosting::MAX_COPIES;
 use tur_network::record::Ability;
 use tur_network::trust::Role;
 
+use crate::cli_names;
+pub use crate::cli_names::{
+    ContactAddArgs, ContactCommand, ContactRemoveArgs, HistoryArgs, NameArgs, NamesCommand,
+    OffersArgs, SubmitArgs, WaitArgs,
+};
 use crate::client::Client;
-use crate::config::{Config, default_control, default_state_dir};
+use crate::config::{
+    Config, DEFAULT_MAX_STALE, NamesConfig, default_control, default_state_dir,
+};
 use crate::control::{
     self, Call, DEFAULT_MESSAGES, DEFAULT_MINUTES, MAX_MINUTES, MAX_RETURNED_MESSAGES, Nothing,
 };
@@ -32,7 +39,7 @@ const FAILURE: u8 = 1;
 const USAGE: u8 = 2;
 
 /// How often to ask whether an operation has ended.
-const POLL: Duration = Duration::from_millis(300);
+pub(crate) const POLL: Duration = Duration::from_millis(300);
 
 /// The command line.
 #[derive(Debug, Parser)]
@@ -97,6 +104,12 @@ pub enum Command {
         /// What to do
         #[command(subcommand)]
         command: SiteCommand,
+    },
+    /// Names on a ledger: who owns them and which sites they show
+    Names {
+        /// What to do
+        #[command(subcommand)]
+        command: NamesCommand,
     },
     /// What is stored on this computer
     Store {
@@ -177,6 +190,22 @@ pub struct RunArgs {
     /// loopback address, such as 127.0.0.1:8088 [default: no gateway]
     #[arg(long, value_name = "ADDRESS")]
     pub gateway: Option<SocketAddr>,
+    /// Follow the ledger of names with this genesis document [default: no
+    /// names]
+    #[arg(long, value_name = "GENESIS_FILE")]
+    pub names_ledger: Option<PathBuf>,
+    /// Be a witness of the ledger, and let every node connect for that. This
+    /// node has to be in the genesis document
+    #[arg(long, requires = "names_ledger")]
+    pub names_witness: bool,
+    /// The address of a witness, NODE@ADDRESS, to add to those that are saved.
+    /// Can be given several times
+    #[arg(long, value_name = "CONTACT", requires = "names_ledger")]
+    pub names_contact: Vec<String>,
+    /// For how many seconds after the witnesses last confirmed it browsers are
+    /// shown what a name shows [default: 600]
+    #[arg(long, value_name = "SECONDS", requires = "names_ledger")]
+    pub names_max_stale: Option<u64>,
     /// A PEM file with certificates to accept for relays, in addition to those
     /// of the public authorities. For a relay with a certificate of its own
     #[arg(long, value_name = "FILE")]
@@ -513,6 +542,12 @@ fn run_daemon(arguments: RunArgs, control: PathBuf) -> Result<(), Failure> {
     config.allow_loopback = arguments.allow_loopback;
     config.allow_root = arguments.allow_root;
     config.verbose_ids = arguments.verbose_ids;
+    config.names = arguments.names_ledger.map(|ledger| NamesConfig {
+        ledger,
+        witness: arguments.names_witness,
+        contacts: arguments.names_contact,
+        max_stale: arguments.names_max_stale.unwrap_or(DEFAULT_MAX_STALE),
+    });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -613,6 +648,7 @@ fn ask(
         }
         Command::Hosting { command } => hosting(command, client, out),
         Command::Site { command } => site(command, client, out),
+        Command::Names { command } => cli_names::ask(command, client, out),
         Command::Store {
             command: StoreCommand::Status(output),
         } => {
@@ -888,7 +924,7 @@ fn argument_or_input(argument: String) -> Result<String, Failure> {
     Ok(text)
 }
 
-fn show<T: DeserializeOwned>(
+pub(crate) fn show<T: DeserializeOwned>(
     out: &mut impl Write,
     output: OutputArgs,
     value: Value,
@@ -901,18 +937,18 @@ fn show<T: DeserializeOwned>(
     print(out, &text(result))
 }
 
-fn read<T: DeserializeOwned>(value: Value) -> Result<T, Failure> {
+pub(crate) fn read<T: DeserializeOwned>(value: Value) -> Result<T, Failure> {
     serde_json::from_value(value).map_err(|error| Failure::new(ShellCode::Internal, error))
 }
 
-fn print(out: &mut impl Write, text: &str) -> Result<(), Failure> {
+pub(crate) fn print(out: &mut impl Write, text: &str) -> Result<(), Failure> {
     out.write_all(text.as_bytes())
         .and_then(|()| out.flush())
         .map_err(|error| Failure::new(ShellCode::Internal, error))
 }
 
 /// A text another person chose, without anything a terminal would act on.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars()
         .map(|character| {
             if character.is_control() && character != '\n' {
@@ -1277,6 +1313,13 @@ mod tests {
             "--relay-ca",
             "/r.pem",
             "--allow-loopback",
+            "--names-ledger",
+            "/g.json",
+            "--names-witness",
+            "--names-contact",
+            "a@192.0.2.7:1",
+            "--names-contact",
+            "b@192.0.2.8:1",
         ])
         .expect("understood");
         assert_eq!(cli.control, Some(PathBuf::from("/c/control.sock")));
@@ -1288,6 +1331,10 @@ mod tests {
         assert_eq!(arguments.gateway, "127.0.0.1:8088".parse().ok());
         assert_eq!(arguments.relay_ca, Some(PathBuf::from("/r.pem")));
         assert!(arguments.allow_loopback);
+        assert_eq!(arguments.names_ledger, Some(PathBuf::from("/g.json")));
+        assert!(arguments.names_witness);
+        assert_eq!(arguments.names_contact.len(), 2);
+        assert_eq!(arguments.names_max_stale, None);
         assert!(!arguments.allow_root);
         assert!(!arguments.verbose_ids);
     }
@@ -1303,6 +1350,11 @@ mod tests {
             vec!["tur-networkd", "run", "--gateway", "8088"],
             vec!["tur-networkd", "peer", "set", "x", "--abilities", "root"],
             vec!["tur-networkd", "hosting", "set", "--on", "--off"],
+            vec!["tur-networkd", "run", "--names-witness"],
+            vec!["tur-networkd", "run", "--names-contact", "x"],
+            vec!["tur-networkd", "run", "--names-max-stale", "5"],
+            vec!["tur-networkd", "names", "contact"],
+            vec!["tur-networkd", "names", "resolve"],
             vec!["tur-networkd", "site", "publish", "/a"],
             vec!["tur-networkd", "site", "replicate", "x", "--copies", "33"],
         ] {

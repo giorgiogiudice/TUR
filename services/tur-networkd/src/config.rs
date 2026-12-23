@@ -38,9 +38,43 @@ pub struct Config {
     pub verbose_ids: bool,
     /// What this node calls itself when it pairs. The other person sees it.
     pub label: String,
+    /// The ledger of names to follow. Without it, nothing of that runs.
+    pub names: Option<NamesConfig>,
     /// What only tests change.
     #[doc(hidden)]
     pub testing: Testing,
+}
+
+/// How long a name is served in the browser after the witnesses last confirmed
+/// what is known here, in seconds, unless the person says otherwise.
+pub const DEFAULT_MAX_STALE: u64 = 600;
+
+/// The ledger of names this computer follows. See [`crate::names`].
+#[derive(Debug, Clone)]
+pub struct NamesConfig {
+    /// The file with the genesis document.
+    pub ledger: PathBuf,
+    /// Whether to be a witness. The key of this node has to be in the genesis
+    /// document.
+    pub witness: bool,
+    /// Addresses of witnesses to add to those that are saved, in the form of
+    /// [`crate::names::contacts::Contact`].
+    pub contacts: Vec<String>,
+    /// How many seconds after the last confirmation the gateway still serves
+    /// a name.
+    pub max_stale: u64,
+}
+
+impl NamesConfig {
+    /// Follows the ledger with this genesis document and does nothing else.
+    pub fn new(ledger: PathBuf) -> NamesConfig {
+        NamesConfig {
+            ledger,
+            witness: false,
+            contacts: Vec::new(),
+            max_stale: DEFAULT_MAX_STALE,
+        }
+    }
 }
 
 /// What only tests change. No argument and no setting leads here.
@@ -69,6 +103,7 @@ impl Config {
             allow_root: false,
             verbose_ids: false,
             label: String::new(),
+            names: None,
             testing: Testing::default(),
         }
     }
@@ -188,6 +223,7 @@ mod tests {
         assert!(!config.allow_root);
         assert!(config.gateway.is_none());
         assert!(config.relay_ca.is_none());
+        assert!(config.names.is_none());
         assert!(!config.testing.relay_only);
         assert!(config.testing.relay_tls.is_none());
     }

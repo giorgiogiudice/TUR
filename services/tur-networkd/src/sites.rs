@@ -637,17 +637,48 @@ pub fn describe_store(
     })
 }
 
+/// A site the gateway may show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Readable {
+    /// The tree manifest of the newest version.
+    pub root: ContentId,
+    /// The last number that was withdrawn; zero if none was.
+    pub withdrawn: u64,
+    /// The signed records that are held, oldest first. A name can show one of
+    /// them instead of the newest. Its content may be gone.
+    pub records: Vec<Envelope>,
+}
+
+impl Readable {
+    /// The tree manifest of the version with this number and this record, if
+    /// the record is here and was not withdrawn. Whether the content is here is
+    /// for the store to say.
+    pub fn version(&self, seq: u64, record: &ContentId, now: u64) -> Option<ContentId> {
+        if seq <= self.withdrawn {
+            return None;
+        }
+        let envelope = self.records.iter().rev().find(|one| one.id() == *record)?;
+        let record = SiteRecord::open(envelope, now).ok()?;
+        (record.seq == seq).then_some(record.root)
+    }
+}
+
 /// What the gateway may show: the newest version of each site that the person
 /// published, fetched or imported here and that was not withdrawn. The node
 /// pins a version only when all of it is here. What is kept only for others
 /// is not among it.
-pub fn browsable(book: &SiteBook, pins: &Pins) -> BTreeMap<SiteId, ContentId> {
+pub fn browsable(book: &SiteBook, pins: &Pins) -> BTreeMap<SiteId, Readable> {
     pins.iter()
         .filter(|pin| !matches!(pin.reason, PinReason::Hosted { .. }))
         .filter_map(|pin| {
             let site = pin.reason.site();
             let (record, _) = book.current(&site)?;
-            (record.root == pin.root).then_some((site, pin.root))
+            let readable = || Readable {
+                root: pin.root,
+                withdrawn: book.withdrawn_up_to(&site),
+                records: book.history(&site),
+            };
+            (record.root == pin.root).then(|| (site, readable()))
         })
         .collect()
 }
@@ -841,7 +872,26 @@ mod tests {
         book.withdraw(&withdrawal, NOW).expect("withdrawn");
 
         let expected = BTreeMap::from([(site(1), newest), (site(2), fetched)]);
-        assert_eq!(browsable(&book, &pins), expected);
+        let readable = browsable(&book, &pins);
+        let roots: BTreeMap<SiteId, ContentId> = readable
+            .iter()
+            .map(|(site, readable)| (*site, readable.root))
+            .collect();
+        assert_eq!(roots, expected);
+
+        // An older version is found by its number and its record together.
+        let first = &readable[&site(1)];
+        let records = book.history(&site(1));
+        assert_eq!(first.version(2, &records[1].id(), NOW), Some(newest));
+        assert!(first.version(1, &records[0].id(), NOW).is_some());
+        assert_eq!(first.version(1, &records[1].id(), NOW), None);
+        assert_eq!(first.version(3, &newest, NOW), None);
+        let withdrawn = Readable {
+            withdrawn: 1,
+            ..first.clone()
+        };
+        assert_eq!(withdrawn.version(1, &records[0].id(), NOW), None);
+        assert!(withdrawn.version(2, &records[1].id(), NOW).is_some());
         let shown = describe_store(&store, &book, &pins).expect("read");
         assert_eq!(shown.pins.len(), 4);
         assert_eq!(shown.pins.iter().filter(|pin| pin.withdrawn).count(), 1);

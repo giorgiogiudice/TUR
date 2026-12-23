@@ -49,6 +49,17 @@
 //! | `site_import` | [`SiteImport`] | [`Operation`] |
 //! | `store` | – | [`Store`] |
 //! | `operations` | – | [`Operations`] |
+//! | `names_status` | – | [`NamesStatus`](crate::control_names::NamesStatus) |
+//! | `names_resolve` | [`NameOnly`] | [`Resolved`](crate::control_names::Resolved) |
+//! | `names_show` | [`NameOnly`] | [`Shown`](crate::control_names::Shown) |
+//! | `names_history` | [`AskHistory`] | [`NameHistory`](crate::control_names::NameHistory) |
+//! | `names_submit` | [`SubmitName`] | [`Decision`](crate::control_names::Decision) |
+//! | `names_wait` | [`AskOperation`] | [`Decision`](crate::control_names::Decision) |
+//! | `names_tracked` | – | [`TrackedList`](crate::control_names::TrackedList) |
+//! | `names_offers` | [`AskOffers`] | [`Offers`](crate::control_names::Offers) |
+//! | `names_contacts` | – | [`ContactList`](crate::control_names::ContactList) |
+//! | `names_contact_add` | [`AddContact`] | [`ContactList`](crate::control_names::ContactList) |
+//! | `names_contact_remove` | [`RemoveContact`] | [`ContactList`](crate::control_names::ContactList) |
 //! | `subscribe` | – | [`Nothing`], then lines of the form [`EventLine`] |
 //! | `shutdown` | – | [`Nothing`], then the daemon stops |
 //!
@@ -76,6 +87,13 @@
 //! when it ends. The daemon answers other requests meanwhile. An operation is
 //! remembered until the daemon stops or [`MAX_OPERATIONS`] newer ones exist.
 //!
+//! # Names
+//!
+//! The methods that begin with `names_` are described in
+//! [`crate::control_names`]. `names_submit` and `names_wait` answer at once with
+//! what is known; `names_wait` does not wait, the client asks again. They work
+//! while participation is switched off, from what is on the disk.
+//!
 //! # Sites
 //!
 //! Where a site is asked for, its identifier or its name on this computer can
@@ -98,6 +116,9 @@ use tur_network::record::Ability;
 use tur_network::trust::Role;
 use tur_network::{ContentId, NodeId, SiteId};
 
+use crate::control_names::{
+    AddContact, AskHistory, AskOffers, AskOperation, NameOnly, RemoveContact, SubmitName,
+};
 use crate::errors::{Failure, ShellCode};
 
 /// The version of the protocol.
@@ -284,6 +305,28 @@ pub enum Call {
     Store(Nothing),
     /// List the work that takes a while.
     Operations(Nothing),
+    /// How the ledger of names is.
+    NamesStatus(Nothing),
+    /// What a name shows.
+    NamesResolve(NameOnly),
+    /// Everything about a name but its history.
+    NamesShow(NameOnly),
+    /// What happened to a name.
+    NamesHistory(AskHistory),
+    /// Hand in an operation that was signed elsewhere.
+    NamesSubmit(SubmitName),
+    /// What became of an operation, as far as it is known now.
+    NamesWait(AskOperation),
+    /// The operations that are not decided.
+    NamesTracked(Nothing),
+    /// The names that are offered to somebody.
+    NamesOffers(AskOffers),
+    /// The addresses of witnesses.
+    NamesContacts(Nothing),
+    /// Add the address of a witness, or replace it.
+    NamesContactAdd(AddContact),
+    /// Forget the address of a witness.
+    NamesContactRemove(RemoveContact),
     /// Be told what happens.
     Subscribe(Nothing),
     /// Stop the daemon.
@@ -1073,6 +1116,35 @@ mod tests {
                 clear: true,
                 limit: Some(3),
             }),
+            Call::NamesStatus(Nothing {}),
+            Call::NamesResolve(NameOnly {
+                name: "a.alt".to_owned(),
+            }),
+            Call::NamesShow(NameOnly {
+                name: "a.alt".to_owned(),
+            }),
+            Call::NamesHistory(AskHistory {
+                name: "a.alt".to_owned(),
+                skip: 2,
+                limit: Some(3),
+            }),
+            Call::NamesSubmit(SubmitName {
+                operation: "{\n\"v\":1}".to_owned(),
+            }),
+            Call::NamesWait(AskOperation {
+                operation: "x".to_owned(),
+            }),
+            Call::NamesTracked(Nothing {}),
+            Call::NamesOffers(AskOffers {
+                key: "x".to_owned(),
+            }),
+            Call::NamesContacts(Nothing {}),
+            Call::NamesContactAdd(AddContact {
+                contact: "x@192.0.2.7:1".to_owned(),
+            }),
+            Call::NamesContactRemove(RemoveContact {
+                node: "x".to_owned(),
+            }),
             Call::Subscribe(Nothing {}),
             Call::Shutdown(Nothing {}),
         ]
@@ -1171,5 +1243,10 @@ mod tests {
             body: "private".to_owned(),
         };
         assert!(!format!("{send:?}").contains("private"));
+        // A registration nobody has seen yet, with its salt.
+        let submit = SubmitName {
+            operation: "private".to_owned(),
+        };
+        assert!(!format!("{submit:?}").contains("private"));
     }
 }

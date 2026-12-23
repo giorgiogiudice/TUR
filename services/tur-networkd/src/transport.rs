@@ -39,6 +39,7 @@ use rustls_pki_types::pem::{Error as PemError, PemObject};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::timeout;
+use tur_names::wire::PROTOCOL as LEDGER_ALPN;
 use tur_network::NodeId;
 use tur_network::record::AddrHint;
 
@@ -46,6 +47,8 @@ use crate::address;
 use crate::config::Config;
 use crate::errors::{Failure, ShellCode};
 use crate::links::LinkEvent;
+use crate::names::Names;
+use crate::names::link::{Dialler, LinkEvent as LedgerEvent};
 
 /// The name of the protocol in the handshake.
 pub const ALPN: &[u8] = b"tur/1";
@@ -82,7 +85,11 @@ pub struct Transport {
 
 impl Transport {
     /// Opens the socket and starts to accept connections, which are reported
-    /// with `generation`.
+    /// with `generation`. If there is a ledger of names, its task is told that
+    /// the socket is open. If this node is a witness of it, connections of the
+    /// ledger protocol are accepted as well, and go to that task and never to
+    /// `events`. If it is not, that protocol is not offered, so an attempt
+    /// already fails in the handshake.
     ///
     /// # Errors
     ///
@@ -93,6 +100,7 @@ impl Transport {
         key: SecretKey,
         generation: u64,
         events: mpsc::Sender<LinkEvent>,
+        names: Option<&Names>,
     ) -> Result<Transport, Failure> {
         let relays = parse_relays(relays)?;
         let mode = if relays.is_empty() {
@@ -100,9 +108,14 @@ impl Transport {
         } else {
             RelayMode::custom(relays.clone())
         };
+        let ledger = names.filter(|names| names.accepts());
+        let mut alpns = vec![ALPN.to_vec()];
+        if ledger.is_some() {
+            alpns.push(LEDGER_ALPN.as_bytes().to_vec());
+        }
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(key)
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(alpns)
             .relay_mode(mode)
             .dns_resolver(resolver())
             .portmapper_config(PortmapperConfig::Disabled)
@@ -126,8 +139,24 @@ impl Transport {
             .await
             .map_err(|_| Failure::new(ShellCode::BindFailed, "it took too long"))?
             .map_err(|error| Failure::new(ShellCode::BindFailed, error))?;
+        if let Some(names) = names {
+            // Before anything is accepted, so that the task knows this binding
+            // when the first connection is reported.
+            let dialler = Dialler {
+                endpoint: endpoint.clone(),
+                generation,
+                relays: relays.clone(),
+                allow_loopback: config.allow_loopback,
+            };
+            let _ = names.events().send(LedgerEvent::Opened(dialler)).await;
+        }
         let mut tasks: JoinSet<()> = JoinSet::new();
-        tasks.spawn(accept(endpoint.clone(), generation, events.clone()));
+        tasks.spawn(accept(
+            endpoint.clone(),
+            generation,
+            events.clone(),
+            ledger.map(|names| names.events().clone()),
+        ));
         tasks.spawn(watch_addresses(
             endpoint.watch_addr(),
             generation,
@@ -238,8 +267,14 @@ fn quic_config() -> QuicTransportConfig {
         .build()
 }
 
-/// Accepts connections until the endpoint is closed.
-async fn accept(endpoint: Endpoint, generation: u64, events: mpsc::Sender<LinkEvent>) {
+/// Accepts connections until the endpoint is closed. Where one goes is decided
+/// by the protocol both sides agreed on in the handshake.
+async fn accept(
+    endpoint: Endpoint,
+    generation: u64,
+    events: mpsc::Sender<LinkEvent>,
+    ledger: Option<mpsc::Sender<LedgerEvent>>,
+) {
     let mut handshakes: JoinSet<()> = JoinSet::new();
     while let Some(incoming) = endpoint.accept().await {
         while handshakes.try_join_next().is_some() {}
@@ -248,13 +283,25 @@ async fn accept(endpoint: Endpoint, generation: u64, events: mpsc::Sender<LinkEv
             continue;
         }
         let events = events.clone();
+        let ledger = ledger.clone();
         handshakes.spawn(async move {
-            if let Ok(Ok(connection)) = timeout(CONNECT_TIMEOUT, incoming).await {
+            let Ok(Ok(connection)) = timeout(CONNECT_TIMEOUT, incoming).await else {
+                return;
+            };
+            if connection.alpn() == ALPN {
                 let event = LinkEvent::Accepted {
                     generation,
                     connection,
                 };
                 let _ = events.send(event).await;
+            } else if connection.alpn() == LEDGER_ALPN.as_bytes()
+                && let Some(ledger) = ledger
+            {
+                let event = LedgerEvent::Accepted {
+                    generation,
+                    connection,
+                };
+                let _ = ledger.send(event).await;
             }
         });
     }

@@ -467,7 +467,7 @@ async fn join_all(tasks: &mut JoinSet<()>) {
 
 /// Why a connection ended. The text the other node can send along is left out:
 /// this goes to the log.
-fn describe(error: &ConnectionError) -> String {
+pub(crate) fn describe(error: &ConnectionError) -> String {
     match error {
         ConnectionError::ApplicationClosed(close) => {
             format!("closed by the other node, code {}", close.error_code)

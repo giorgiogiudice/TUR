@@ -22,6 +22,9 @@
 //!   servers. See [`transport`].
 //! * **It logs no secret and no message.** The kinds of values that can be in a
 //!   log line leave no room for one. See [`log`].
+//! * **It follows no ledger of names unless it is told to**, and it accepts
+//!   connections of strangers only as a witness of one. It never has the key of
+//!   a person who owns a name. See [`names`].
 //! * **It does not run as root**, except with a switch that is there for tests
 //!   in network namespaces. See [`config::refuse_root`].
 //!
@@ -33,17 +36,21 @@
 //! ([`transport`]), one for each client of the control socket
 //! ([`control_server`]). Long work on files, such as publishing a directory,
 //! is done in threads of its own ([`sites`], [`store`]), and the gateway reads
-//! the store without asking the node ([`gateway`]). The actions the node
-//! answers with are carried out in their order before the next event is looked at, so a change of the state is
-//! on disk before anything that follows from it is sent.
+//! the store without asking the node ([`gateway`]). The ledger of names has a
+//! task of its own, which shares the socket and nothing else ([`names`]). The
+//! actions the node answers with are carried out in their order before the next
+//! event is looked at, so a change of the state is on disk before anything that
+//! follows from it is sent.
 
 #![forbid(unsafe_code)]
 
 pub mod address;
 pub mod cli;
+mod cli_names;
 pub mod client;
 pub mod config;
 pub mod control;
+pub mod control_names;
 pub mod control_server;
 pub mod core_glue;
 pub mod daemon;
@@ -52,6 +59,7 @@ pub mod gateway;
 pub mod links;
 pub mod log;
 pub mod mailbox;
+pub mod names;
 pub mod notices;
 pub mod sites;
 pub mod store;

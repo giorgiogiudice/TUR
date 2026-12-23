@@ -3620,6 +3620,18 @@ name = "tur-core"
 version = "0.1.0"
 
 [[package]]
+name = "tur-names"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ring",
+ "serde",
+ "serde_json",
+ "tur-core",
+ "tur-network",
+]
+
+[[package]]
 name = "tur-network"
 version = "0.1.0"
 dependencies = [
@@ -3646,6 +3658,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tur-core",
+ "tur-names",
  "tur-network",
 ]
 

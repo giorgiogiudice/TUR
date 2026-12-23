@@ -18,10 +18,29 @@
 //! would then read what the gateway answers, because for the browser it is
 //! still the same origin. The browser sends the name it believes to be talking
 //! to in the `Host` line, and a page cannot change that. So **the check of the
-//! host name (`site_of` below) is what keeps other pages out**: the name has to
-//! be exactly the identifier of a site and `.localhost`, and a port, if there
+//! host name (`subject_of` below) is what keeps other pages out**: the name has to
+//! be exactly the identifier of a site, or a name of the ledger (see below),
+//! and `.localhost`, and a port, if there
 //! is one, has to be the port of the gateway. No page of somebody else has
 //! such a name.
+//!
+//! # By name
+//!
+//! If the daemon follows a ledger of names, `http://<name>.localhost:<port>/`
+//! shows the site the name shows. A name has two labels or more and a site
+//! identifier is one, so there is no doubt which is meant; a name in which one
+//! label is the identifier of a site is refused. The ending `.localhost` is
+//! checked as before, so this opens nothing for the pages of others.
+//!
+//! What a name shows is asked anew for each request ([`Names::look_up`]). If the
+//! witnesses have not confirmed for too long what is known here, the answer is
+//! 503 and not the site it was: the name could be somebody else's by now. A
+//! name can show one version of a site. Then that one is served, or none.
+//! Nothing is fetched because of a request.
+//!
+//! **What this does not solve:** a browser keeps cookies and storage for an
+//! origin, and the origin is the name. After a name changed hands, the site of
+//! the new owner can read what the one of the old owner stored in this browser.
 //!
 //! Each site is an origin of its own, so sites are kept apart by the browser
 //! like any two web sites: they do not share cookies or storage and do not
@@ -32,12 +51,13 @@
 //! | not HTTP in the strict form described at `parse` below; no `Host` or several; a target that is not a path; a body; a path that is refused | 400 |
 //! | a version other than HTTP/1.1 | 505 |
 //! | a method other than `GET` and `HEAD` | 405 |
-//! | a `Host` that is not `<site id>.localhost`, or has another port | 421 |
+//! | a `Host` that is neither `<site id>.localhost` nor `<name>.localhost`, or has another port | 421 |
 //! | a head above 8 KiB or 50 lines | 431 |
 //! | a head that is not complete after 10 seconds | 408 |
-//! | a site that is not here, not the person's own copy, or withdrawn; a file that is not in it | 404 |
+//! | a site that is not here, not the person's own copy, or withdrawn; a file that is not in it; a name that shows nothing that is here | 404 |
+//! | a name, while it is not confirmed often enough what is known about names | 503 |
 //!
-//! After each of them but 404 the connection is closed. None of them has
+//! After each of them but 404 and 503 the connection is closed. None of them has
 //! anything of a site in it.
 //!
 //! # What is served
@@ -86,14 +106,18 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tur_names::Name;
 use tur_network::blobstore::{BlobStore, DirStore};
 use tur_network::content::{FileManifest, TreeManifest, media_type_for, validate_path};
 use tur_network::{ContentId, SiteId};
 
 use crate::errors::{Failure, ShellCode};
+use crate::log::{now_ms, utc};
+use crate::names::{LookUp, Names};
+use crate::sites::Readable;
 
-/// The sites that are served, each with its tree manifest.
-pub type Browsable = BTreeMap<SiteId, ContentId>;
+/// The sites that are served.
+pub type Browsable = BTreeMap<SiteId, Readable>;
 
 /// How many bytes the request line and the header lines may have together,
 /// with their line ends.
@@ -159,6 +183,7 @@ struct Shared {
     port: u16,
     directory: PathBuf,
     sites: watch::Receiver<Arc<Browsable>>,
+    names: Option<Names>,
 }
 
 impl Gateway {
@@ -183,12 +208,19 @@ impl Gateway {
     }
 
     /// Serves browsers until it is cancelled. `directory` is the state
-    /// directory, with the store in it.
-    pub async fn serve(self, directory: PathBuf, sites: watch::Receiver<Arc<Browsable>>) {
+    /// directory, with the store in it, and `names` the way to the ledger of
+    /// names, if there is one.
+    pub async fn serve(
+        self,
+        directory: PathBuf,
+        sites: watch::Receiver<Arc<Browsable>>,
+        names: Option<Names>,
+    ) {
         let shared = Arc::new(Shared {
             port: self.address.port(),
             directory,
             sites,
+            names,
         });
         let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let mut connections: JoinSet<()> = JoinSet::new();
@@ -226,6 +258,7 @@ enum Status {
     Misdirected,
     TooLarge,
     Damaged,
+    Unconfirmed,
     WrongVersion,
 }
 
@@ -243,6 +276,7 @@ impl Status {
             Status::Misdirected => "421 Misdirected Request",
             Status::TooLarge => "431 Request Header Fields Too Large",
             Status::Damaged => "500 Internal Server Error",
+            Status::Unconfirmed => "503 Service Unavailable",
             Status::WrongVersion => "505 HTTP Version Not Supported",
         }
     }
@@ -252,8 +286,8 @@ impl Status {
         match self {
             Status::NotFound => "This computer has no such site, or there is no such file in it.\n",
             Status::Misdirected => {
-                "The gateway answers only for http://<site identifier>.localhost with its own \
-                 port.\n"
+                "The gateway answers only for http://<site identifier>.localhost and \
+                 http://<name>.localhost with its own port.\n"
             }
             Status::Damaged => {
                 "The copy of this site on this computer is damaged. Fetch the site again.\n"
@@ -263,10 +297,42 @@ impl Status {
     }
 }
 
+/// An answer that is not a file, and what a person reads.
+#[derive(Debug)]
+struct Refusal {
+    status: Status,
+    message: String,
+}
+
+impl Refusal {
+    fn new(status: Status, failure: &Failure) -> Refusal {
+        Refusal {
+            status,
+            message: format!("{}\n{}\n", failure.message, failure.code),
+        }
+    }
+}
+
+impl From<Status> for Refusal {
+    fn from(status: Status) -> Refusal {
+        Refusal {
+            status,
+            message: status.message().to_owned(),
+        }
+    }
+}
+
+/// What a `Host` line names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Subject {
+    Site(SiteId),
+    Name(Name),
+}
+
 /// A request that can be answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Asked {
-    site: SiteId,
+    subject: Subject,
     /// `HEAD`: the answer has no body.
     head_only: bool,
     /// The path in the site, without the slash at the beginning. For a
@@ -386,10 +452,10 @@ fn parse(head: &[u8], port: u16) -> Result<Asked, Status> {
     let [host] = hosts.as_slice() else {
         return Err(Status::BadRequest);
     };
-    let site = site_of(host, port)?;
+    let subject = subject_of(host, port)?;
     let (path, directory) = path_of(target)?;
     Ok(Asked {
-        site,
+        subject,
         head_only,
         path,
         directory,
@@ -399,14 +465,17 @@ fn parse(head: &[u8], port: u16) -> Result<Asked, Status> {
     })
 }
 
-/// The site a `Host` line names.
+/// The site or the name in a `Host` line.
 ///
-/// The one form that is accepted is `<site id>.localhost`, and optionally `:`
+/// The forms that are accepted are `<site id>.localhost` and `<name>.localhost`
+/// with a name as the ledger writes it, and optionally `:`
 /// with the port of the gateway as it is usually written. Names have no upper
 /// or lower case in DNS, and browsers send them in lower case, which is also
 /// how an identifier is written; so the name is compared in lower case. A dot
 /// at the end, another ending, `localhost` alone and an address are refused.
-fn site_of(host: &str, port: u16) -> Result<SiteId, Status> {
+/// So is one label that is not a site, and a name with a label that is one,
+/// which nobody would tell apart from the site.
+fn subject_of(host: &str, port: u16) -> Result<Subject, Status> {
     let (name, given) = match host.split_once(':') {
         Some((name, given)) => (name, Some(given)),
         None => (host, None),
@@ -414,10 +483,18 @@ fn site_of(host: &str, port: u16) -> Result<SiteId, Status> {
     if given.is_some_and(|given| given != port.to_string()) {
         return Err(Status::Misdirected);
     }
-    name.to_ascii_lowercase()
+    let name = name.to_ascii_lowercase();
+    let subject = name
         .strip_suffix(".localhost")
-        .and_then(|label| label.parse::<SiteId>().ok())
-        .ok_or(Status::Misdirected)
+        .ok_or(Status::Misdirected)?;
+    if let Ok(site) = subject.parse::<SiteId>() {
+        return Ok(Subject::Site(site));
+    }
+    let name = Name::parse(subject).map_err(|_| Status::Misdirected)?;
+    if name.labels().any(|label| label.parse::<SiteId>().is_ok()) {
+        return Err(Status::Misdirected);
+    }
+    Ok(Subject::Name(name))
 }
 
 /// The path in the site that a target names, and whether it names a directory.
@@ -635,12 +712,26 @@ fn answer_head(status: Status, fields: &[(&str, &str)], close: bool) -> String {
 
 /// An answer without anything of a site. Returns whether it could be written.
 async fn refuse(stream: &mut TcpStream, status: Status, head_only: bool, close: bool) -> bool {
-    let message = status.message();
+    let refusal = Refusal::from(status);
+    explain(stream, &refusal, &[], head_only, close).await
+}
+
+/// As [`refuse`], with words and lines of its own.
+async fn explain(
+    stream: &mut TcpStream,
+    refusal: &Refusal,
+    lines: &[(&str, &str)],
+    head_only: bool,
+    close: bool,
+) -> bool {
+    let status = refusal.status;
+    let message = refusal.message.as_str();
     let length = message.len().to_string();
     let mut fields = vec![
         ("Content-Type", "text/plain; charset=utf-8"),
         ("Content-Length", length.as_str()),
     ];
+    fields.extend_from_slice(lines);
     if status == Status::MethodNotAllowed {
         fields.push(("Allow", "GET, HEAD"));
     }
@@ -661,35 +752,134 @@ async fn write(stream: &mut TcpStream, bytes: &[u8]) -> bool {
     true
 }
 
+/// The version of a site that a request is about.
+struct Place {
+    root: ContentId,
+    /// What to tell about the name, if one was asked for.
+    lines: Vec<(&'static str, String)>,
+}
+
+/// Finds the version of a site that a request is about.
+async fn find(subject: &Subject, shared: &Shared) -> Result<Place, Refusal> {
+    match subject {
+        Subject::Site(site) => {
+            let sites = shared.sites.borrow();
+            let readable = sites.get(site).ok_or(Status::NotFound)?;
+            Ok(Place {
+                root: readable.root,
+                lines: Vec::new(),
+            })
+        }
+        Subject::Name(name) => find_by_name(name, shared).await,
+    }
+}
+
+async fn find_by_name(name: &Name, shared: &Shared) -> Result<Place, Refusal> {
+    let Some(names) = &shared.names else {
+        return Err(Status::NotFound.into());
+    };
+    let found = names
+        .look_up(name.clone())
+        .await
+        .map_err(|failure| Refusal::new(Status::Unconfirmed, &failure))?;
+    let (target, epoch, as_of) = match found {
+        LookUp::Shows {
+            target,
+            epoch,
+            as_of,
+        } => (target, epoch, as_of),
+        LookUp::Stale { since } => {
+            let since = match since {
+                Some(since) => format!("the last time was at {}", utc(since)),
+                None => "not once since the daemon was started".to_owned(),
+            };
+            let failure = Failure::new(ShellCode::NamesStale, since);
+            return Err(Refusal::new(Status::Unconfirmed, &failure));
+        }
+        LookUp::Nothing(failure) => return Err(Refusal::new(Status::NotFound, &failure)),
+    };
+    let missing = |code: ShellCode, detail: String| {
+        Refusal::new(Status::NotFound, &Failure::new(code, detail))
+    };
+    let site = target.site;
+    let root = {
+        let sites = shared.sites.borrow();
+        let readable = sites
+            .get(&site)
+            .ok_or_else(|| missing(ShellCode::NamesSiteMissing, site.to_string()))?;
+        match target.pin {
+            None => Some(readable.root),
+            Some(pin) => readable.version(pin.seq, &pin.record_id, now_ms() / 1_000),
+        }
+    };
+    // The record of an older version can be here without its content.
+    let root = match (root, target.pin) {
+        (Some(root), Some(_)) => {
+            let there = read_store(&shared.directory, move |store| {
+                Ok(matches!(store.get(&root), Ok(Some(_))))
+            });
+            there.await?.then_some(root)
+        }
+        (root, _) => root,
+    };
+    let root = root.ok_or_else(|| {
+        let version = target.pin.map_or(0, |pin| pin.seq);
+        missing(
+            ShellCode::NamesVersionMissing,
+            format!("version {version} of {site}"),
+        )
+    })?;
+    Ok(Place {
+        root,
+        lines: vec![
+            ("TUR-Name", name.to_string()),
+            ("TUR-Site", site.to_string()),
+            ("TUR-Name-Epoch", epoch.to_string()),
+            ("TUR-Names-Verified-As-Of", as_of.to_string()),
+        ],
+    })
+}
+
 /// Answers a request. `false` if the connection is of no use any more.
 async fn answer(stream: &mut TcpStream, asked: &Asked, close: bool, shared: &Shared) -> bool {
-    let root = shared.sites.borrow().get(&asked.site).copied();
-    let found = match root {
-        Some(root) => {
-            let asked = asked.clone();
-            read_store(&shared.directory, move |store| {
-                look_up(store, &root, &asked)
-            })
-            .await
-        }
-        None => Err(Status::NotFound),
+    let place = match find(&asked.subject, shared).await {
+        Ok(place) => place,
+        Err(refusal) => return explain(stream, &refusal, &[], asked.head_only, close).await,
+    };
+    let lines: Vec<(&str, &str)> = place
+        .lines
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    let root = place.root;
+    let found = {
+        let asked = asked.clone();
+        read_store(&shared.directory, move |store| {
+            look_up(store, &root, &asked)
+        })
+        .await
     };
     let (id, manifest) = match found {
         Ok(Found::File { id, manifest }) => (id, manifest),
-        Ok(Found::Directory) => return redirect(stream, asked, close).await,
-        Err(status) => return refuse(stream, status, asked.head_only, close).await,
+        Ok(Found::Directory) => return redirect(stream, asked, &lines, close).await,
+        Err(status) => {
+            return explain(stream, &status.into(), &lines, asked.head_only, close).await;
+        }
     };
     let etag = format!("\"{id}\"");
     if is_known(&asked.if_none_match, &etag) {
-        let head = answer_head(Status::NotModified, &[("ETag", etag.as_str())], close);
+        let mut fields = vec![("ETag", etag.as_str())];
+        fields.extend_from_slice(&lines);
+        let head = answer_head(Status::NotModified, &fields, close);
         return write(stream, head.as_bytes()).await;
     }
     let length = manifest.size.to_string();
-    let fields = [
+    let mut fields = vec![
         ("Content-Type", content_type(&asked.path)),
         ("Content-Length", length.as_str()),
         ("ETag", etag.as_str()),
     ];
+    fields.extend_from_slice(&lines);
     let head = answer_head(Status::Fine, &fields, close);
     if asked.head_only {
         return write(stream, head.as_bytes()).await;
@@ -725,14 +915,20 @@ async fn answer(stream: &mut TcpStream, asked: &Asked, close: bool, shared: &Sha
 
 /// Sends the browser from `/a` to `/a/`, because the links in the page of a
 /// directory would lead to the wrong place otherwise.
-async fn redirect(stream: &mut TcpStream, asked: &Asked, close: bool) -> bool {
+async fn redirect(
+    stream: &mut TcpStream,
+    asked: &Asked,
+    lines: &[(&str, &str)],
+    close: bool,
+) -> bool {
     let (path, query) = match asked.target.split_once('?') {
         Some((path, query)) => (path, format!("?{query}")),
         None => (asked.target.as_str(), String::new()),
     };
     // It begins with one slash and not with two, so it stays on this site.
     let location = format!("{path}/{query}");
-    let fields = [("Location", location.as_str()), ("Content-Length", "0")];
+    let mut fields = vec![("Location", location.as_str()), ("Content-Length", "0")];
+    fields.extend_from_slice(lines);
     let head = answer_head(Status::Moved, &fields, close);
     write(stream, head.as_bytes()).await
 }
@@ -765,9 +961,9 @@ mod tests {
             .map(|asked| (asked.path, asked.directory))
     }
 
-    fn host(value: &str) -> Result<SiteId, Status> {
+    fn host(value: &str) -> Result<Subject, Status> {
         let host = format!("Host: {value}");
-        request("GET / HTTP/1.1", &[&host]).map(|asked| asked.site)
+        request("GET / HTTP/1.1", &[&host]).map(|asked| asked.subject)
     }
 
     #[test]
@@ -791,11 +987,12 @@ mod tests {
     #[test]
     fn the_host_is_exactly_a_site_and_localhost() {
         let id = site().to_string();
-        assert_eq!(host(&format!("{id}.localhost")), Ok(site()));
-        assert_eq!(host(&format!("{id}.localhost:{PORT}")), Ok(site()));
+        let good = Ok(Subject::Site(site()));
+        assert_eq!(host(&format!("{id}.localhost")), good);
+        assert_eq!(host(&format!("{id}.localhost:{PORT}")), good);
         // Names have no upper and lower case.
         let upper = id.to_ascii_uppercase();
-        assert_eq!(host(&format!("{upper}.LocalHost:{PORT}")), Ok(site()));
+        assert_eq!(host(&format!("{upper}.LocalHost:{PORT}")), good);
         for wrong in [
             String::new(),
             "localhost".to_owned(),
@@ -828,6 +1025,67 @@ mod tests {
         ] {
             assert_eq!(host(&wrong), Err(Status::Misdirected), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn a_name_has_two_labels_or_more() {
+        let id = site().to_string();
+        let node = "a".repeat(52);
+        let long = "a".repeat(63);
+        for name in [
+            "mycompany.ai".to_owned(),
+            "www.mycompany.tur.alt".to_owned(),
+            "a-b.c1".to_owned(),
+            // Base32, but not the identifier of a site.
+            format!("{node}.alt"),
+            format!("{}.alt", &id[1..]),
+            format!("{long}.alt"),
+        ] {
+            let expected = Name::parse(&name).expect("a name");
+            let expected = Ok(Subject::Name(expected));
+            assert_eq!(host(&format!("{name}.localhost")), expected, "{name}");
+            let with_port = format!("{name}.localhost:{PORT}");
+            assert_eq!(host(&with_port), expected, "{name}");
+            // As for a site: upper case is the same name.
+            let upper = format!("{}.LOCALHOST", name.to_ascii_uppercase());
+            assert_eq!(host(&upper), expected, "{name}");
+        }
+        for wrong in [
+            "mycompany.ai".to_owned(),
+            format!("mycompany.ai:{PORT}"),
+            "mycompany.localhost".to_owned(),
+            "mycompany.ai.localhost.".to_owned(),
+            format!("mycompany.ai.localhost.:{PORT}"),
+            "mycompany.ai..localhost".to_owned(),
+            ".mycompany.ai.localhost".to_owned(),
+            "mycompany..ai.localhost".to_owned(),
+            "mycompany.ai.localhost:80".to_owned(),
+            "mycompany.ai.localhost.example.com".to_owned(),
+            "mycompany.ailocalhost".to_owned(),
+            "xn--mycompany-9za.ai.localhost".to_owned(),
+            "mycompany.xn--p1ai.localhost".to_owned(),
+            "-mycompany.ai.localhost".to_owned(),
+            "mycompany-.ai.localhost".to_owned(),
+            "my_company.ai.localhost".to_owned(),
+            "my%63ompany.ai.localhost".to_owned(),
+            "mycomp\u{e4}ny.ai.localhost".to_owned(),
+            "user@mycompany.ai.localhost".to_owned(),
+            "mycompany.ai.localhost/".to_owned(),
+            format!("{long}a.alt.localhost"),
+            format!("{}.localhost", ["a"; 128].join(".")),
+            format!("{id}.alt.localhost"),
+            format!("www.{id}.alt.localhost"),
+        ] {
+            assert_eq!(host(&wrong), Err(Status::Misdirected), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_time_is_written_for_people() {
+        assert_eq!(utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(utc(951_782_399_999), "2000-02-28 23:59:59 UTC");
+        assert_eq!(utc(951_782_400_000), "2000-02-29 00:00:00 UTC");
+        assert_eq!(utc(1_798_761_599_000), "2026-12-31 23:59:59 UTC");
     }
 
     #[test]
@@ -1061,9 +1319,14 @@ mod tests {
         let address = "127.0.0.1:0".parse().expect("an address");
         let gateway = Gateway::bind(address).await.expect("bound");
         let address = gateway.address();
-        let (_, sites) = watch::channel(Arc::new(BTreeMap::from([(site(), root)])));
+        let readable = Readable {
+            root,
+            withdrawn: 0,
+            records: Vec::new(),
+        };
+        let (_, sites) = watch::channel(Arc::new(BTreeMap::from([(site(), readable)])));
         let mut tasks = JoinSet::new();
-        tasks.spawn(gateway.serve(scratch.path().to_path_buf(), sites));
+        tasks.spawn(gateway.serve(scratch.path().to_path_buf(), sites, None));
         (address, tasks, second)
     }
 
@@ -1141,9 +1404,22 @@ mod tests {
         text += &get(address, "GET", "/sub/", CLOSE);
         text += &get(address, "GET", "/", "");
         let answers = exchange(address, &text).await;
+        assert!(!answers.contains("TUR-Name"), "{answers}");
         assert_eq!(answers.matches("HTTP/1.1 200 OK").count(), 2, "{answers}");
         assert_eq!(answers.matches("HTTP/1.1 404 ").count(), 1, "{answers}");
         assert!(answers.ends_with("<p>sub"), "{answers}");
+    }
+
+    #[tokio::test]
+    async fn without_a_ledger_no_name_shows_anything() {
+        let scratch = Scratch::new("gateway-no-ledger");
+        let (address, _tasks, _) = start(&scratch).await;
+        let port = address.port();
+        let text = format!(
+            "GET / HTTP/1.1\r\nHost: mycompany.ai.localhost:{port}\r\n{CLOSE}\r\n"
+        );
+        let answer = exchange(address, &text).await;
+        assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
     }
 
     #[tokio::test]

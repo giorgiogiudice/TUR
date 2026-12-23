@@ -38,6 +38,12 @@
 //! beginning. Where a connection does take the place of another, the end of
 //! the old one is reported before the new one.
 //!
+//! # Names
+//!
+//! The ledger of names has a task of its own ([`crate::names`]). This one starts
+//! it, tells it when the socket opens and closes, and hands on what programs
+//! ask about names. Nothing else goes from one to the other.
+//!
 //! # When the disk does not cooperate
 //!
 //! The core has no way to be told that something could not be saved. The daemon
@@ -87,6 +93,7 @@ use crate::links::{
 };
 use crate::log::{Field, Level, Logger, now_ms};
 use crate::mailbox::{MAILBOX_FILE, Mailbox};
+use crate::names::{self, Answer, Ask, Names};
 use crate::notices::{self, Published};
 use crate::sites::{self, Finished, Notes, Operations, Package, Source};
 use crate::store::Blobs;
@@ -132,6 +139,18 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
     let identity = core_glue::load_identity(&config.state_dir)?;
     let state = core_glue::load_state(&config.state_dir, now_ms() / 1000)?;
     let mailbox = Mailbox::open(&config.state_dir)?;
+    let logger = Logger::new(config.verbose_ids);
+    let mut server: JoinSet<()> = JoinSet::new();
+    let names = match &config.names {
+        Some(settings) => {
+            // The key is read once more, because a key is never copied.
+            let secret = core_glue::load_identity(&config.state_dir)?.node;
+            let (names, work) = names::start(&config, settings, secret, logger)?;
+            server.spawn(work);
+            Some(names)
+        }
+        None => None,
+    };
     let socket = ControlSocket::bind(&config.control, uid)?;
 
     let gateway = match config.gateway {
@@ -141,7 +160,6 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
 
     let (events, mut reports) = mpsc::channel(EVENT_QUEUE);
     let (requests, mut calls) = mpsc::channel(REQUEST_QUEUE);
-    let mut server: JoinSet<()> = JoinSet::new();
     server.spawn(socket.serve(requests));
     // One for each piece of work that was begun, and that number is limited.
     let (work, mut results) = mpsc::unbounded_channel();
@@ -149,11 +167,12 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
     let browsable = watch::Sender::new(Arc::new(sites::browsable(&state.sites, &state.pins)));
     let gateway_address = gateway.as_ref().map(Gateway::address);
     if let Some(gateway) = gateway {
-        server.spawn(gateway.serve(config.state_dir.clone(), browsable.subscribe()));
+        let directory = config.state_dir.clone();
+        server.spawn(gateway.serve(directory, browsable.subscribe(), names.clone()));
     }
 
     let mut daemon = Daemon {
-        logger: Logger::new(config.verbose_ids),
+        logger,
         node: core_glue::new_node(
             identity.node,
             &config.label,
@@ -184,6 +203,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
         work,
         browsable,
         gateway: gateway_address,
+        names,
         subscribers: Vec::new(),
         mailbox,
         undelivered: VecDeque::new(),
@@ -296,6 +316,8 @@ struct Daemon {
     /// For the gateway.
     browsable: watch::Sender<Arc<Browsable>>,
     gateway: Option<SocketAddr>,
+    /// The way to the ledger of names.
+    names: Option<Names>,
     subscribers: Vec<mpsc::Sender<String>>,
     mailbox: Mailbox,
     /// Messages that could not be written to the mailbox yet.
@@ -571,8 +593,15 @@ impl Daemon {
         }
         let generation = self.next_number();
         let key = self.key.clone();
-        let bound =
-            Transport::bind(&self.config, &relays, key, generation, self.events.clone()).await;
+        let bound = Transport::bind(
+            &self.config,
+            &relays,
+            key,
+            generation,
+            self.events.clone(),
+            self.names.as_ref(),
+        )
+        .await;
         match bound {
             Ok(transport) => {
                 self.bind_failure = None;
@@ -602,6 +631,9 @@ impl Daemon {
             return;
         };
         self.drop_all_links(code);
+        if let Some(names) = &self.names {
+            names.close(FLUSH_TIMEOUT + TICK).await;
+        }
         let links = &mut self.link_tasks;
         let finish = async { while links.join_next().await.is_some() {} };
         let _ = timeout(FLUSH_TIMEOUT + TICK, finish).await;
@@ -1017,11 +1049,42 @@ impl Daemon {
             Call::Operations(_) => result(&control::Operations {
                 operations: self.operations.list(None, self.blobs.stored_by_node()),
             }),
+            Call::NamesStatus(_) => return self.ask_names(Ask::Status, reply),
+            Call::NamesResolve(parameters) => {
+                return self.ask_names(Ask::Resolve(parameters), reply);
+            }
+            Call::NamesShow(parameters) => return self.ask_names(Ask::Show(parameters), reply),
+            Call::NamesHistory(parameters) => {
+                return self.ask_names(Ask::History(parameters), reply);
+            }
+            Call::NamesSubmit(parameters) => return self.ask_names(Ask::Submit(parameters), reply),
+            Call::NamesWait(parameters) => return self.ask_names(Ask::Wait(parameters), reply),
+            Call::NamesTracked(_) => return self.ask_names(Ask::Tracked, reply),
+            Call::NamesOffers(parameters) => return self.ask_names(Ask::Offers(parameters), reply),
+            Call::NamesContacts(_) => return self.ask_names(Ask::Contacts, reply),
+            Call::NamesContactAdd(parameters) => {
+                return self.ask_names(Ask::ContactAdd(parameters), reply);
+            }
+            Call::NamesContactRemove(parameters) => {
+                return self.ask_names(Ask::ContactRemove(parameters), reply);
+            }
             Call::Revoke(parameters) => self.revoke(&parameters.node),
             Call::Send(parameters) => self.send(parameters),
             Call::Mailbox(parameters) => self.read_mailbox(parameters),
         };
         let _ = reply.send(answer);
+        None
+    }
+
+    /// Hands a question about names on. The answer comes from the other task,
+    /// so there is never anything to wait for here.
+    fn ask_names(&self, ask: Ask, reply: Answer) -> Option<oneshot::Receiver<()>> {
+        match &self.names {
+            Some(names) => names.ask(ask, reply),
+            None => {
+                let _ = reply.send(Err(ShellCode::NamesOff.into()));
+            }
+        }
         None
     }
 

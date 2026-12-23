@@ -3,17 +3,20 @@
 //! What can go wrong in the daemon and its command line.
 //!
 //! Conditions the core knows keep the core's codes
-//! ([`tur_network::NetworkCode`]). The conditions that exist only because
-//! there is a running program have the codes of [`ShellCode`]. The meaning of
-//! a released code never changes.
+//! ([`tur_network::NetworkCode`]), and what the ledger of names refuses keeps
+//! the codes of that library ([`tur_names::NamesCode`]). The conditions that
+//! exist only because there is a running program have the codes of
+//! [`ShellCode`]. The meaning of a released code never changes.
 
 use std::fmt;
 
+use tur_names::{NamesCode, NamesError};
 use tur_network::{NetworkCode, NetworkError};
 
 /// The codes of this program itself.
 ///
-/// `DAEMON` is about starting and listening, `CTRL` about the control socket.
+/// `DAEMON` is about starting and listening, `CTRL` about the control socket,
+/// `NAMES` about the ledger of names ([`crate::names`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellCode {
     /// Another daemon uses the same state directory.
@@ -40,13 +43,39 @@ pub enum ShellCode {
     SocketUnusable,
     /// The daemon is busy with something that has to end first.
     Busy,
+    /// The daemon was started without a ledger of names.
+    NamesOff,
+    /// The genesis document of the ledger cannot be read.
+    NamesLedgerUnusable,
+    /// The daemon was to be a witness and its key is not one.
+    NamesNotAWitness,
+    /// What a witness must not forget is damaged or missing.
+    NamesStateDamaged,
+    /// A text is not the address of a witness.
+    NamesContactInvalid,
+    /// There is no address of this witness here.
+    NamesContactUnknown,
+    /// Nothing is known here about an operation.
+    NamesOperationUnknown,
+    /// Whether an operation is recorded was not decided in time.
+    NamesUndecided,
+    /// It is too long ago that the witnesses confirmed what is here.
+    NamesStale,
+    /// A name shows no site.
+    NamesNoSite,
+    /// The site a name shows is not on this computer.
+    NamesSiteMissing,
+    /// The version a name shows is not on this computer.
+    NamesVersionMissing,
+    /// The witness could not write to the disk and stopped.
+    NamesWitnessStopped,
     /// Something that cannot happen did.
     Internal,
 }
 
 impl ShellCode {
     /// Every code, in the order of the declaration.
-    pub const ALL: [ShellCode; 13] = [
+    pub const ALL: [ShellCode; 26] = [
         ShellCode::AlreadyRunning,
         ShellCode::RunningAsRoot,
         ShellCode::IdentityMismatch,
@@ -59,6 +88,19 @@ impl ShellCode {
         ShellCode::Unavailable,
         ShellCode::SocketUnusable,
         ShellCode::Busy,
+        ShellCode::NamesOff,
+        ShellCode::NamesLedgerUnusable,
+        ShellCode::NamesNotAWitness,
+        ShellCode::NamesStateDamaged,
+        ShellCode::NamesContactInvalid,
+        ShellCode::NamesContactUnknown,
+        ShellCode::NamesOperationUnknown,
+        ShellCode::NamesUndecided,
+        ShellCode::NamesStale,
+        ShellCode::NamesNoSite,
+        ShellCode::NamesSiteMissing,
+        ShellCode::NamesVersionMissing,
+        ShellCode::NamesWitnessStopped,
         ShellCode::Internal,
     ];
 
@@ -78,6 +120,19 @@ impl ShellCode {
             ShellCode::SocketUnusable => "TUR-NETWORK-CTRL-003",
             ShellCode::Internal => "TUR-NETWORK-CTRL-004",
             ShellCode::Busy => "TUR-NETWORK-CTRL-005",
+            ShellCode::NamesOff => "TUR-NETWORK-NAMES-001",
+            ShellCode::NamesLedgerUnusable => "TUR-NETWORK-NAMES-002",
+            ShellCode::NamesNotAWitness => "TUR-NETWORK-NAMES-003",
+            ShellCode::NamesStateDamaged => "TUR-NETWORK-NAMES-004",
+            ShellCode::NamesContactInvalid => "TUR-NETWORK-NAMES-005",
+            ShellCode::NamesContactUnknown => "TUR-NETWORK-NAMES-006",
+            ShellCode::NamesOperationUnknown => "TUR-NETWORK-NAMES-007",
+            ShellCode::NamesUndecided => "TUR-NETWORK-NAMES-008",
+            ShellCode::NamesStale => "TUR-NETWORK-NAMES-009",
+            ShellCode::NamesNoSite => "TUR-NETWORK-NAMES-010",
+            ShellCode::NamesSiteMissing => "TUR-NETWORK-NAMES-011",
+            ShellCode::NamesVersionMissing => "TUR-NETWORK-NAMES-012",
+            ShellCode::NamesWitnessStopped => "TUR-NETWORK-NAMES-013",
         }
     }
 
@@ -125,6 +180,56 @@ impl ShellCode {
             ShellCode::Busy => {
                 "TUR Network is busy with something else. Try again when that is done."
             }
+            ShellCode::NamesOff => {
+                "This computer follows no ledger of names. Start the daemon with \
+                 --names-ledger and the genesis document of a ledger."
+            }
+            ShellCode::NamesLedgerUnusable => {
+                "The genesis document of the ledger cannot be read. Check the file given \
+                 with --names-ledger. Nothing was started."
+            }
+            ShellCode::NamesNotAWitness => {
+                "This computer is not a witness of this ledger: its node is not in the \
+                 genesis document. Start it without --names-witness. Nothing was started."
+            }
+            ShellCode::NamesStateDamaged => {
+                "What this witness has to remember is damaged, so it does not vote: it \
+                 could contradict itself. Nothing was started. Do not restore an old copy \
+                 and do not begin with an empty directory; start without --names-witness, \
+                 and tell whoever runs the ledger."
+            }
+            ShellCode::NamesContactInvalid => {
+                "This is not the address of a witness. It has the form NODE@ADDRESS, such \
+                 as the identifier of the node, @ and 192.0.2.7:4433; several addresses are \
+                 separated by commas."
+            }
+            ShellCode::NamesContactUnknown => "This computer has no address of that witness.",
+            ShellCode::NamesOperationUnknown => {
+                "This computer knows nothing about this operation. It remembers what was \
+                 submitted here since it was started. Submit the operation again: if it is \
+                 recorded already, you are told so at once."
+            }
+            ShellCode::NamesUndecided => {
+                "It is not decided yet what becomes of this operation. This computer goes \
+                 on trying."
+            }
+            ShellCode::NamesStale => {
+                "The witnesses have not confirmed for a while what this computer knows \
+                 about names, so the name could show something else by now. Check the \
+                 connection to the network and \"names status\"."
+            }
+            ShellCode::NamesNoSite => "This name shows no site.",
+            ShellCode::NamesSiteMissing => {
+                "The site this name shows is not on this computer. Fetch it with \"site fetch\"."
+            }
+            ShellCode::NamesVersionMissing => {
+                "This name shows one version of a site, and that version is not on this computer."
+            }
+            ShellCode::NamesWitnessStopped => {
+                "The witness on this computer could not save what it has to remember, so it \
+                 stopped voting. Make sure that there is room on the disk and start the \
+                 daemon again."
+            }
             ShellCode::Internal => "Something went wrong inside TUR Network. This is a bug.",
         }
     }
@@ -135,7 +240,7 @@ impl ShellCode {
 /// person and never to the log or to another node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    /// A code of [`ShellCode`] or [`NetworkCode`].
+    /// A code of [`ShellCode`], [`NetworkCode`] or [`NamesCode`].
     pub code: String,
     /// What happened and what can be done.
     pub message: String,
@@ -147,6 +252,15 @@ impl Failure {
         Failure {
             code: code.as_str().to_owned(),
             message: format!("{} ({detail})", code.message()),
+        }
+    }
+}
+
+impl From<ShellCode> for Failure {
+    fn from(code: ShellCode) -> Failure {
+        Failure {
+            code: code.as_str().to_owned(),
+            message: code.message().to_owned(),
         }
     }
 }
@@ -163,6 +277,24 @@ impl From<NetworkCode> for Failure {
 
 impl From<NetworkError> for Failure {
     fn from(error: NetworkError) -> Failure {
+        let mut failure = Failure::from(error.code);
+        failure.message.push_str(&format!(" ({})", error.detail));
+        failure
+    }
+}
+
+impl From<NamesCode> for Failure {
+    fn from(code: NamesCode) -> Failure {
+        let entry = code.entry();
+        Failure {
+            code: code.as_str().to_owned(),
+            message: format!("{} {}", entry.user_message, entry.recovery_action),
+        }
+    }
+}
+
+impl From<NamesError> for Failure {
+    fn from(error: NamesError) -> Failure {
         let mut failure = Failure::from(error.code);
         failure.message.push_str(&format!(" ({})", error.detail));
         failure
@@ -189,6 +321,7 @@ mod tests {
             let parsed = code.as_str().parse::<ErrorCode>().expect("a valid code");
             assert_eq!(parsed.family(), Family::Network);
             assert!(NetworkCode::from_text(code.as_str()).is_none(), "{code:?}");
+            assert!(NamesCode::from_text(code.as_str()).is_none(), "{code:?}");
             for other in &ShellCode::ALL[index + 1..] {
                 assert_ne!(code.as_str(), other.as_str());
             }
