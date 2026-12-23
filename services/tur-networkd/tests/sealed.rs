@@ -414,7 +414,10 @@ async fn a_sealed_site_outlives_its_publisher_on_hosts_that_cannot_read_it() {
     let status = status.to_string();
     for (what, bytes) in &hidden {
         for node in [&a, &b, &c, &e] {
-            assert!(!contains(log_of(node).as_bytes(), bytes), "a log has {what}");
+            assert!(
+                !contains(log_of(node).as_bytes(), bytes),
+                "a log has {what}"
+            );
         }
         // The title is told to the person here.
         let allowed = what == "the title";

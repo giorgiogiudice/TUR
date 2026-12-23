@@ -420,7 +420,10 @@ mod tests {
                 node,
                 can_fetch,
             });
-            assert!(text.contains("blob-fetch") && text.contains(words), "{text}");
+            assert!(
+                text.contains("blob-fetch") && text.contains(words),
+                "{text}"
+            );
         }
         let status = control::SealedStatus {
             epoch: Some(3),
