@@ -51,12 +51,13 @@ turns one computer's failure into everyone's fix.
 | F5 | **Android by translation first.** As with Windows, an Android application can run as an ordinary program with a native window, with no Android system underneath, and a full Android container is the fallback. Also: how much of Android needs no ARM translation at all? | 30 open-source applications under the Android Translation Layer; a census of native code across F-Droid; an Android container started in continuous integration. | Under 10% of the sample reach a usable first screen | Open (`exp-android`) |
 | F6 | **Driver synthesis.** Given only a recording of the conversation between a device and its Windows driver, an AI can write a working native Linux driver. TUR would learn a device once, from its Windows driver, and every TUR computer would then support it natively. | An invented device with a protocol that exists nowhere else; an engineer who sees only the recording writes the Linux driver; a hidden test suite scores it with values never recorded. | The blind driver fails the handshake or more than half the features | **Supported, first trial: 18 of 18** on an invented device ([report](reports/exp-drvsynth-1.md)); a harder round is proposed |
 | F9 | **Real Macs as the oracle for Mac-only applications.** Applications written only for the Mac (Objective-C or Swift, AppKit or SwiftUI) are out of re-hosting's reach. An AI-driven differential loop, with GitHub's macOS runners (Apple hardware) as the black-box oracle, extends Darling's AppKit far enough that a ladder of open-source Mac-only applications shows usable windows on Linux. Darling, unlike Wine, accepts AI-assisted contributions when a person answers for them. | About 430 probe observations of public Foundation, AppKit and SwiftUI behaviour, built once on macOS and run on macOS and under Darling; a ten-rung ladder from TUR's own hello-world window to small SwiftUI applications, built from source; at each cycle Darling with and without TUR's patch queue at the same commit. | After 12 fix cycles or 6 weeks, rung 2 (TUR's Objective-C form) shows no usable window with TUR's queue; or under 25% of the targeted differences are closed and verified; budget 400 macOS runner minutes | Planned (`exp-macfw`, [plan](reports/exp-macfw-0.md)); nothing run |
-| N1 | **Trust without a server: the protocol.** Three nodes pair by a ticket passed from person to person, exchange messages exactly once, and carry on after one of them leaves and returns. | The protocol core of TUR Network with whole nodes on a simulated network: no socket, no real clock, no randomness. | A message lost or delivered twice, or a node that nobody admitted being served | **Supported on a simulated network only**: all 11 whole-node tests passed in CI (run 51214114849, commit 2b914c3). Recorded here after that run; what it does not show is [below](#tur-network-computers-that-already-trust-each-other) |
-| N2 | **The same over a real transport.** Three daemons on one machine do what N1 does over real QUIC connections, each side authenticated by its node key, with no relay and no discovery service. | Three processes on the loopback interface of one CI runner; every contact they make is recorded. | It needs any server outside the three processes | Open (`exp-network`); not yet measured |
-| N3 | **Home routers.** Two nodes behind different routers that keep port numbers reach each other directly. A node behind a router that randomises them falls back to our own relay and still works. A direct connection that is up survives the relay being stopped. A node that restarts is reconnected without anybody doing anything. | Network namespaces on one CI runner, with address-translating routers of both kinds and a relay of our own; three runs. | No direct path in the port-preserving case in 3 of 3 runs: the choice of transport is reopened. Any contact with a server the test did not start makes the result void | Open (`exp-network`); not yet measured |
-| N4 | **A site outlives its publisher.** A site published on one node and held by three hosts is fetched and verified from its identifier alone, by a node that never met the publisher, after the publisher has left. | One publisher, three hosts, one reader; the publisher is stopped before the reader starts. | Any step has to trust a host's word instead of a signature or a hash | Open (`exp-network`); not yet measured |
-| N5 | **Verified, not requested.** The number of copies shown to a person is never higher than the number of hosts that passed an audit within the freshness window, with hosts in one failure domain counted once. | Injected faults: a host that deletes, a host that returns wrong bytes, two hosts that share a failure-domain label. | One counter-example | Open (`exp-network`); not yet measured |
+| N1 | **Trust without a server: the protocol.** Three nodes pair by a ticket passed from person to person, exchange messages exactly once, and carry on after one of them leaves and returns. | The protocol core of TUR Network with whole nodes on a simulated network: no socket, no real clock, no randomness. | A message lost or delivered twice, or a node that nobody admitted being served | **Supported on a simulated network only**: all 11 whole-node tests passed in CI (run 51214114849, commit 2b914c3). Recorded here after that run; what it does not show is [below](#tur-network-computers-that-already-trust-each-other). The same rules, extended, passed again with 24 whole-node tests (run 51228353618, commit 7007a04) |
+| N2 | **The same over a real transport.** Three daemons on one machine do what N1 does over real QUIC connections, each side authenticated by its node key, with no relay and no discovery service. | Three processes on the loopback interface of one CI runner; every contact they make is recorded. | It needs any server outside the three processes | **Held, in one process**: 7 of 7 scenarios with whole daemons over real QUIC on loopback, no relay, no discovery (runs 51220317564, 51224145037, 51232858259, 51234066928). The experiment as written asked for three processes and a record of every contact; that part was **not measured** without a relay. [Outcome](#what-came-out-23-december-2026) |
+| N3 | **Home routers.** Two nodes behind different routers that keep port numbers reach each other directly. A node behind a router that randomises them falls back to our own relay and still works. A direct connection that is up survives the relay being stopped. A node that restarts is reconnected without anybody doing anything. | Network namespaces on one CI runner, with address-translating routers of both kinds and a relay of our own; three runs. | No direct path in the port-preserving case in 3 of 3 runs: the choice of transport is reopened. Any contact with a server the test did not start makes the result void | **Held on simulated routers**, three runs: a direct path in 9 of 9 tries, the relayed case as predicted, the relay killed without effect, reconnection 0.5 s after a kill. The first run failed one check because of a packet of the test harness itself. Runs 51225103517, 51227722689, 51234890429. [Outcome](#what-came-out-23-december-2026) |
+| N4 | **A site outlives its publisher.** A site published on one node and held by three hosts is fetched and verified from its identifier alone, by a node that never met the publisher, after the publisher has left. | One publisher, three hosts, one reader; the publisher is stopped before the reader starts. | Any step has to trust a host's word instead of a signature or a hash | **Held on one runner**: on the simulated network (run 51222103905, again 51228353618) and with five daemons on loopback in one process (runs 51232858259, 51234066928). In the daemons' test the reader was running before the publisher stopped; its fetch began after. [Outcome](#what-came-out-23-december-2026) |
+| N5 | **Verified, not requested.** The number of copies shown to a person is never higher than the number of hosts that passed an audit within the freshness window, with hosts in one failure domain counted once. | Injected faults: a host that deletes, a host that returns wrong bytes, two hosts that share a failure-domain label. | One counter-example | **No counter-example found** in the scenarios with injected faults, on the simulated network only (run 51228353618). The number is now called "answered", because an audit does not verify a copy. [Outcome](#what-came-out-23-december-2026) |
 | N6 | **Real homes.** How often do two nodes in real home networks reach each other directly? | Nodes in many real home and mobile networks; the share of pairs with a direct path, and of what is relayed. | To be written, with the number of networks, before the first measurement | Planned; the project has no machines for it yet |
+| N7 | **A name can change hands without an administrator.** On a ledger kept by four witnesses, of which one is faulty, a name is registered and transferred in two phases; the credentials of the old owner and of their administrators stop working; the content stays reachable; the new owner publishes a new version; and every follower reads the same history. Under any order of messages, no two honest witnesses ever hold conflicting blocks as final, and no follower ever reports an owner that was never final. | The owner's demonstration (section H of the third brief) with four witnesses, one of them faulty, and followers that are not witnesses. Then adversarial schedules from fixed seeds: messages late, lost and out of order, partitions, crashes and restarts, and one witness that contradicts itself, votes for everything, withholds or serves forgeries. All on a simulated network. | Any counter-example in the safety test, or any step that needs trust in a single witness's word | Open (`exp-network`). **Hypothesis, experiment and kill criterion written on 23 December 2026, before any run.** The code is written and has not been compiled; what it would not show is [below](#names-the-hypothesis-n7) |
 
 ## Next in line
 
@@ -107,10 +108,10 @@ switched off until the person wants it. The design is in
 starts from in the
 [technology evaluation](reports/tur-network-technology-evaluation.md).
 
-The hypotheses are N1 to N6 in the table above. The kill criteria of N2 to N5
+The hypotheses are N1 to N7 in the table above. The kill criteria of N2 to N5
 were written on 23 December 2026, before anything in them was measured. N1 had
 already run when it was entered here, so its criterion is a description, not a
-prediction.
+prediction. N7, about names, was entered later the same day, before any run.
 
 **What a simulation shows.** That the rules of the protocol fit together: who is
 admitted, what is repeated, what is remembered after a restart, in an order of
@@ -131,3 +132,111 @@ disagree: 70 % of attempts in the peer-reviewed measurement of libp2p
 (<https://tailscale.com/blog/nat-traversal-improvements-pt-1>,
 <https://docs.iroh.computer/concepts/holepunching>). They measure different
 things in different ways, and none of them measures TUR.
+
+### What came out, 23 December 2026
+
+Every number below is in the artifact of the run that is named. All runs were on
+single hosted CI machines. None is evidence about real networks or independent
+computers.
+
+**N2, the same over a real transport: held, with a narrower experiment than was
+written.** Three whole daemons connected over real QUIC on 127.0.0.1, each side
+authenticated by its node key, with no relay and no discovery service. All seven
+scenarios passed in the first run (51220317564, commit 4f05180) and in the three
+runs of the daemon after it. The kill criterion, a need for a server outside the
+three, was not met.
+
+- *What differs from the experiment as written.* The daemons were tasks of one
+  test program, not three processes, and their contacts were not recorded. Separate
+  processes and a capture of every packet exist in N3's runs, but those have a
+  relay. That the daemon uses no server by itself rests on those captures, and on a
+  unit test that reads the transport's settings.
+- *What it does not show.* Anything between two computers. And one case is known
+  not to work: if both nodes of a pair get a new address at the same time and have
+  no relay in common, they do not find each other.
+
+**N3, home routers: held, on simulated ones.** Separate daemon processes in
+network namespaces, with the kernel's own address translation, a relay of our own
+and 20 ms of delay added at each hop. How each router treats port numbers was
+measured first, not assumed.
+
+| Part of the hypothesis | Outcome |
+|---|---|
+| Behind different routers that keep port numbers, two nodes reach each other directly | 9 of 9 tries, 3 in each run. The kill criterion, none in 3 of 3 runs, was not met. Packets passed both routers about 0.1 s after connecting (measured in 6 tries). In 8 of the 9 tries no message data used the relay after about 0.1 s; in one the last came 1.3 s after pairing |
+| Behind a router that randomises port numbers, the relay carries everything, and it works | 20 messages each way, each once, in all three runs; nothing directly between the two routers |
+| A direct connection survives the relay being stopped | The relay was killed for 40.9, 41.0 and 40.7 s. 20 messages each way arrived on the same connection, still direct |
+| A node that restarts is reconnected without anybody doing anything | Killed with `kill -9`; connected again 0.5 s after it was started, in all three runs. The messages that waited came once and in order |
+
+Measured besides, without a prediction: when a router's outside address changed,
+messages passed again after 15.7, 15.6 and 16.2 s, and directly after 19.7, 19.7
+and 23.8 s. Only in the last run: a rejected pairing left nobody trusted; a site
+of 2,097,199 bytes was fetched in 0.74 s directly and in 1.36 s through the relay.
+
+- *The failure in the first run.* The rule "any contact with a server the test
+  did not start makes the result void" was checked by capturing every packet. In
+  run 51225103517 that check failed on **one packet of 5,220**: a multicast
+  membership report (IGMP, 54 bytes) which the runner's kernel sent from an address
+  the harness had given itself. No daemon sent it, it was addressed to no server,
+  and it could not leave the machine. The harness had classified it wrongly and was
+  corrected; the packet type was also switched off. The next two runs (5,955 and
+  8,868 packets) had none. By the letter of the criterion the first run is not
+  clean, so the claim about silence rests on the second and third.
+- *What it does not show.* Real home routers; the address translation of providers
+  and mobile networks; two routers in a row; two nodes behind one router; IPv6;
+  packet loss; networks that block UDP; independent machines; another kernel's
+  behaviour. That is N6, and N6 is not measured.
+
+**N4, a site outlives its publisher: held, on one runner.** On the simulated
+network the reader is created after the links to the publisher are cut, and is
+paired with two of the three hosts. With real daemons, five of them in one process:
+the publisher is shut down for good, and a reader that is paired with one host and
+never with the publisher then fetches the site by its identifier. Its gateway
+serves the exact bytes. When that host stops too, the reader still serves its own
+copy. No step took a host's word for what the content is: a signature leads to the
+record, and hashes to every byte.
+
+- *What differs from the experiment as written.* With the daemons, the reader was
+  started, and paired with its host, before the publisher stopped; only the fetch
+  began afterwards.
+- *What it does not show.* That a reader gets the **newest** version. A host can
+  hold back a newer record, and nothing in the protocol proves it did not. Also not
+  shown: that three hosts are three machines, or that anything survives longer than
+  a test.
+
+**N5, verified, not requested: no counter-example.** Injected: a host that returns
+wrong bytes and wrong answers, a host whose disk lost every blob, one that lost only
+the manifest, one that lost half of the chunks, two hosts with one failure-domain
+label. In each, the number shown stayed at or below the number of hosts that had
+passed an audit in the window. All on the simulated network; with daemons, only the
+honest case and the shared label ran.
+
+- *The word was wrong and was changed.* The hypothesis says "verified". What an
+  audit shows is that a host could read up to 8 random blobs, at most 4 MiB, at that
+  moment. The programs say **answered**.
+- *What it does not show.* That two hosts keep separate copies: one could fetch the
+  bytes from the other when it is asked. That a copy will exist tomorrow. That small
+  losses are found quickly: a host that lost 1 % of a large site passes about 92 % of
+  the audits, by arithmetic. "No counter-example" is about the scenarios that were
+  written, not a proof.
+
+**N6** is not measured. It needs machines the project does not have.
+
+### Names: the hypothesis N7
+
+A name such as `mycompany.example` that means the same for everybody, that its
+owner can hand to somebody else, and that no administrator can take away, needs one
+agreed order of events: who asked first, and whether "accept" or "cancel" came
+first. The design is a small ledger kept by a fixed group of witnesses, in
+[tur-names.md](architecture/tur-names.md); the decision is proposed in
+[ADR-0031](adr/0031-tur-names.md); what happened to others who tried is in the
+[naming evaluation](reports/tur-names-evaluation.md). The consensus rules are
+published ones (Streamlet, 2020). No technique in it is new.
+
+**What a successful run would show.** That the rules of the ledger and of the names
+fit together, with one faulty witness of four, in the schedules that were tried.
+**What it would not show.** That four independent operators exist or would behave;
+that the ledger works over a real network, since no transport carries it; that a
+larger number of schedules would not find a fault. Nor does it touch the problems
+that are not technical: more than a third of the witnesses, here two, can keep any
+operation out and leave no evidence; names that cost nothing are taken by scripts;
+and a name that looks like a real one of the DNS is a different name.

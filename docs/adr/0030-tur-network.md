@@ -17,7 +17,8 @@
   [tur-network-technology-evaluation.md](../reports/tur-network-technology-evaluation.md);
   threats [tur-network-threat-model.md](../architecture/tur-network-threat-model.md);
   plan [tur-network-roadmap.md](../architecture/tur-network-roadmap.md);
-  hypotheses N1 to N6 in [frontier.md](../frontier.md)
+  hypotheses N1 to N6 in [frontier.md](../frontier.md); names, a proposal
+  that builds on this one: [ADR-0031](0031-tur-names.md)
 
 A computer that takes part is a **node**. Another node is a **peer**. The
 word "device" is not used here: in TUR it means hardware inside one
@@ -55,25 +56,29 @@ What is known:
   measurement found 70 % of attempts succeeding
   (https://arxiv.org/abs/2604.12484); vendors report about 90 %. A relay is
   needed for the rest, and somebody has to run it.
-- **A first core exists.** `services/tur-network/` on branch
-  `feat/tur-network`, at commit `57fd819`: 113 tests passed in CI, 11 of
-  them with whole nodes on a simulated network (run 51214114849, on commit
-  `2b914c3`; the commit after it adds the lockfile and the formatting that
-  run computed).
+- **A core and a daemon exist** on branch `feat/tur-networkd`, at commit
+  `f56ae4f`. The core, `services/tur-network/`: 214 tests passed in CI, 43 of
+  them with whole nodes on a simulated network (run 51228353618). The daemon,
+  `services/tur-networkd/`: 90 tests passed, 17 of them with whole daemons on
+  loopback (run 51234066928).
+- **On one runner it works over a real transport** (N2), **through simulated
+  home routers** (N3), **and a site outlives its publisher** (N4). In the
+  scenarios with faults that were tried, the number of copies shown was never
+  too high (N5). The outcomes, and how each experiment differed from what was
+  written, are in [frontier.md](../frontier.md).
 
 What is not known:
 
-- Whether the same holds over a real transport (N2), through simulated
-  routers (N3), and in real homes (N6). None is measured.
-- Whether a site outlives its publisher as designed (N4), and whether the
-  count of copies is honest under faults (N5). Not measured; the code is
-  being written.
+- Whether the same holds between real computers and in real homes (N6). Not
+  one byte has travelled between two computers.
+- How it behaves against somebody who attacks it. Nothing is fuzzed and
+  nobody from outside has read the code.
 - The legal position of a person or of the project when a node relays or
   stores for others. Eight questions for a lawyer are in the evaluation's
   appendix. None is answered.
-- Whether the weaknesses the threat model found in the committed core are
-  repaired before use ([threat model](../architecture/tur-network-threat-model.md),
-  section 7).
+- How the waiting messages, the mailbox and the stored content are to be
+  encrypted on disk. Of the four weaknesses the threat model found in the
+  first core, this is the one that is left.
 
 Constraints: CI is the only compiler, and its use is tightly limited. The
 project has no machines of its own beyond CI runners. Crate licences are
@@ -127,7 +132,8 @@ Evidence: evaluation, sections 2 and 3.
    implementation, its own fork of a QUIC library that follows drafts not
    yet settled; no third-party audit; ten advisories from October to
    December 2026, mostly denial of service against relays; about 228
-   crates with minimal features.
+   crates with minimal features (counted before use; Cargo reports 242 in
+   the daemon's whole tree).
 2. **rust-libp2p** — several independent implementations and
    interoperability with existing networks. Costs: with its usual features
    it brings a C cryptography library that the project does not use; a
@@ -160,8 +166,9 @@ Evidence: evaluation, sections 0.3 and 4.
 1. **SHA-256 over fixed chunks, listed in a manifest, with a byte in every
    identifier that names the algorithm** — no new dependency; a simple
    format; every chunk is checked against its own hash, whoever sends it.
-   Costs: the smallest checkable piece is a whole chunk; an audit answer is
-   a whole chunk; the list grows with the file.
+   Costs: the smallest checkable piece is a whole chunk; for an audit the
+   host has to read whole chunks, though it answers with a hash over them;
+   the list grows with the file.
 2. **BLAKE3 with a verified-streaming tree now** — the evaluation's
    recommendation: small ranges are checkable from the root alone, and
    audits are cheap. Costs: two new crates and their trees, one of them
@@ -192,25 +199,26 @@ without input or output and a per-user daemon around a replaceable
 transport. It is off until the person turns it on, and it depends on no
 server of the project.
 
-In detail. Each item says what exists at commit `57fd819` of
-`feat/tur-network`.
+In detail. Each item says what exists at commit `f56ae4f` of
+`feat/tur-networkd`.
 
 1. **Optional and off by default.** A TUR computer is complete without it.
    Nothing listens, announces itself or contacts another machine until the
    person switches participation on. No relay, bootstrap, DNS or discovery
    server is built in: every server a node talks to is in its own settings.
    Boot, install, update and recovery never depend on it, as for the AI
-   layer. *Exists:* the settings and their defaults, and a node that does
-   nothing while switched off.
+   layer. *Exists.* While switched off the daemon opens no network
+   socket. In the router experiment every packet was captured, and the
+   daemons spoke to nothing outside their settings.
 2. **Trust circles first.** Stage 1: a person's own nodes. Stage 2: peers
    admitted by explicit pairing. Stage 3, public participation, is not
    decided here and needs its own record. "Global network" is the
    direction, not what stages 1 and 2 deliver. *Exists:* both roles and one
-   pairing mechanism for them.
+   pairing mechanism for them, between daemons on one runner.
 3. **Two programs.** `tur-network` is the core: no sockets, threads, clock
    or randomness of its own; one entry point, events in and actions out.
    `tur-networkd` is the shell: it owns sockets, files and time. *Exists:*
-   the core. The shell is being written.
+   both.
 4. **The transport is iroh 1.7.0, behind the shell,** with minimal
    features, with nothing taken from its maker's servers, and with our own
    relay when one is wanted. Five things would reopen the choice
@@ -219,7 +227,9 @@ In detail. Each item says what exists at commit `57fd819` of
    networks and relays; our own tests showing it fails where it matters; a
    class of security fault beyond denial of service, or still no audit when
    this ships. Then: rust-libp2p if existing networks must connect, quinn
-   alone if the scope shrinks. *Exists:* nothing committed.
+   alone if the scope shrinks. *Exists.* The fourth of the five, our own tests
+   showing that it fails where it matters, did not happen on simulated
+   routers. Real ones are open.
 5. **Identity.** A node key is an Ed25519 key pair made on the node. It
    never leaves the node, and the same key authenticates the transport, so
    the transport's peer identity is the node identifier. A site has a
@@ -228,8 +238,8 @@ In detail. Each item says what exists at commit `57fd819` of
    telephone number or account exists anywhere. Recovery, as planned:
    another own node; then a revocable paper key that is a member of the
    list, not its root; total loss is final, and the documents say so.
-   *Exists:* the node key and its file. The site key is being written. The
-   rest is design.
+   *Exists:* the node key, the site keys and their files. The rest is
+   design.
 6. **Signed statements** travel in one container. The payload is carried as
    a string and signed as exactly that string, with a prefix that separates
    these signatures from any other use of the key, and with the kind of
@@ -238,15 +248,18 @@ In detail. Each item says what exists at commit `57fd819` of
    code: the inviter's node identifier, a 128-bit secret used once, an
    expiry, addresses. Both sides prove that they know the secret, bound to
    both node identifiers. Three wrong proofs void an invitation. Six digits
-   let the two people compare. *Exists,* with two known faults: trust is
-   given before the digits are compared, and a stranger who can reach the
-   node can void an open invitation.
+   let the two people compare. *Exists.* On the inviting side nobody is trusted until the
+   person has confirmed the digits; an invitation can be made without that
+   for set-ups nobody attends. Two known faults: the digits have no
+   commitment, so a holder of the ticket between the two people can try keys
+   until they match; and a stranger who can reach the node can void an open
+   invitation.
 8. **Admission is default-deny.** An unknown node may use the pairing
    protocol only, and only while an invitation is open. A trusted node gets
    the protocols its abilities allow. A revoked node gets nothing and is
-   remembered. *Exists* for the abilities `connect` and `message`. The
-   names `blob-fetch`, `blob-store`, `sync` and `compute-run` are reserved
-   and nothing implements them.
+   remembered. *Exists* for the abilities `connect`, `message`,
+   `blob-fetch` and `blob-store`. The names `sync` and `compute-run` are
+   reserved and nothing implements them.
 9. **Discovery is kept apart by what is being found.** Addresses: signed
    address records between trusted nodes; a person's own nodes tell each
    other where that person's peers are, and nobody else learns who those
@@ -254,21 +267,22 @@ In detail. Each item says what exists at commit `57fd819` of
    one's own are options; a public table only ever as a hint whose answers
    are verified. Content and services: asked of trusted peers. People: not
    solved at this stage; local names only. Compute capacity: with TUR
-   Compute. *Exists:* the address records and their exchange. The rest is
-   design.
+   Compute. *Exists:* the address records and their exchange, asking trusted
+   nodes for a site, and a relay from the settings. The rest is design.
 10. **Process and privilege.** Stage 1 is a per-user daemon: a user unit
     that exists only when switched on, the key in a file of mode 0600,
     control over a Unix socket. Nothing of TUR Network runs as root. A node
     for the whole computer (a service user, a sealed key, a firewall zone,
-    polkit) is a later record. *Exists:* the key file. The daemon is being
-    written.
+    polkit) is a later record. *Exists:* the daemon, the key file and the
+    socket. No unit starts it.
 11. **Interfaces.** Wire protocols are versioned by name (`tur/pair/1`),
     and their description is the reference, so that other operating systems
     can implement them. The control socket, with one JSON object on each
     line, is the first developer interface. The SDK of the brief is a
     library over that socket, later. D-Bus `org.tur.Network1` comes when
     the desktop needs it. No page, address or text of this pillar is called
-    "Devices". *Exists:* four wire protocols in the core.
+    "Devices". *Exists:* seven wire protocols and the control
+    socket.
 12. **Where it lives, and what its evidence may be called.** A component
     under `services/`, tested by the hand-started workflow `exp-network`
     until this record is accepted, and not in the image before that.
@@ -295,7 +309,7 @@ starting point. Accepting this record does not accept them.
 | P6 | Shared data: an existing CRDT engine behind a narrow interface, with a thin sync of our own. Eventual consistency only | Sync |
 | P7 | Compute: WebAssembly core modules in a short-lived child process inside an operating-system sandbox; manual approval first; results checked by replication, described as detecting faults and lone cheats, never as proof | Compute |
 | P8 | AI: a whole request sent to a trusted peer through a loopback proxy into the existing provider layer. P@x explains and diagnoses; it never pairs, shares or spends | Compute, or one of its own |
-| P9 | No token, no blockchain, no credit with value (option F.1). Accounting in a private pool is displayed only. A marketplace with strangers and mining are not planned; mining is the owner's decision | Public participation |
+| P9 | No token, no blockchain, no credit with value (option F.1). One exception is proposed, for names only and without a token: [ADR-0031](0031-tur-names.md). Accounting in a private pool is displayed only. A marketplace with strangers and mining are not planned; mining is the owner's decision | Public participation |
 
 Further records this one makes necessary: **a node for the whole
 computer** (service user, sealed key, firewall zone, polkit); **a person's
@@ -333,10 +347,24 @@ Harder, and what must now be true elsewhere:
 - **The pairing and every loosening act are done by the person,** in the
   command line or the Settings page, because the trusted confirmation
   screen does not exist. No tool of the assistant may do them.
-- **Four weaknesses of the committed core must be repaired** before it is
-  used between people: trust before the comparison of the six digits;
-  revocation not passed on to a person's other nodes; no rate limit for
-  trusted peers; waiting messages unencrypted on disk.
+- **Of four weaknesses of the first core, three are repaired** (trust before
+  the comparison of the digits, revocation that stayed on one node, no limits
+  for trusted peers). **Waiting messages are still unencrypted on disk,** and
+  so are the mailbox and the content that is kept.
+- **Passing revocations between own nodes makes a stolen own node more
+  dangerous:** it can revoke the others first. Nodes report it prominently.
+  Only a key that ranks above the nodes would prevent it, and that belongs to
+  the record on a person's identity.
+- **An audit shows that a host answered, not that a copy exists.** The code
+  taught this: a host can fetch the bytes from another when it is asked. The
+  programs therefore say "asked" and "answered", never "verified copies".
+- **A stolen or lost site key is final.** Nothing replaces it.
+- **The gateway draws no line between the users of one computer.** Whoever can
+  open a local port can read the sites. It is off by default.
+- **The daemon does one thing at a time.** One task owns the node, which keeps
+  the order of events simple and makes long work delay everything else.
+- **Two nodes that move at once and share no relay lose each other** until a new
+  ticket or discovery on the local network, which is not written.
 - **The transport's advisories must be watched by hand.** They are
   published where the common tool does not look.
 - **Somebody must run a relay** for nodes that cannot connect directly.
@@ -350,34 +378,41 @@ Harder, and what must now be true elsewhere:
   the WebAssembly runtime, and the rule that only the runtime's minimal
   feature set is used, because its default features bring in a crate under
   a licence the check refuses.
-- The words "exactly once" and "revoked" need their exact meaning wherever
+- The words "exactly once", "revoked" and "answered" need their exact meaning wherever
   they are used ([tur-network.md](../architecture/tur-network.md),
   section 7).
 
 ## Verification
 
-Shown so far, **on a simulated network, in one process, on one CI
-runner**: workflow `exp-network`, run 51214114849, commit `2b914c3`. Clippy
-clean; 113 tests passed (93 unit, 6 of the command line, 11 with whole
-nodes on a simulated network, 3 of the trust list against its schema). The
-run ended red by design, because the lockfile and the formatting were not
-yet committed; commit `57fd819` adds them. A run of the tree as committed
-was not available when this was written and is the first thing to obtain.
+Shown on 23 December 2026, **on single CI runners only**, by the workflow
+`exp-network`:
+
+- The core on a simulated network, in one process: run 51228353618, commit
+  `7007a04`. Clippy clean, 214 tests passed. The run ended red because the
+  formatting was not yet committed; commit `ede4121` is that patch. **A run of
+  the core's own checks that is green as committed does not exist yet.**
+- The daemon, over real QUIC on loopback, whole daemons in one test process:
+  run 51234066928, commit `f56ae4f`. Green as committed; 90 tests passed.
+- The daemon as separate processes behind simulated routers with a relay of
+  our own: runs 51225103517, 51227722689 and 51234890429. The first failed one
+  check because of a packet of the harness itself; in the other two every
+  assertion held.
 
 | Decision | Shown by | State |
 |---|---|---|
-| 1, off by default | `tests/cli.rs`: `the_settings_start_switched_off`; simulated: `a_node_that_is_switched_off_does_nothing` | Passed in the run above |
-| 2, 7, pairing and roles | `pairing_gives_each_side_the_right_entry_and_the_same_code`, `a_stranger_who_guesses_is_stopped_and_disturbs_nobody`, `the_person_can_trust_a_revoked_node_again` | Passed |
-| 3, the core alone | The whole test suite runs without a socket or a clock | Passed |
+| 1, off by default | `the_settings_start_switched_off`, `a_node_that_is_switched_off_does_nothing`; every packet of the router experiment captured | Passed |
+| 2, 7, pairing and roles | `pairing_gives_each_side_the_right_entry_and_the_same_code`, `a_stranger_who_guesses_is_stopped_and_disturbs_nobody`, `the_person_can_trust_a_revoked_node_again`; daemon: `a_person_decides_who_is_trusted`; a rejected pairing across routers | Passed |
+| 3, the core alone | The core's whole test suite runs without a socket or a clock | Passed |
+| 4, a real transport | N2, daemons on loopback | Held, in one process. As written it asked for three |
+| 4, routers and a relay | N3, three runs | Held: direct in 9 of 9 tries, relayed where predicted |
 | 5, the key | Unit tests of `src/identity.rs` with the vector of RFC 8032; `the_identity_is_created_once`, `a_key_that_others_can_read_is_refused` | Passed |
 | 6, signed statements | Unit tests of `src/envelope.rs` and `src/record.rs` | Passed |
-| 8, admission | `nodes_that_never_paired_open_nothing_to_each_other`, `a_revoked_node_is_out_at_once_and_is_not_told_why` | Passed |
-| 9, addresses | `my_nodes_tell_each_other_where_my_peers_are` | Passed |
-| Messages | `messages_arrive_exactly_once_in_both_directions`, `messages_wait_for_a_node_that_is_cut_off`, `a_restart_loses_nothing_that_waits`, `a_restart_repeats_nothing_whose_acknowledgement_was_lost` | Passed |
-| 4, 10, a real transport and the daemon | Hypothesis N2: three daemons on loopback, no server outside them | Not measured |
-| 4, routers and a relay | Hypothesis N3: network namespaces on one runner, three runs | Not measured |
-| P1 to P3 | Hypotheses N4 and N5 | Not measured |
-| Real homes | Hypothesis N6 | Planned; no machines |
+| 8, admission | `nodes_that_never_paired_open_nothing_to_each_other`, `a_revoked_node_is_out_at_once_and_is_not_told_why`; `a_revocation_reaches_the_persons_other_computer` | Passed |
+| 9, addresses | `my_nodes_tell_each_other_where_my_peers_are`; `two_nodes_meet_at_the_relay_of_their_settings` | Passed |
+| 10, 11, daemon and socket | The daemon's 90 tests | Passed. No unit, no D-Bus |
+| Messages | `messages_arrive_exactly_once_in_both_directions`, `messages_wait_for_a_node_that_is_cut_off`, `a_restart_loses_nothing_that_waits`, `a_restart_repeats_nothing_whose_acknowledgement_was_lost`; `kill -9` in the router experiment | Passed |
+| P1 to P3 | N4 and N5 | Held on one runner. N5 with faults on the simulated network only |
+| Real homes | N6 | Planned; no machines |
 
 The hypotheses and their kill criteria are in
 [frontier.md](../frontier.md), written before measuring. N1 was entered
@@ -386,14 +421,17 @@ after its run, so its criterion is a description.
 To check against the current state of other projects before or while
 implementing:
 
-- Each crate, version and licence of the daemon's tree, by Cargo in CI. The
-  evaluation's counts came from the package index and are not a substitute.
+- Each crate, version and licence of the daemon's tree, by Cargo in CI.
+  *Done:* 242 packages in run 51234066928, all under accepted licences. To
+  repeat at every update.
 - The transport's advisories and whether an audit has appeared, at each
   step that updates it.
 - That the transport, with the features chosen, contacts no server the
-  test did not start. N2 and N3 record every contact.
+  test did not start. *Done* by capture in N3's second and third run. N2 did
+  not record contacts.
 - That the node identifier and the transport's identity are the same 32
-  bytes in practice, not only by design.
+  bytes in practice. *Done:* the daemon dials and accepts by node identifier,
+  and every test with daemons depends on it.
 
 Not verifiable with what the project has: independent operation, real
 routers, real clocks, battery, sleep, metered connections. These stay "not
