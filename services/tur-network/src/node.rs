@@ -105,6 +105,7 @@
 //! 4. sends [`Command::PublishedSite`], as for every site.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::Path;
 
 use serde::Serialize;
@@ -303,8 +304,9 @@ fn in_file(file: StateFile, error: &NetworkError) -> NetworkError {
     NetworkError::new(error.code, format!("{file}: {}", error.detail))
 }
 
-/// Something that happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Something that happened. The debug form does not show the body of a frame,
+/// because there may be a read key in it.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Event {
     /// Time has passed. Sent about once a second.
     Tick {
@@ -370,6 +372,71 @@ pub enum Event {
         /// The stream.
         stream: u64,
     },
+}
+
+impl fmt::Debug for Event {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Event::Tick { jitter, random } => formatter
+                .debug_struct("Tick")
+                .field("jitter", jitter)
+                .field("random", random)
+                .finish(),
+            Event::Command(command) => formatter.debug_tuple("Command").field(command).finish(),
+            Event::Connected { peer, path } => formatter
+                .debug_struct("Connected")
+                .field("peer", peer)
+                .field("path", path)
+                .finish(),
+            Event::ConnectFailed { peer } => formatter
+                .debug_struct("ConnectFailed")
+                .field("peer", peer)
+                .finish(),
+            Event::Disconnected { peer } => formatter
+                .debug_struct("Disconnected")
+                .field("peer", peer)
+                .finish(),
+            Event::StreamOpened {
+                stream,
+                remote,
+                protocol,
+                by_remote,
+                token,
+            } => formatter
+                .debug_struct("StreamOpened")
+                .field("stream", stream)
+                .field("remote", remote)
+                .field("protocol", protocol)
+                .field("by_remote", by_remote)
+                .field("token", token)
+                .finish(),
+            Event::OpenFailed { token } => formatter
+                .debug_struct("OpenFailed")
+                .field("token", token)
+                .finish(),
+            Event::Frame { stream, body } => debug_frame(formatter, "Frame", *stream, body),
+            Event::StreamClosed { stream } => formatter
+                .debug_struct("StreamClosed")
+                .field("stream", stream)
+                .finish(),
+        }
+    }
+}
+
+/// Shows on which stream a frame is and how long it is, and nothing of what is
+/// in it.
+fn debug_frame(
+    formatter: &mut fmt::Formatter<'_>,
+    name: &str,
+    stream: u64,
+    body: &[u8],
+) -> fmt::Result {
+    formatter
+        .debug_struct(name)
+        .field("stream", &stream)
+        .field("bytes", &body.len())
+        .field("body", &format_args!(".."))
+        .finish()
 }
 
 /// What a person or an application of this computer can ask for.
@@ -568,7 +635,7 @@ pub enum SealedCommand {
         random: SealRandom,
     },
     /// Take a read key that was printed. A record of that site and epoch has to
-    /// be here already. Answered with [`Notice::SealedKeyArrived`] if it is new.
+    /// be known here already. Answered with [`Notice::SealedKeyArrived`] if it is new.
     TakeKey {
         /// The key.
         key: PrintedKey,
@@ -584,8 +651,9 @@ pub enum SealedCommand {
     },
 }
 
-/// Something the shell is to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Something the shell is to do. The debug form does not show the body of a
+/// frame, because there may be a read key in it.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Action {
     /// Try to connect to a node, once.
     Connect {
@@ -631,6 +699,42 @@ pub enum Action {
     Deliver(Message),
     /// Tell the person, or the log.
     Notify(Notice),
+}
+
+impl fmt::Debug for Action {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Action::Connect { peer, hints } => formatter
+                .debug_struct("Connect")
+                .field("peer", peer)
+                .field("hints", hints)
+                .finish(),
+            Action::OpenStream {
+                peer,
+                protocol,
+                token,
+            } => formatter
+                .debug_struct("OpenStream")
+                .field("peer", peer)
+                .field("protocol", protocol)
+                .field("token", token)
+                .finish(),
+            Action::SendFrame { stream, body } => {
+                debug_frame(formatter, "SendFrame", *stream, body)
+            }
+            Action::CloseStream { stream } => formatter
+                .debug_struct("CloseStream")
+                .field("stream", stream)
+                .finish(),
+            Action::CloseConnection { peer } => formatter
+                .debug_struct("CloseConnection")
+                .field("peer", peer)
+                .finish(),
+            Action::Persist(file) => formatter.debug_tuple("Persist").field(file).finish(),
+            Action::Deliver(message) => formatter.debug_tuple("Deliver").field(message).finish(),
+            Action::Notify(notice) => formatter.debug_tuple("Notify").field(notice).finish(),
+        }
+    }
 }
 
 /// What the node has to say to the people and programs of this computer.
@@ -815,8 +919,9 @@ pub enum Notice {
         /// The node that gave it. None if the person typed it in.
         from: Option<NodeId>,
     },
-    /// A version of a sealed site is here, and no key for it. It is asked for
-    /// when a node that has it is connected.
+    /// There is no key for a version of a sealed site. It is asked for when a
+    /// node that has it is connected. If an earlier version is here and can be
+    /// read, it stays, and this one is fetched when its key is here.
     SealedKeyMissing {
         /// The site.
         site: SiteId,
@@ -2608,6 +2713,21 @@ mod tests {
         let actions = frame(&mut node, 7, &"ping");
         assert!(actions.contains(&Action::CloseStream { stream: 7 }));
         assert_eq!(frame(&mut node, 7, &ping), Vec::new());
+    }
+
+    #[test]
+    fn the_debug_form_of_a_frame_does_not_show_its_body() {
+        let body = b"a secret".to_vec();
+        let event = Event::Frame {
+            stream: 7,
+            body: body.clone(),
+        };
+        let expected = "Frame { stream: 7, bytes: 8, body: .. }";
+        assert_eq!(format!("{event:?}"), expected);
+        let action = Action::SendFrame { stream: 7, body };
+        assert_eq!(format!("{action:?}"), format!("Send{expected}"));
+        let close = Action::CloseStream { stream: 7 };
+        assert_eq!(format!("{close:?}"), "CloseStream { stream: 7 }");
     }
 
     #[test]
