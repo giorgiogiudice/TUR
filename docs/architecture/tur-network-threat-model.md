@@ -23,6 +23,12 @@ person starts the daemon with a ledger. The daemon's 90 tests passed again there
 129 (run 51255306781), and the experiment with routers ran again with a ledger beside
 everything else (run 51265837835).
 
+What is said about **sealed sites** is at commit 4f5d763: runs 51369887810 (the core, 302
+tests, red for formatting only) and 51368267157 (the daemon, 144 tests). Each was one
+process on one machine. They are an experiment for test data only. The adversaries of
+sealed sites have a table of their own in the
+[design](tur-network-private-data.md), section 3.
+
 Three words are used strictly:
 
 - **Implemented**: in a committed file, which is named.
@@ -40,8 +46,8 @@ A *node* is a computer on TUR Network; a *peer* is another node.
 - Connections are encrypted and authenticated by node key. A ticket alone gives no
   trust: a person confirms. Revocations reach the person's other nodes. Trusted
   peers have budgets, and hosts have quotas.
-- What is missing is still large. There is no sandbox around the daemon, no
-  encryption of anything stored, no protected key storage, no security log, no fuzzing
+- What is missing is still large. There is no sandbox around the daemon, no reviewed
+  encryption of anything stored (sealed sites are an experiment), no protected key storage, no security log, no fuzzing
   and no outside review.
 - The gateway for browsers is readable by every user and program of the computer.
 - None of this is fit for strangers. Section 7 lists what must exist first. One role
@@ -55,7 +61,7 @@ A *node* is a computer on TUR Network; a *peer* is another node.
 | The node key (`node-key.json`) and, later, site keys and content keys | The node's person; everyone who trusts that node | Whoever holds the node key *is* the node |
 | The trust list and open invitations (`trust.json`, `invitations.json`) | The person | They decide who gets in; the invitations hold live secrets |
 | Message content | Sender and recipient | Private conversation. Messages that wait to be delivered (`outbox.json`) and that arrived (`mailbox.jsonl`) are unencrypted |
-| Stored content: a person's own, and what they hold for others | Owner of the content; the host | Confidentiality, integrity and survival for the owner; no unwanted material for the host |
+| Stored content: a person's own, and what they hold for others | Owner of the content; the host | Open sites can be read by every host, sealed ones are meant not to be. Confidentiality, integrity and survival for the owner; no unwanted material for the host |
 | The machine and its resources: files, processor, disk, bandwidth, electricity | The person who owns it | Taking part must not cost more than was agreed, nor open the machine |
 | Who talks to whom, when, from where | Everyone on the network | The list of a person's peers is itself private |
 | The person's understanding of what is true: this copy exists, this peer is who it says | The person | A false "3 copies" loses data as surely as a deletion |
@@ -125,11 +131,16 @@ before a further decision record.
 | **DHT poisoning** | False entries in a public lookup table; on IPFS a chosen identifier was censored for about $4 (evaluation, 9a) | Implemented, by absence: no DHT is used. Designed: if one is ever used, only as a hint whose answers are verified | Verification stops forgery. It does not stop suppression, or a lookup being watched | 3 |
 | **Denial of service** | Exhaust the node or its network from outside | Partly implemented: pairing attempts by unknown nodes are limited, per node and in total (`admission.rs`); `max_peers` + 8 connections, 32 streams each, time limits on opening and writing, bounded memory (`networkd/links.rs`, `wire.rs`) | Floods below the daemon (packets, handshakes) meet only the transport's own defences, which were not tested. A large flood cannot be absorbed by a home connection at all. The transport's own 2026 advisories were mostly denial of service (evaluation, 2.1). One task owns the node, so whatever makes it work for long delays everything else | 2; severe at 3 |
 | **Malicious storage providers** | A host deletes, withholds, or lies about what it holds | Implemented: content checked by hash; a host counts only while it has answered an audit of the newest version within a day, and stops counting at its first failure (`hosting.rs`) | A host can pass every audit and refuse the owner the next day. It can lose a small part unnoticed: with 1 % lost it passes about 92 % of the audits. An audit is hourly, so the number can be up to an hour out of date | 2 |
+| **A host reads what it keeps** | A host, or whoever has its disk, looks into the files | **Open sites: none, a host reads everything.** Sealed sites: implemented, as an experiment. Files, paths and title are encrypted on the publisher's node; a host has no key and is sent none (`seal.rs`, `sealed.rs`). Tests searched what hosts were sent and stored, and found none of it | The host learns the size, about how many files and how large in the steps of the padding, **which chunks are equal within a site**, so what changed and how much, when a new epoch began, who fetches and when. A known collection can probably be recognised by its sizes. Traffic patterns are not hidden. A host does not know what it keeps (section 7) | 2 |
+| **The construction of sealed sites is wrong** | The project's own way of making chunk keys has a fault that its authors did not see | **None but care.** Standard primitives from `ring`; test vectors; the bytes agree with a second program written from the same document. Both would share a fault of the document | **No cryptographer has read it.** A fault would be silent, and ciphertext that hosts kept cannot be called back. **Test data only** | Before any real data |
+| **A removed reader** | Somebody who was given a read key is taken off the list | Implemented: the next version has a new epoch, and its key is refused to them (`node/sites/sealed.rs`). A re-seal changes every key | **They keep everything they fetched, and the keys of it.** They can read each part of later versions that is the same as in one they could read, until a re-seal. Nothing takes back what was read | 2 |
+| **Read keys on a stolen node** | The thief of an own node, or of a reader's, opens the sealed sites it reads | Partly implemented: a node keeps read keys only with `sealed_keys` on, so a host that is always on can have none; the publisher can start a new epoch (`sealkeys.rs`) | **The stolen node keeps its keys.** They are in a file that is not encrypted, beside the content. If it was the publisher's node, the site itself is lost | 1 |
+| **Read keys kept by the test switches** | A program that builds the daemon's configuration itself switches on the recording of frames | No argument, setting or command leads there (`networkd/config.rs`) | The switches are in every build. They have to go behind a feature | Before any real data |
 | **Data corruption** | Bits rot, a disk fails, a transfer is damaged | Implemented: state files replaced atomically, and unreadable state is refused, not guessed at (`files.rs`); every blob is checked by hash on arrival and again before it is given out or shown (`blobstore.rs`, `networkd/gateway.rs`); a host that notices a loss repairs itself (`hosting.rs`) | An audit samples, so it finds wholesale loss, not one bad chunk. Nothing reads the whole store from time to time. The state files have no checksum and no backup | 1 |
 | **Unauthorised resource use** | Peers use disk, bandwidth or processor beyond what was agreed | Implemented: nothing listens or is shared until switched on (`settings.rs`); hosting off until the person switches it on, with a limit in all and for each peer, checked before and while the host pulls (`hosting.rs`); byte budgets for what a peer fetches (`budget.rs`) | There is no limit on bandwidth as such, and none on processor time. The compute ability is only a reserved name | 2 |
 | **Remote code execution** | A flaw in parsing or in the transport, or work sent for execution, runs code on the machine | Implemented: the core is Rust with `unsafe` forbidden, five direct third-party dependencies, strict parsing (`Cargo.toml`, `wire.rs`). There is no feature that runs a peer's code on the computer itself; a site's scripts run in the browser. Designed: compute in WebAssembly inside a separate OS sandbox | The daemon has 242 packages in its tree and runs with all the person's rights, unsandboxed: one flaw there gives everything the person has. No parser is fuzzed. Wasmtime had three sandbox escapes in default settings in 2026 (evaluation, 6.1), hence the second sandbox | 1 for the daemon; 2 for compute |
 | **Identity impersonation** | Pass for another node | Implemented: a node's name is its public key, and the transport proves possession of it (`networkd/links.rs`); address records are signed by their subject (`identity.rs`, `envelope.rs`, `record.rs`); pairing proofs are bound to both keys (`pairing.rs`) | Labels are free text: a peer can call itself anything, and people read labels, not keys. The person is told the label and six digits when they decide | 1 |
-| **Key theft** | Copy the node key | Partly implemented: mode 0600, a file readable by others is refused, keys are wiped from memory when dropped and never printed (`identity.rs`). The same for site keys (`site.rs`) | The keys are on disk unencrypted. Anyone with the disk of an unencrypted computer, a backup, or the person's account has them. A node key can be replaced by pairing again. **A site key cannot be replaced at all**: a thief can publish in its name for ever. No theft detection | 1 |
+| **Key theft** | Copy the node key | Partly implemented: mode 0600, a file readable by others is refused, keys are wiped from memory when dropped and never printed (`identity.rs`). The same for site keys (`site.rs`) and read keys (`sealkeys.rs`) | The keys are on disk unencrypted. Anyone with the disk of an unencrypted computer, a backup, or the person's account has them. A node key can be replaced by pairing again. **A site key cannot be replaced at all**: a thief can publish in its name for ever. No theft detection | 1 |
 | **Metadata leakage** | Learn who talks to whom | Implemented: a peer's addresses are passed only to the person's own nodes; the hosts of a site are named only to own nodes; a refusal tells the other side only that it was refused (`node.rs`, `exchange.rs`, `wire.rs`). No server is contacted unless configured (`networkd/transport.rs`; captured in run 51234890429) | **Every trusted peer is told all addresses of this node, also those of the local network.** The path sees both ends. Node identifiers are permanent and linkable. No promise of anonymity is made | 1 |
 | **Supply-chain compromise** | A dependency, the build, or an update is replaced | Implemented: locked dependency versions (`Cargo.lock`), workflow actions pinned by commit (`exp-network.yml`), licences of the whole tree listed by Cargo in every run. The OS has a licence check and signed updates (section 5, item 10) | No check for known vulnerabilities is in the component's workflow. iroh's advisories were published on GitHub only, so `cargo audit` would not see them (evaluation, 2.1). One company maintains iroh | 1 |
 | **Malicious application packages** | A package fetched from peers is harmful | None yet. No application is distributed over the network. A signature would show who made a package, not that it is safe | Total, if such a feature were added without a sandbox and a rule about whose signature counts | 2 |
@@ -247,12 +258,12 @@ names are in `services/tur-names/src/`; those with `networkd/` in the daemon's.
 |---|---|---|
 | 1 | Cryptographic node identity | **Implemented** (`identity.rs`): an Ed25519 key made on the node, never replaced silently. The transport proves it. A person's identity across nodes is designed |
 | 2 | Mutual authentication | **Implemented**: both sides of a connection prove their node key in TLS 1.3 (`networkd/links.rs`). Pairing proves knowledge of a shared secret in both directions (`pairing.rs`) and waits for a person |
-| 3 | Encrypted communication | **Implemented for connections**: TLS 1.3 inside QUIC, from node to node, also through a relay. **Not for what is stored**: designed, milestone 3, not started |
+| 3 | Encrypted communication | **Implemented for connections**: TLS 1.3 inside QUIC, from node to node, also through a relay. **For what is stored: an experiment, not reviewed** (sealed sites, test data only). Open sites, messages and keys are stored in the clear |
 | 4 | Signed application packages | **Partly implemented**: a site and its package are signed, and every byte is covered by a hash (`site.rs`, `package.rs`). Applications as packages: not started. OS updates are signed (item 10) |
 | 5 | Strict sandboxing | **Not started** for the daemon. Designed for compute. No unsandboxed foreign code runs, because no foreign code runs |
 | 6 | Capability-based permissions | **Implemented** for protocols: each peer has a list of abilities, checked at the gate (`trust.rs`, `admission.rs`); storage and fetching are separate abilities the person adds. Signed grants exist as a format and are not used (`record.rs`) |
 | 7 | Resource quotas | **Partly implemented**: budgets for trusted peers (`budget.rs`), storage quotas (`hosting.rs`), fixed limits on everything that is remembered (section 4). Bandwidth and processor: designed |
-| 8 | Secure key management | **Partly implemented**: file permissions, wiping, no overwriting (`identity.rs`). Encrypted or hardware-held keys, rotation, backup and recovery: designed or not started |
+| 8 | Secure key management | **Partly implemented**: file permissions, wiping, no overwriting (`identity.rs`). Read keys of sealed sites change with each epoch and can be printed. Encrypted or hardware-held keys, rotation of the others, backup and recovery: designed or not started |
 | 9 | Revocation mechanisms | **Implemented** on one node and between a person's own nodes (`trust.rs`, `revocation.rs`). Revoking a stolen own node at other people's: not started; each of them does it by hand |
 | 10 | Secure update mechanisms | **Exists in the OS, not here**: signed updates ([ADR-0023](../adr/0023-publishing-signed-updates.md)) and rollback ([ADR-0014](../adr/0014-boot-health-and-rollback.md)). The component is not in the image, so it benefits only once it is. No update ever comes from a peer |
 | 11 | Network-level abuse controls | **Implemented** for the present stage: default-deny, a limit on pairing attempts, budgets, limits on connections and streams (`admission.rs`, `budget.rs`, `networkd/links.rs`). Bandwidth: designed |
@@ -296,7 +307,8 @@ decision record of its own. Before it:
     should not happen.
 11. Encryption of stored content on by default, so that a host cannot read what it
     holds, together with the abuse controls of the next item, because a host will
-    then not know what it holds either.
+    then not know what it holds either. *Sealed sites exist, are a choice, and are not
+    reviewed.*
 12. Rules for abuse: block, delete and report for each peer and each site; no
     public gateway by default; the lawyer's answers to the eight questions in the
     evaluation's appendix.
@@ -327,7 +339,11 @@ decision record of its own. Before it:
    its reader of requests and its check of the `Host` line (`networkd/gateway.rs`).
 8. **Revocation between own nodes** (`revocation.rs`): what a stolen node can reach
    before it is revoked, and whether any order of messages brings trust back.
-9. **If names are ever used by anybody:** the ledger's vote record across a restart,
+9. **Sealed sites, before any real data:** the derivation of chunk keys, the padding and
+   the formats (sections 5 and 6 of the [design](tur-network-private-data.md)); every path
+   on which a read key is given (`node/sites/sealed.rs`); and whether any program can still
+   publish open what was meant to be sealed (`site.rs`, `networkd/daemon.rs`).
+10. **If names are ever used by anybody:** the ledger's vote record across a restart,
    and after its directory was lost, with the reasons for the silence in `witness.rs`;
    the one rule by which every node checks a
    signature; the two rules that were added to the published protocol (A and G in

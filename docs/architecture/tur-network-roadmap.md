@@ -4,9 +4,11 @@
 **Status, 23 December 2026:** steps 0, 1 and 4 are done at the levels CI can
 reach; step 3 is done except for a unit that starts the daemon; step 2 is done for
 three of its four weaknesses; of step 5 the gateway exists. Of step 13, names, the
-technical part exists and ran behind simulated routers; its decisions are open.
+technical part exists and ran behind simulated routers; its decisions are open. Of
+step 6, sealed sites (stage 1 of four) are in the code as an experiment for test data.
 Everything ran on single CI runners. Nothing has run between two real computers. Code:
-`f56ae4f` of `feat/tur-networkd`, and `05d20af` for names. Everything after that is a plan, in the order of section 7.
+`f56ae4f` of `feat/tur-networkd`, `05d20af` for names, `4f5d763` for sealed
+sites. Everything after that is a plan, in the order of section 7.
 No dates are given, and none should be read into the order.
 
 - Design: [tur-network.md](tur-network.md)
@@ -16,6 +18,8 @@ No dates are given, and none should be read into the order.
 - What can go wrong: [threat model](tur-network-threat-model.md)
 - Hypotheses N1 to N7, their kill criteria and what came out: [frontier.md](../frontier.md)
 - Names, a separate proposal: [tur-names.md](tur-names.md)
+- Private data: [tur-network-private-data.md](tur-network-private-data.md) and
+  [ADR-0032](../adr/0032-tur-network-private-data.md)
 
 This is deliverable D of the owner's brief. It also holds the component
 dependency map that the brief's phase 0 asks for (section 2).
@@ -72,7 +76,7 @@ flowchart TB
     S3["Step 3<br/>Real transport, daemon,<br/>control socket<br/>done on one runner, no unit"]
     S4["Step 4<br/>Content, sites, hosting, audits<br/>done on one runner"]
     S5["Step 5<br/>In the system: unit,<br/>Settings page, tools for P@x<br/>the gateway is done"]
-    S6["Step 6<br/>A person's identity, recovery,<br/>encrypted storage"]
+    S6["Step 6<br/>A person's identity, recovery,<br/>encrypted storage<br/>stage 1 of 4, an experiment"]
     S7["Step 7<br/>Sync of shared data"]
     S8["Step 8<br/>Compute"]
     S9["Step 9<br/>AI: whole requests to a trusted peer"]
@@ -185,7 +189,7 @@ CI can show about steps 1 to 4 it has shown.
 | **Objective** | A site published on one node is held by others and can be fetched and checked from its identifier alone |
 | **Depends on** | Step 1 for the formats; step 3 to move real bytes |
 | **Tasks** | Done: everything listed here before, that is, chunks and manifests with SHA-256 and an algorithm byte; site keys and the chain of numbered, signed records; a store with pinning and collection; fetching from several holders with every chunk checked; hosting off until switched on, with quotas; audits, and the number of hosts that answered by failure domain; the portable package; withdrawal. Open: fuzzing the parsers |
-| **Risks** | Until step 6 a host can read what it holds: private data belongs on own nodes only. An audit cannot show that hosts are independent or that content will be there tomorrow. Parsers for content from other nodes are new attack surface and are not fuzzed. A stolen site key is final. That there is no newer version rests on a host's word |
+| **Risks** | A host can read every open site it holds. Sealed sites (step 6) are not reviewed: private data belongs on own nodes only. An audit cannot show that hosts are independent or that content will be there tomorrow. Parsers for content from other nodes are new attack surface and are not fuzzed. A stolen site key is final. That there is no newer version rests on a host's word |
 | **Testing** | E1: fifteen scenarios with whole nodes, faults included (N5). E2: nine with daemons, among them one publisher, three hosts and one reader with the publisher stopped (N4). E3: one site fetched directly and through a relay, once |
 | **Success** | N4: fetched and verified "from its identifier alone, by a node that never met the publisher, after the publisher has left". N5: the number of copies shown "is never higher than the number of hosts that passed an audit within the freshness window, with hosts in one failure domain counted once" |
 | **Kill or pivot** | N4: "Any step has to trust a host's word instead of a signature or a hash". N5: "One counter-example". Pivot for the hash: files above 1 GiB, or audits so frequent that a whole chunk for each answer is noticed, bring the second algorithm forward (evaluation, section 0.3) |
@@ -211,14 +215,15 @@ CI can show about steps 1 to 4 it has shown.
 | | |
 |---|---|
 | **Objective** | A peer can hold my data without being able to read it, and I can lose a node without losing my identity |
-| **Depends on** | Steps 2 and 4; a decision record for encryption with its new dependencies; a decision record for a person's identity |
-| **Tasks** | A signed list of a person's nodes: add, revoke, a recovery key that is a member and not the root. Revocation carried by that list. A paper key. A random key for each file; chunked authenticated encryption; keys wrapped with HPKE to nodes and people; signed wraps. Groups by epoch keys. Key rotation. Recovery tested by destroying a node's state |
-| **Risks** | New cryptographic crates in a second generation beside the reviewed ones. Mistakes here are silent and permanent. A storage node still sees sizes, counts, timing and who asks. Encrypted content means a host does not know what it holds, which raises the legal questions of the evaluation's appendix. Losing every node and the paper key is final |
+| **Depends on** | Steps 2 and 4. [ADR-0032](../adr/0032-tur-network-private-data.md), accepted for stage 1; stages 2 to 4 need the owner's answers to its other seven questions |
+| **Tasks** | In the four stages of the [design](tur-network-private-data.md), section 16. **1, in the code:** sealed sites, hosts without keys, read keys given by the publisher's node, a new epoch when a reader is removed, a printed key. **2:** a person's key on paper and a signed list of nodes. **3:** keys wrapped to readers and stored with the site; recovery after every node is lost. **4:** a lock for the key files. Groups are in none of them |
+| **Left of stage 1** | A cryptographer's reading. The test switches out of ordinary builds. A reader that waits for its key file. Wiping of the texts around a key. Fuzz targets, the benchmark. The router experiment with a sealed site. Real machines |
+| **Risks** | The way chunks are encrypted is the project's own and unreviewed. Stage 3 adds a cryptographic crate. Mistakes here are silent and permanent. A storage node still sees sizes, counts, timing and who asks. Encrypted content means a host does not know what it holds, which raises the legal questions of the evaluation's appendix. Losing every node and the paper key is final |
 | **Testing** | E1 with test vectors from the standards. E2: a host that is given only ciphertext; a removed member who cannot read what is written after removal; recovery from the paper key |
 | **Success** | Addendum milestone 3 at E2 or E3: only authorised identities decrypt; integrity, access restriction, key rotation and recovery each shown by a test |
 | **Kill or pivot** | No implementation of the key-wrapping standard passes the licence check and a review: store private data on own nodes only and stop at transport encryption. Group keys prove too complex to get right: support a person's own nodes and named individuals, no groups |
 | **Complexity** | large for a person's identity and file encryption. research for group keys with removal that people can understand |
-| **State** | Designed. Not started |
+| **State** | **Stage 1 done in the code, as an experiment for test data**, at E1 (run 51369887810, 302 tests, red for formatting only) and E2 (run 51368267157, 144 tests, green). One process on one runner each time. Not at E3. Stages 2 to 4: designed, not started, not accepted |
 
 ### Step 7. Sync of shared data
 
@@ -356,7 +361,7 @@ and the decisions above are all needed.
 |---|---|---|---|
 | 0 | Assessment, target architecture, dependency map, technology comparison, threat model, roadmap, decisions; no rewrite | 0 | Covered by the six documents. Nothing in the existing project was changed |
 | 1 | Node identities, secure connections, discovery, node management, diagnostics, recovery, a minimal developer interface; three to ten computers; different networks | 1, 2, 3 | Identity, pairing, admission, messages, recovery, encrypted connections, a control socket: done at E1 to E3. Discovery beyond exchanged addresses: step 12. Diagnostics: codes and events, no page. **The success criterion asks for three independently operated computers: E5, which the project cannot produce** |
-| 2 | Content addressing, chunking, verification, encrypted transfers, replication, retrieval, availability monitoring, sync | 4, and 6 for encryption at rest | Done at E1 and E2: chunking, verification, encrypted transfer, copies, retrieval, audits. Encryption at rest: step 6. Sync: step 7 |
+| 2 | Content addressing, chunking, verification, encrypted transfers, replication, retrieval, availability monitoring, sync | 4, and 6 for encryption at rest | Done at E1 and E2: chunking, verification, encrypted transfer, copies, retrieval, audits. Encryption at rest: sealed sites, an experiment at E1 and E2. Sync: step 7 |
 | 3 | A sync framework, offline operation, conflict resolution, an application on three computers | 7 | Designed |
 | 4 | Sandboxed deterministic WebAssembly on the processor; manifests, limits, scheduling, verification, permission | 8 | Designed. "Worker registration" and "scheduling" are among trusted peers, not a public pool |
 | 5 | SDK, application permissions, interfaces, documentation, examples | 10 | Designed. The control socket of step 3 exists and is the first part |
@@ -376,7 +381,7 @@ simulated routers on one machine; recovery and sub-names on simulated witnesses 
 |---|---|---|---|
 | 1 | A static site published from a person's computer, fetched by another, with an authenticated identity and address | 4, and the gateway of step 5 | Done at E2, and E3 for the transfer. The other user is a paired peer, not anybody. No browser was used in a test |
 | 2 | The site on three independent machines; publisher disconnected; still reachable | 4 | Done at E1 and E2 with three hosts and the publisher gone (N4). "Independent machines" is E5 |
-| 3 | Encrypted personal files held by others; only authorised identities decrypt; rotation and recovery | 6 | Designed |
+| 3 | Encrypted personal files held by others; only authorised identities decrypt; rotation and recovery | 6 | In part, at E1 and E2, with test data: hosts without keys, access, rotation. Recovery only from another node or a printed key. Recovery after every node is lost: designed |
 | 4 | A sandboxed task run by another machine with a verifiable result | 8 | Designed. "Verifiable" means confirmed by replication, not proved |
 | 5 | A participant's GPU answers another's approved inference task | 9 | Designed, in the reduced form of a whole request inside a trusted group. No CI runner has a GPU |
 | 6 | A small distributed training experiment compared with central training | none | An experiment for the frontier page. Not a product step |
@@ -475,7 +480,8 @@ can fetch anything.
 
 **Done on 23 December 2026:** the core (N1), three of the four repairs, the daemon
 at E2 and E3 (N2, N3), sites and copies (N4, N5), the gateway, and the ledger of names
-at E1 to E3 (N7). No kill criterion was met. The order from here:
+at E1 to E3 (N7). No kill criterion was met. Sealed sites, stage 1 of step 6, ran at E1 and
+E2 on the same day; they had no hypothesis on the frontier page. The order from here:
 
 1. **A green run of the core as committed** (step 1). Small, and it closes a gap in
    the evidence.
@@ -485,9 +491,10 @@ at E1 to E3 (N7). No kill criterion was met. The order from here:
    can still refute the choice of transport, which everything else stands on. If two
    ordinary home networks do not connect directly or through that relay, the
    transport is reopened, as for N3.
-4. **Encryption of what is stored, and a person's identity** (step 6). Before it,
-   nobody should keep another person's private data. The commitment in the pairing
-   digits goes with it, while nothing is released.
+4. **The cryptographer's reading of sealed sites, what else is left of stage 1, and a
+   person's identity** (step 6). Before the reading nobody should keep private data with
+   another person. The commitment in the pairing digits goes with it, while nothing is
+   released.
 5. **Discovery on the local network** (step 12). Step 3 of this list will show how
    often it is missed.
 6. **Packaging** (step 5): the unit, the image, the page, a real browser in a test.

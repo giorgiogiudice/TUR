@@ -305,7 +305,7 @@ starting point. Accepting this record does not accept them.
 | P2 | A site is a publisher key and a chain of signed, numbered records. Equivocation is refused and reported. A site can be moved as a package. Local names only. A loopback gateway for browsers, static sites first | Storage and sites |
 | P3 | Hosting is off until a person switches it on and sets a quota. The host pulls. A copy counts only after a recent audit, and hosts in one failure domain count once | Storage and sites |
 | P4 | Deletion is described as what it is: the local copy, a signed request to hosts, or destroying a key | Storage and sites |
-| P5 | Stored content is encrypted before it leaves the node: a random key for each file, the ciphertext addressed, keys wrapped with HPKE. This brings new cryptographic dependencies | Encryption |
+| P5 | Stored content is encrypted before it leaves the node: a random key for each file, the ciphertext addressed, keys wrapped with HPKE. This brings new cryptographic dependencies. *Replaced by [ADR-0032](0032-tur-network-private-data.md), whose stage 1 is accepted and is an experiment* | Encryption |
 | P6 | Shared data: an existing CRDT engine behind a narrow interface, with a thin sync of our own. Eventual consistency only | Sync |
 | P7 | Compute: WebAssembly core modules in a short-lived child process inside an operating-system sandbox; manual approval first; results checked by replication, described as detecting faults and lone cheats, never as proof | Compute |
 | P8 | AI: a whole request sent to a trusted peer through a loopback proxy into the existing provider layer. P@x explains and diagnoses; it never pairs, shares or spends | Compute, or one of its own |
@@ -350,7 +350,8 @@ Harder, and what must now be true elsewhere:
 - **Of four weaknesses of the first core, three are repaired** (trust before
   the comparison of the digits, revocation that stayed on one node, no limits
   for trusted peers). **Waiting messages are still unencrypted on disk,** and
-  so are the mailbox and the content that is kept.
+  so are the mailbox and the content that is kept, but for sealed sites
+  ([ADR-0032](0032-tur-network-private-data.md)).
 - **Passing revocations between own nodes makes a stolen own node more
   dangerous:** it can revoke the others first. Nodes report it prominently.
   Only a key that ranks above the nodes would prevent it, and that belongs to

@@ -7,7 +7,9 @@ their tests in CI. The tests ran on a simulated network, between daemons in one
 process on the loopback interface, and between daemons in network namespaces
 with simulated routers on one runner. A ledger for names that everybody shares,
 which is a separate proposal, is carried by the daemon and ran in both places too.
-**Nothing has run between two real
+**Sealed sites**, which hosts keep and cannot read, are an experiment for test data
+only: they ran in one process, not behind routers, and no cryptographer has read
+them. **Nothing has run between two real
 computers or across a real network**, and nothing is in the image. Decision:
 [ADR-0030](../adr/0030-tur-network.md) (Proposed). Every statement below is
 labelled as one of: **implemented** (code is committed, and a CI run is named),
@@ -16,11 +18,13 @@ labelled as one of: **implemented** (code is committed, and a CI run is named),
 
 - Code: `services/tur-network/` (the core) and `services/tur-networkd/` (the
   daemon) on branch `feat/tur-networkd`. This document describes commit
-  `f56ae4f`; what it says about names (4.18) describes `05d20af`. File names without a component are relative to
+  `f56ae4f`; what it says about names (4.18) describes `05d20af`, and about sealed
+  sites (4.17) `4f5d763`. File names without a component are relative to
   `services/tur-network/`.
 - Proof: workflow `exp-network` (section 10). The daemon with everything in it:
-  run 51234066928, and with the ledger of names run 51255306781. The core with
-  everything in it: run 51228353618. Simulated routers: run 51234890429, and with
+  run 51234066928, with the ledger of names run 51255306781, and with
+  sealed sites as well run 51368267157. The core with everything in it: run
+  51369887810, red for formatting only. Simulated routers: run 51234890429, and with
   names run 51265837835.
 - Components' own references: [core](../../services/tur-network/README.md),
   [daemon](../../services/tur-networkd/README.md),
@@ -31,6 +35,8 @@ labelled as one of: **implemented** (code is committed, and a CI run is named),
 - What comes next: [roadmap](tur-network-roadmap.md).
 - The hypotheses, their kill criteria and what came out: [frontier.md](../frontier.md).
 - Names that everybody shares, a separate proposal: [tur-names.md](tur-names.md).
+- Sealed sites, and a person above their nodes: [private data](tur-network-private-data.md),
+  accepted for its stage 1 in [ADR-0032](../adr/0032-tur-network-private-data.md).
 
 Words: a computer that takes part is a **node**. Another node is a **peer**.
 A person's other computers are their **own nodes**. The word "device" is not
@@ -121,7 +127,8 @@ simulated routers. All of it on single hosted runners.
 | Discovery on the local network, or anywhere beyond exchanged addresses | **Not implemented**. The setting `lan_discovery` has no effect | |
 | systemd unit | **Not written** | |
 | A person's identity as a signed list of their nodes; recovery | **Designed** | |
-| Encryption of stored content | **Designed** | Needs new dependencies |
+| Encryption of stored content: sealed sites, stage 1 | An **experiment, implemented**, test data only. E1 and E2, in one process. Not E3. **No cryptographer has read it** | 4.17; [private data](tur-network-private-data.md); runs 51369887810, 51368267157 |
+| Encryption: a person's key, wrapped keys, recovery, a lock for key files (stages 2 to 4) | **Designed** | Stage 3 needs a new dependency |
 | Synchronisation of shared data | **Designed** | |
 | Compute (sandboxed WebAssembly) | **Designed** | |
 | AI: a whole request sent to a trusted peer | **Designed** | |
@@ -144,7 +151,7 @@ simulated routers. All of it on single hosted runners.
 | **TUR OS** | The computer itself: hardware, applications, sandboxing, local AI, updates, recovery | The existing project | Unchanged by this work. No existing component is modified |
 | **TUR Network** | Identity of a node, pairing, trust, admission, connections, messages, addresses | `tur-network` (the core, a library and an offline command line) and `tur-networkd` (the daemon around it) | Implemented; one runner only |
 | **TUR Identity** | Who a node is; later, who a person is and which nodes are theirs; site publishers | Part of the core: `src/identity.rs`, `src/site.rs` | Node key and site key implemented. A person's signed list of nodes, and recovery: designed |
-| **TUR Storage** | Content by its hash, sites, hosting for others, audits; later encryption | In the core, with a store kept by the daemon | Implemented without encryption. Encryption designed |
+| **TUR Storage** | Content by its hash, sites, hosting for others, audits, sealed sites | In the core, with a store kept by the daemon | Implemented. Open sites are not encrypted. Sealed sites are an experiment |
 | **TUR Compute** | Running a sandboxed task for a trusted peer and checking the result | A separate short-lived child process started by the daemon | Designed, not started |
 | **TUR SDK** | One interface for applications: identity, network, storage, compute | First the control socket; later a library over it | Socket implemented; library designed |
 | **TUR AI integration** | A whole inference request sent to a trusted peer that has the model; P@x explains and diagnoses the node | A loopback proxy of the daemon into the existing provider layer; read-only tools for P@x | Designed, not started |
@@ -414,7 +421,8 @@ of that has passed; its `seq` is the time in milliseconds, or one more than
 the last.
 
 Abilities (`Ability`): `connect`, `message`, `blob-fetch` (may fetch what this
-node keeps) and `blob-store` (may ask this node to keep a site). `sync` and
+node keeps), `blob-store` (may ask this node to keep a site) and `seal-keys` (an own
+node is given the read keys of the sealed sites published here). `sync` and
 `compute-run` are reserved names that nothing implements. Pairing gives
 `connect` and `message`; the person adds the others to a peer by hand.
 
@@ -573,15 +581,17 @@ that one code.
 
 Protocols are versioned by name. A new version is a new name.
 
-| The other node is | `tur/pair/1` | `tur/ping/1`, `tur/addr/1`, `tur/site/1`, `tur/revoke/1` | `tur/msg/1` | `tur/blob/1` | `tur/host/1` | anything else |
+| The other node is | `tur/pair/1` | `tur/ping/1`, `tur/addr/1`, `tur/site/1`, `tur/revoke/1`, `tur/key/1` | `tur/msg/1` | `tur/blob/1` | `tur/host/1` | anything else |
 |---|---|---|---|---|---|---|
 | unknown | only while an invitation is open, there is room in the trust list, and within the rate limit | no | no | no | no | no |
 | trusted | while an invitation is open | with `connect` | with `connect` and `message` | with `connect` and `blob-fetch` | with `connect` and `blob-store` | no |
 | revoked | no | no | no | no | no | no |
 
-Two protocols look closer after that. `tur/site/1` answers questions about a
+Three protocols look closer after that. `tur/site/1` answers questions about a
 site only to a node with `blob-fetch`; anybody else is told `unknown`.
-`tur/revoke/1` acts only on what an own node says (4.12).
+`tur/revoke/1` acts only on what an own node says (4.12). `tur/key/1` gives a read key
+only for a site that is published here, and only to its readers and to own nodes with
+`seal-keys` (4.17).
 
 A trusted node may pair again while an invitation is open. Without that, a
 pairing whose last answer was lost could never be repaired.
@@ -920,14 +930,39 @@ delete a hosted copy when an honest withdrawal reaches them. Public content that
 somebody already copied cannot be recalled. For private content the only firm
 deletion is destroying the key.
 
-**Encryption of stored content** is **designed, not started**. A random key for
-each file; chunked authenticated encryption; the address is that of the
-ciphertext, never of the plaintext; keys wrapped to recipients with HPKE and the
-wraps signed; groups by epoch keys, where removing a member starts a new epoch; no
-convergent encryption. A storage node would still see sizes, counts, timing and
-who asks. This needs `x25519-dalek` and `hpke`, which the project does not use
-today. **Until then every host can read what it holds**, and so can anybody who
-can read the disk.
+**Encryption of stored content.** There are two kinds of site.
+
+**Open sites are not encrypted. Every host can read what it holds**, and so can
+anybody who can read its disk.
+
+**Sealed sites** are encrypted on the publisher's node: files, paths, title. They are
+stage 1 of [private data](tur-network-private-data.md), **implemented as an experiment
+and for test data only**, until a cryptographer has read its sections 5 and 6. Files:
+`src/seal.rs`, `src/sealed.rs`, `src/sealkeys.rs`, `src/node/sites/sealed.rs`, and
+`services/tur-networkd/src/sealed.rs`. In short:
+
+- Each chunk has a key that is derived from the chunk and a secret of the publisher.
+  The chunk keys are in the manifest, and a **read key** for each epoch opens that.
+  Everything is made with `ring`, so there is no new dependency. The construction is the
+  project's own.
+- **A host has no key and is sent none.** It fetches, counts and answers audits from lists
+  of ciphertext. It still sees the size of the site, about how many files there are and
+  how large in steps of the padding, which chunks are equal between versions of one site,
+  when and how much changes, and who fetches.
+- **A reader gets the key from the publisher's node** over `tur/key/1`, if the person
+  named it or it is an own node with `seal-keys`, and only if it has `sealed_keys` on. A
+  key can be printed.
+- **Taking a reader away takes nothing back.** It keeps what it fetched, and can read what
+  stays the same in later versions.
+- A key is a plain file on every node that reads. Whoever has that node has the site.
+- The gateway answers for a sealed site as for one it does not know.
+- A site is sealed from its first version or never.
+
+*Shown* in one process on one runner: runs 51369887810 (the core, 302 tests) and
+51368267157 (daemons, 144 tests). *Not shown:* two computers, routers, a browser, speed, or
+that the construction is sound. A person's key, keys wrapped for readers, recovery and a
+lock for the key files are **designed**. This replaces the earlier design of this section,
+with a random key for each file and HPKE.
 
 ### 4.18 Names
 
@@ -966,13 +1001,15 @@ the limits.
 
 ### 4.19 Error codes
 
-File: `src/codes.rs`. The core has 89 codes in eight topics, each with a title,
+File: `src/codes.rs`. The core has 99 codes in nine topics, each with a title,
 severity, detection, user message, technical explanation and recovery action:
 `TUR-NETWORK-NODE` (13: identity, settings, saved data), `-PEER` (14: trust,
 admission, budgets, revocation), `-PAIR` (12), `-WIRE` (10: frames and signed
-statements), `-MSG` (5), `-BLOB` (9), `-SITE` (20) and `-HOST` (6).
-`tur-network codes --json` prints them. The daemon adds 27:
-`TUR-NETWORK-DAEMON-001` to `-008`, `TUR-NETWORK-CTRL-001` to `-005` and
+statements), `-MSG` (5), `-BLOB` (9), `-SITE` (20), `-HOST` (6) and `-SEAL` (10:
+sealed sites).
+`tur-network codes --json` prints them. The daemon adds 28:
+`TUR-NETWORK-DAEMON-001` to `-008`, `TUR-NETWORK-CTRL-001` to `-006` (the last: what
+cannot be undone was not confirmed) and
 `TUR-NETWORK-NAMES-001` to `-014` (`services/tur-networkd/src/errors.rs`). The
 ledger has a family of its own, `TUR-NAMES-*`, with 78.
 
@@ -1003,7 +1040,7 @@ and is refused while a daemon runs on the same state (`TUR-NETWORK-NODE-013`).
 | `site export`, `site import`, `site unpin` | A site as a directory, to carry on a disk |
 | `site key export`, `site key import` | The key of a site. It is a secret |
 | `store status`, `store gc` | What is stored and why; deletes what nothing needs |
-| `settings show`, `settings set NAME VALUE` | The twelve settings: participation, listening, relays, limits, budgets, hosting |
+| `settings show`, `settings set NAME VALUE` | The fourteen settings: participation, listening, relays, limits, budgets, hosting, sealed sites |
 | `codes` | Prints the error-code registry |
 
 Options for every command: `--state-dir DIR` and `--json`. Exit status: 0 on
@@ -1029,7 +1066,10 @@ directory is created with mode 0700 and every file with mode 0600.
 | `revocations.json` | Revocations that the person's other nodes have not heard of yet | no |
 | `settings.json` | The settings | no |
 | `sites.json`, `pins.json`, `replication.json` | Records and local names of sites; what is kept and why; copies asked for and what is known of each host | no |
-| `blobs/` | The content, each piece named by its hash, **not encrypted** | private |
+| `sites/<site>.sealed.json` | Written by the daemon for a sealed site published here: that it is sealed, its title, its directory | private |
+| `sealed-keys.json` | The read keys of sealed sites, **not encrypted**. Refused if its group or others have any access | yes |
+| `sealed-sites.json` | The sealed sites published here, their epochs and readers | private |
+| `blobs/` | The content, each piece named by its hash. **Not encrypted, but for sealed sites** | private |
 | `mailbox.jsonl` | Written by the daemon: messages that arrived, at most 10,000 | private |
 | `names/` | Written by the daemon, if it follows a ledger of names: the ledger, contacts, operations that wait, and for a witness its votes and proofs against others. One held back shows a name not yet registered | that one, until it is registered |
 | `daemon.lock` | Empty. Locked by whatever changes the state | no |
@@ -1061,6 +1101,7 @@ line, 32 clients, 16 of them subscribers.
 | `send`, `mailbox` | Messages |
 | `hosting`, `hosting_set`, `store` | What is kept for others, and all that is stored |
 | `site_create`, `site_publish`, `site_list`, `site_status`, `site_replicate`, `site_fetch`, `site_unpin`, `site_withdraw`, `site_export`, `site_import` | Sites |
+| `site_share`, `site_unshare`, `site_rotate`, `site_reseal`, `site_open`, `site_read_key`, `site_read_key_take`, `settings`, `settings_set` | Sealed sites (4.17) |
 | `names_…` | The ledger of names, if there is one (4.18) |
 | `operations` | Publishing, fetching, exporting and importing answer at once with a number; this tells how they go on |
 | `subscribe` | Events, one on each line, from then on |
@@ -1218,16 +1259,17 @@ then shared data through sync, then handlers on hosts, which is deferred).
 
 | Step | What happens | State |
 |---|---|---|
-| 1 | The file is encrypted on the person's node with a key of its own | **D**; needs new dependencies |
-| 2 | The ciphertext is cut into chunks and addressed | **I** for content as it is, **D** for ciphertext |
+| 1 | The file is encrypted on the person's node | **I** as a sealed site, for test data only |
+| 2 | The ciphertext is cut into chunks and addressed | **I** |
 | 3 | The person's own nodes, and peers who switched hosting on, pull and keep it | **I** |
 | 4 | Hosts are audited. The person sees how many answered lately, counted by failure domain | **I** (audit, `site status`), **D** (dashboard) |
-| 5 | The file's key is wrapped to the person's other nodes and to chosen people | **D** |
-| 6 | If a node is lost, another own node still has the key; a paper key is the next resort | **D** |
-| 7 | Deleting: unpin, ask hosts to withdraw, or destroy the key | **I** (the first two), **D** (the key) |
+| 5 | The site's read key reaches the person's other nodes and chosen people | **I** from the publisher's node, over a connection. **D** wrapped and stored with the site |
+| 6 | If a node is lost, another own node still has the key; a paper key is the next resort | **I** for reading, if another node had the key or it was printed. **D** the person's paper key |
+| 7 | Deleting: unpin, ask hosts to withdraw, or destroy the key | **I** on this node. Nobody can check that another node destroyed its key |
 
-Until step 1 exists, anything kept on a peer's node can be read by that
-peer. So before encryption is built, private data belongs on own nodes only.
+What is kept as an open site on a peer's node can be read by that peer. A sealed site
+is meant to end that, and nobody from outside has checked that it does. **So for now
+private data still belongs on own nodes only.**
 
 ### 6.4 "A community builds its own network services"
 
@@ -1258,9 +1300,9 @@ for that; nothing uses it, and no design for groups is written.
 | **Replicas** | The number shown is that of hosts that *answered* an audit of the newest version in the last 24 hours, by failure domain (4.16). **Implemented** | That each host has a copy of its own; that the hosts are independent machines; that the copies will be there tomorrow |
 | **Sites** | A reader never accepts a record with a lower number than one it holds, nor two records with one number. **Implemented** | Freshness. A host that withholds the newest record cannot be told from a host that has not received it, unless another host has it |
 | **Sync** | Eventual consistency only: nodes that have received the same changes show the same state. **Designed** | Strong or global consistency. Transactions across nodes. Erasing history: the planned engine keeps it |
-| **Deletion** | The local copy; a signed request to hosts. **Implemented**. Destroying a key: **designed** | Recalling public content that somebody copied. A withdrawal does not delete what a reader fetched for themselves |
+| **Deletion** | The local copy; a signed request to hosts. **Implemented**. Destroying a read key on one node: **implemented** for sealed sites | Recalling public content that somebody copied. A withdrawal does not delete what a reader fetched for themselves |
 | **Compute results** | "Detects faults and lone cheaters". **Designed** | Proof. Two workers who agree to lie, or one bug in the same runtime on both, are not caught |
-| **Privacy** | Content is readable only by the two ends of a connection (TLS 1.3 in the transport; **implemented**). Who my peers are is told to my own nodes only (**implemented**). What is stored is **not** encrypted | Hiding addresses from peers. Hiding from a relay who talks to whom and how much. Anonymity |
+| **Privacy** | Content is readable only by the two ends of a connection (TLS 1.3 in the transport; **implemented**). Who my peers are is told to my own nodes only (**implemented**). What is stored is **not** encrypted, but for sealed sites, which are an experiment (4.17) | Hiding what a host of a sealed site still sees: sizes, times, who fetches. Hiding addresses from peers. Hiding from a relay who talks to whom and how much. Anonymity |
 | **Keys** | A node key never leaves its node. **Implemented** | Recovery after losing every node and the paper key. That loss is final, and the design says so |
 
 ---
@@ -1517,6 +1559,10 @@ The runs of 23 December 2026:
 | 51255306781 | `05d20af` | The daemon with that ledger and `names witness-init` | **Green as committed**: Clippy, formatting, lockfile, 129 tests |
 | 51263296689 | `05d20af` | Router experiment with names (P10, P10b) | Red: P10 broke off in its first step through a mistake in the harness. Every other phase held |
 | 51265837835 | `07674d5` | The same, harness corrected | Every phase ran, every assertion held |
+| 51355800700 | `ca1d094` | The core with sealed sites, first compile | Clippy clean, 294 tests passed. Red: formatting |
+| 51361624617 | `565ec95` | The daemon with sealed sites, first compile | Clippy clean, 142 of 143 tests passed, the six with sealed sites among them. Red: `a_node_that_is_cut_off_says_so`, an older test about names; formatting |
+| 51368267157 | `4f5d763` | The same, after a second reading and with an explicit unlock of the state directory | **Green as committed**: Clippy, formatting, lockfile, 144 tests |
+| 51369887810 | `4f5d763` | The core at that commit | Clippy clean, 302 tests passed. Red: formatting |
 
 The 214 tests of the core are 158 unit tests, 10 of the command line, 24 whole
 nodes on a simulated network, 4 of budgets, 15 of sites, and 3 against the schema.
@@ -1525,10 +1571,17 @@ relay, 9 with sites. The 129 are 100 unit tests, the same 17 with whole daemons,
 with the ledger of names. What those 12 and the ledger's own 233 show is in
 [tur-names.md](tur-names.md), section 10.
 
+With sealed sites the core has 302: 213 unit tests, 12 of the command line, 24, 4, 15 and 3
+as before, and 31 with sealed sites on a simulated network. The daemon has 144: 109 unit
+tests, the same 17 with whole daemons, 13 with the ledger, and 5 with sealed sites. One of
+the 13 is about a sealed site too.
+
 **One gap.** No run of the core's own checks is green as committed. The last one
-wanted formatting only, commit `ede4121` contains exactly that patch, and the
-daemon's green run compiles the core at that state. But the core's 214 tests have
-not been run again on it.
+wanted formatting only, commit `17c7933` is exactly that patch, and no run has it.
+
+**The failure in 51361624617** said only that a daemon "ended at once". The likely reason
+is a race in giving back the lock of the state directory. That was changed, and the test
+passed once afterwards, which does not prove the reason.
 
 What the simulated tests and the tests with daemons show:
 
@@ -1544,10 +1597,12 @@ What the simulated tests and the tests with daemons show:
 | `two_nodes_meet_at_the_relay_of_their_settings` | daemon | A relay, and no direct address |
 | `a_site_outlives_the_computer_that_published_it` | daemon | Five daemons: one publisher, three hosts in three labelled domains, one reader paired with **one** of the hosts. The publisher is stopped for good; the reader then fetches by identifier from that host, and its gateway serves the exact bytes. Then that host stops too, and the reader still serves its own copy |
 | `the_gateway_answers_for_nothing_but_its_sites`, `the_gateway_does_not_start_where_others_could_reach_it` | daemon | The rules of 5.5 |
+| `a_host_stores_and_audits_a_sealed_site_without_a_key`, `nothing_a_host_is_given_contains_a_path_a_title_or_a_plaintext_hash`, `an_unshared_reader_still_reads_what_did_not_change` | core | Sealed sites, and a limit of theirs. All tests: [private data](tur-network-private-data.md), section 13 |
+| `tests/sealed.rs`, five scenarios; `a_name_does_not_open_a_sealed_site_for_browsers` | daemon | Two hosts without a key, a reader after the publisher is gone, a reader who is taken away, the gateway, files that cannot be written or are lost. Frames are taken at the hand-over to the transport, not on the wire |
 | `a_large_site_arrives_and_nobody_is_kept_waiting`, `a_site_travels_on_a_disk`, `hosts_in_one_place_count_once` | daemon | Flow control, packages, failure domains |
 
-**The daemons of `tests/loopback.rs`, `tests/sites.rs` and `tests/names.rs` run in one
-process**, the
+**The daemons of `tests/loopback.rs`, `tests/sites.rs`, `tests/sealed.rs` and
+`tests/names.rs` run in one process**, the
 test program, on 127.0.0.1. Between them is real QUIC with real keys; around them is
 one operating-system process. Separate processes exist only in the next section.
 
@@ -1618,7 +1673,7 @@ state now:
   limited only by the transport's flow control.
 - **W4. Messages that wait are unencrypted in `outbox.json`. Not repaired.** It
   waits for a place to keep a key that other programs of the person cannot read.
-  The mailbox and the stored content are unencrypted as well.
+  The mailbox, open sites and the read keys of sealed ones are unencrypted as well.
 
 Evidence:
 
@@ -1675,8 +1730,9 @@ Sites and copies:
 21. **An audit cannot show separate copies** (4.16), nor tomorrow's existence.
 22. Freshness rests on somebody honest telling the newest record.
 23. Equivocation is noticed only by a node that sees both records.
-24. **No encryption of stored content.** A host, and anybody with the disk, can
-    read what it holds.
+24. **Open sites are not encrypted.** A host, and anybody with its disk, can read what
+    it holds. Sealed sites are, by a construction that nobody from outside has read, and
+    a node that reads one keeps its key beside it.
 25. A withdrawal is a request. A node that is not honest, or never connects again,
     keeps what it has.
 
@@ -1718,8 +1774,8 @@ Dependencies:
 41. The transport's advisories are published on its repository only and are not in
     the database `cargo audit` reads. The workflow has no check for known
     vulnerabilities at all.
-42. Encryption will need a second generation of the cryptographic crates the project
-    has reviewed.
+42. Stage 3 of the encryption will need another cryptographic crate. Stage 1 needed
+    none.
 43. The WebAssembly runtime planned for compute had 94 advisories in 2026, seven
     critical, three of them escapes from the sandbox in default settings
     (https://github.com/bytecodealliance/wasmtime/security/advisories). That is why
@@ -1789,7 +1845,8 @@ that other documents refer to are kept.
    the files.
 
 5. **New cryptographic dependencies, and a commitment in the pairing digits.**
-   Encryption needs `x25519-dalek` and `hpke`. The digits need a commitment so that
+   *Since ADR-0032:* sealed sites needed no new crate; its stage 3 would add
+   `x25519-dalek`. The digits need a commitment so that
    they cannot be matched by trying keys; that needs no new crate, but another
    message. Options: (a) both with the encryption record; (b) the commitment first,
    before the protocol is released.
