@@ -114,7 +114,8 @@ def changes(entry: dict | None) -> str:
             parts.append(f"{label}: {len(entry[key])}")
     if "bcd_firmware_display_order_after" in entry:
         parts.append("BCD firmware display order changed")
-    for store, label in (("pc_vars", "PC variables"), ("guest_vars", "guest variables"), ("session_vars", "session's own variables")):
+    for store, label in (("pc_vars", "PC boot variables"), ("guest_vars", "guest boot variables"),
+                         ("session_vars", "session's own boot variables")):
         names = entry.get(f"{store}_changed")
         if names:
             parts.append(f"{label}: {', '.join(names[:8])}{' …' if len(names) > 8 else ''}")
@@ -124,6 +125,30 @@ def changes(entry: dict | None) -> str:
         return "reference for the guest's variables (" + (" ".join(
             (entry.get("guest_vars_boot") or {}).get("boot_order") or []) or "no BootOrder") + ")"
     return "; ".join(parts) or "nothing"
+
+
+# The vendor GUIDs of a store's names in results.json ("<name>-<guid>"): UEFI's global variables, which hold the
+# boot entries, and the one the firmware keeps its monotonic counter under. The second is believed to be edk2's
+# (gMtcVendorGuid); it was not checked against edk2's source.
+GLOBAL_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+FIRMWARE_COUNTER = "MTC-eb704011-1402-11d3-8e77-00a0c969723b"
+
+
+def other_variables(entry: dict | None) -> str:
+    """Firmware variables outside the global ones that a start changed (`*_all_changed`; changes() shows the global
+    ones). Apart, because the two mean different things: a changed boot variable is Windows or the firmware
+    rewriting the boot entries; the firmware's own counter moved in every native start of run 48697718409, and by
+    itself says nothing about Windows."""
+    entry = entry or {}
+    parts = []
+    for store, label in (("pc_vars", "PC"), ("guest_vars", "guest")):
+        names = [n for n in entry.get(f"{store}_all_changed") or [] if not n.lower().endswith(GLOBAL_GUID)]
+        others = [n for n in names if n != FIRMWARE_COUNTER]
+        if FIRMWARE_COUNTER in names:
+            parts.append(f"{label}: the firmware's own counter moved (MTC)")
+        if others:
+            parts.append(f"{label}: OTHER variables changed: {', '.join(others[:8])}{' …' if len(others) > 8 else ''}")
+    return "; ".join(parts)
 
 
 def tur_entry(entry: dict | None) -> str:
@@ -405,11 +430,17 @@ def write(out: pathlib.Path) -> None:
     if boot_state:
         lines += ["## Boot state after each start (EFI system partition, both firmware variable stores)", "",
                   "Each row is compared with the row before it, so every change belongs to exactly one start. "
-                  "The manifests are in boot-state/ (one small file each), not here.", ""]
+                  "The manifests are in boot-state/ (one small file each), not here.", "",
+                  "\"What changed\" names a firmware variable only when it is one of UEFI's global ones (the boot "
+                  "entries, their order, consoles, language): that is Windows or the firmware rewriting the boot "
+                  "settings. Variables under any other vendor's GUID are in the column after it. The firmware's own "
+                  "counter (MTC) moved in every native start of run 48697718409; by itself it says nothing about "
+                  "Windows.", ""]
         lines += table(["After", "Compared with", "Files on the partition", "BCD objects", "What changed",
+                        "Firmware variables that are not boot variables",
                         "TUR's entry in the PC's BootOrder"],
                        [[e.get("after"), e.get("since"), e.get("esp_files"), e.get("bcd_objects"), changes(e),
-                         tur_entry(e)] for e in boot_state])
+                         other_variables(e), tur_entry(e)] for e in boot_state])
 
     records = (scenarios.get("final") or {}).get("boot_records_by_start")
     if records:

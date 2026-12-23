@@ -1596,6 +1596,33 @@ class PassTable(unittest.TestCase):
                          "never (given up after 194.0 s)")
 
 
+class FirmwareVariables(unittest.TestCase):
+    """summary.py: "Windows changed a boot variable" and "the firmware's own counter moved" are told apart."""
+
+    COUNTER = "MTC-eb704011-1402-11d3-8e77-00a0c969723b"
+
+    def test_the_counter_and_the_boot_variables(self):
+        import summary
+        from dualrunlib import ovmfvars
+        self.assertEqual(summary.GLOBAL_GUID, str(ovmfvars.GLOBAL))
+        # native-0b of run 48697718409: only the counter; the global list is empty.
+        entry = {"since": "x", "pc_vars_changed": [], "pc_vars_all_changed": [self.COUNTER]}
+        self.assertEqual(summary.changes(entry), "nothing")
+        self.assertEqual(summary.other_variables(entry), "PC: the firmware's own counter moved (MTC)")
+        # native-0 of that run: Windows' or the firmware's change of the boot entries as well.
+        entry = {"since": "x", "pc_vars_changed": ["Boot0001", "BootOrder"], "pc_vars_all_changed": [
+            f"Boot0001-{ovmfvars.GLOBAL}", f"BootOrder-{ovmfvars.GLOBAL}", self.COUNTER]}
+        self.assertEqual(summary.changes(entry), "PC boot variables: Boot0001, BootOrder")
+        self.assertEqual(summary.other_variables(entry), "PC: the firmware's own counter moved (MTC)")
+
+    def test_a_vendors_variable_stands_out(self):
+        import summary
+        name = "Kernel_X-77fa9abd-0359-4d32-bd60-28f4e78f784b"
+        self.assertEqual(summary.other_variables({"pc_vars_all_changed": [name], "guest_vars_all_changed": [self.COUNTER]}),
+                         f"PC: OTHER variables changed: {name}; guest: the firmware's own counter moved (MTC)")
+        self.assertEqual(summary.other_variables(None), "")
+
+
 class PreviousEnd(unittest.TestCase):
     """experiment.previous_end: Windows' events read as how the start before ended."""
 
