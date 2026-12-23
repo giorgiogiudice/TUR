@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+
+//! The core of TUR Network, without a network.
+//!
+//! Every participating computer is a **node** with a key pair as its
+//! identity; another node is a **peer**. Nodes know each other by pairing and
+//! admit nobody else.
+//!
+//! This crate contains no sockets, no threads, no clock and no randomness of
+//! its own. Time and random bytes are passed in, so everything in the library
+//! is deterministic. A transport, which does not exist yet, will turn what
+//! happens on the network into [`node::Event`]s and carry out the
+//! [`node::Action`]s it is given back.
+//!
+//! * [`encoding`]: hexadecimal and base32, with strict decoders.
+//! * [`identity`]: node identifiers, the secret key and its file.
+//! * [`envelope`]: the one signed container for every signed statement.
+//! * [`files`]: how state files are read and written.
+//! * [`codes`]: the `TUR-NETWORK-*` error-code registry.
+//!
+//! Everything here is tested in memory and with a simulated network, not
+//! between real computers.
+
+#![forbid(unsafe_code)]
+
+/// Defines a field-less enum with a stable text form.
+///
+/// The generated type has `all()`, `as_str()` and `from_text()`, implements
+/// `Display`, and serialises as its text form.
+macro_rules! string_enum {
+    (
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident => $text:literal
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[$enum_meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        $vis enum $name {
+            $(
+                $(#[$variant_meta])*
+                $variant
+            ),+
+        }
+
+        impl $name {
+            /// Every value, in declaration order.
+            pub const fn all() -> &'static [$name] {
+                &[$($name::$variant),+]
+            }
+
+            /// The stable text form used in JSON output and on the command line.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $text),+
+                }
+            }
+
+            /// Parses the stable text form. Returns `None` for anything else.
+            pub fn from_text(text: &str) -> Option<$name> {
+                $name::all().iter().copied().find(|value| value.as_str() == text)
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+    };
+}
+
+pub mod codes;
+pub mod encoding;
+pub mod envelope;
+pub mod files;
+pub mod identity;
+
+#[cfg(test)]
+mod testing;
+
+pub use codes::{CodeEntry, NetworkCode, NetworkError, Severity};
+pub use identity::{NodeId, NodeSecret};
+
+/// Version of the JSON documents this crate writes.
+pub const SCHEMA_VERSION: u32 = 1;

@@ -1,0 +1,809 @@
+// SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+
+//! The error-code registry of TUR Network (specification §29.3), and the
+//! error type of this crate.
+//!
+//! Every code has one registry entry with a title, severity, detection
+//! criteria, user message, technical explanation and recovery action.
+//! [`NetworkCode::entry`] is an exhaustive `match`, so a code without an entry
+//! does not compile. The meaning of a released code never changes.
+//!
+//! The topics: `NODE` for this computer's identity, settings and saved data;
+//! `PEER` for trust and admission; `PAIR` for pairing; `WIRE` for frames and
+//! signed statements; `MSG` for messages.
+//!
+//! Two codes are the only ones another node is ever told:
+//! [`NetworkCode::PeerRefused`] and [`NetworkCode::PairRefused`]. The precise
+//! reason of a refusal stays on this computer.
+//!
+//! No text in this registry tells a user to bypass a check; a test scans the
+//! registry for such wording.
+
+use std::fmt;
+
+use serde::Serialize;
+use tur_core::{ErrorCode, Family};
+
+string_enum! {
+    /// How serious the condition behind a code is.
+    pub enum Severity {
+        /// Nothing is wrong; the code records a normal outcome.
+        Info => "info",
+        /// The user did not get what was asked for, by design, and nothing is wrong.
+        Notice => "notice",
+        /// Something needs the user's attention.
+        Warning => "warning",
+        /// The operation could not be carried out.
+        Error => "error",
+    }
+}
+
+string_enum! {
+    /// A stable TUR Network error code.
+    pub enum NetworkCode {
+        /// This computer has no node key.
+        KeyMissing => "TUR-NETWORK-NODE-001",
+        /// A node key exists already and was not replaced.
+        KeyExists => "TUR-NETWORK-NODE-002",
+        /// The key file can be opened by other users.
+        KeyPermissions => "TUR-NETWORK-NODE-003",
+        /// The key file is not a node key this version reads.
+        KeyFormat => "TUR-NETWORK-NODE-004",
+        /// The seed in the key file is not usable.
+        KeySeed => "TUR-NETWORK-NODE-005",
+        /// A state file could not be read.
+        StateUnreadable => "TUR-NETWORK-NODE-006",
+        /// A state file could not be written.
+        StateUnwritable => "TUR-NETWORK-NODE-007",
+        /// A state file has content this version does not accept.
+        StateInvalid => "TUR-NETWORK-NODE-008",
+        /// Participation is switched off.
+        NodeDisabled => "TUR-NETWORK-NODE-009",
+        /// A setting has an unknown name or an unusable value.
+        SettingInvalid => "TUR-NETWORK-NODE-010",
+        /// A text is not a node identifier.
+        NodeIdInvalid => "TUR-NETWORK-NODE-011",
+        /// The system gave no random bytes.
+        RandomUnavailable => "TUR-NETWORK-NODE-012",
+        /// The node is not in the trust list.
+        PeerUnknown => "TUR-NETWORK-PEER-001",
+        /// The node was revoked.
+        PeerRevoked => "TUR-NETWORK-PEER-002",
+        /// The node is trusted, but not for this.
+        AbilityMissing => "TUR-NETWORK-PEER-003",
+        /// A stream names a protocol this node does not speak.
+        ProtocolUnknown => "TUR-NETWORK-PEER-004",
+        /// Too many pairing attempts.
+        RateLimited => "TUR-NETWORK-PEER-005",
+        /// A name for a node is not usable.
+        LabelInvalid => "TUR-NETWORK-PEER-006",
+        /// The trust list is full.
+        PeerLimit => "TUR-NETWORK-PEER-007",
+        /// The one refusal that is told to another node.
+        PeerRefused => "TUR-NETWORK-PEER-008",
+        /// No invitation is open.
+        InvitationNone => "TUR-NETWORK-PAIR-001",
+        /// The invitation has expired.
+        InvitationExpired => "TUR-NETWORK-PAIR-002",
+        /// The invitation was used already.
+        InvitationUsed => "TUR-NETWORK-PAIR-003",
+        /// The invitation was given up after failed attempts.
+        InvitationVoid => "TUR-NETWORK-PAIR-004",
+        /// A node did not prove that it holds the ticket.
+        ProofInvalid => "TUR-NETWORK-PAIR-005",
+        /// A text is not a pairing ticket.
+        TicketInvalid => "TUR-NETWORK-PAIR-006",
+        /// The one refusal of pairing that is told to another node.
+        PairRefused => "TUR-NETWORK-PAIR-007",
+        /// The acceptance was not proved.
+        AcceptInvalid => "TUR-NETWORK-PAIR-008",
+        /// The connected node is not the one named in the ticket.
+        WrongInviter => "TUR-NETWORK-PAIR-009",
+        /// A frame has no content.
+        FrameEmpty => "TUR-NETWORK-WIRE-001",
+        /// A frame is larger than the limit.
+        FrameTooLarge => "TUR-NETWORK-WIRE-002",
+        /// The body of a frame is not what the protocol expects.
+        FrameInvalid => "TUR-NETWORK-WIRE-003",
+        /// A signed statement has an unknown form.
+        EnvelopeInvalid => "TUR-NETWORK-WIRE-004",
+        /// A signed statement is of another kind than expected.
+        EnvelopeKind => "TUR-NETWORK-WIRE-005",
+        /// The signature of a statement is wrong.
+        EnvelopeSignature => "TUR-NETWORK-WIRE-006",
+        /// A signed statement is larger than the limit.
+        EnvelopeTooLarge => "TUR-NETWORK-WIRE-007",
+        /// A statement was signed by a node that may not make it.
+        RecordSigner => "TUR-NETWORK-WIRE-008",
+        /// A statement is not valid at this time.
+        RecordTime => "TUR-NETWORK-WIRE-009",
+        /// A statement has content outside its limits.
+        RecordInvalid => "TUR-NETWORK-WIRE-010",
+        /// A message is longer than the limit.
+        MessageTooLarge => "TUR-NETWORK-MSG-001",
+        /// A message has an unusable identifier.
+        MessageInvalid => "TUR-NETWORK-MSG-002",
+        /// Too many messages wait for one node.
+        OutboxFull => "TUR-NETWORK-MSG-003",
+        /// A message names the wrong sender or receiver.
+        MessageMisaddressed => "TUR-NETWORK-MSG-004",
+        /// A message with this identifier is waiting already.
+        MessageDuplicate => "TUR-NETWORK-MSG-005",
+    }
+}
+
+/// A registry entry: everything specification §29.3 requires for a code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CodeEntry {
+    /// The code.
+    pub code: NetworkCode,
+    /// A short title.
+    pub title: &'static str,
+    /// How serious the condition is.
+    pub severity: Severity,
+    /// The facts that cause this code to be reported.
+    pub detection: &'static str,
+    /// What the user is told happened.
+    pub user_message: &'static str,
+    /// Why, in technical terms.
+    pub technical_explanation: &'static str,
+    /// What the user can safely do about it.
+    pub recovery_action: &'static str,
+}
+
+impl NetworkCode {
+    /// The registry entry for this code.
+    pub const fn entry(self) -> CodeEntry {
+        match self {
+            NetworkCode::KeyMissing => CodeEntry {
+                code: self,
+                title: "No identity yet",
+                severity: Severity::Notice,
+                detection: "The key file is not in the state directory.",
+                user_message: "This computer has no TUR Network identity yet.",
+                technical_explanation: "A node is identified by an Ed25519 key pair. Its secret \
+                                        half is read from node-key.json in the state directory, \
+                                        and that file does not exist.",
+                recovery_action: "Create the identity with \"tur-network identity init\".",
+            },
+            NetworkCode::KeyExists => CodeEntry {
+                code: self,
+                title: "Identity already exists",
+                severity: Severity::Notice,
+                detection: "A new key was to be written and the key file exists.",
+                user_message: "This computer already has a TUR Network identity. It was kept.",
+                technical_explanation: "The key file is created with an exclusive open, so an \
+                                        existing key is never replaced. Every other node knows \
+                                        this one by that key; a new key would be a different node.",
+                recovery_action: "No action is needed. The present identity stays in use.",
+            },
+            NetworkCode::KeyPermissions => CodeEntry {
+                code: self,
+                title: "Identity file is not private",
+                severity: Severity::Error,
+                detection: "The mode of the key file grants any access to its group or to other \
+                            users.",
+                user_message: "The identity of this computer was not used, because other users of \
+                               this computer can open its file.",
+                technical_explanation: "Whoever reads the secret key can act as this node \
+                                        everywhere it is trusted. A key file with any group or \
+                                        other permission bit is refused, and its mode is not \
+                                        corrected silently, because the key may already have been \
+                                        read.",
+                recovery_action: "If nobody else uses this computer, allow only yourself to open \
+                                  the file. If somebody may have read it, create a new identity \
+                                  and pair again.",
+            },
+            NetworkCode::KeyFormat => CodeEntry {
+                code: self,
+                title: "Identity file not understood",
+                severity: Severity::Error,
+                detection: "The key file is not valid JSON of the expected form, or names another \
+                            kind or version.",
+                user_message: "The identity file of this computer could not be understood.",
+                technical_explanation: "The key file must be a JSON object with schema_version 1, \
+                                        kind tur-network-node-key and a seed, and nothing else.",
+                recovery_action: "Restore the file from a backup. Without one, create a new \
+                                  identity in an empty state directory and pair again.",
+            },
+            NetworkCode::KeySeed => CodeEntry {
+                code: self,
+                title: "Identity file is damaged",
+                severity: Severity::Error,
+                detection: "The seed in the key file is not exactly 64 lowercase hexadecimal \
+                            digits.",
+                user_message: "The identity file of this computer is damaged.",
+                technical_explanation: "The seed must decode to 32 bytes. Nothing is guessed or \
+                                        shortened, because another seed would be another node.",
+                recovery_action: "Restore the file from a backup. Without one, create a new \
+                                  identity in an empty state directory and pair again.",
+            },
+            NetworkCode::StateUnreadable => CodeEntry {
+                code: self,
+                title: "Saved data could not be read",
+                severity: Severity::Error,
+                detection: "Opening or reading a file of the state directory failed for a reason \
+                            other than its absence.",
+                user_message: "Saved TUR Network data could not be read.",
+                technical_explanation: "The operating system reported an error for a file of the \
+                                        state directory. The program stops instead of going on as \
+                                        if the file were empty, because an empty trust list would \
+                                        forget who was revoked.",
+                recovery_action: "Check that the disk works and that the file belongs to you, then \
+                                  try again.",
+            },
+            NetworkCode::StateUnwritable => CodeEntry {
+                code: self,
+                title: "Data could not be saved",
+                severity: Severity::Error,
+                detection: "Creating, writing or renaming a file of the state directory failed.",
+                user_message: "TUR Network data could not be saved. What was saved before is \
+                               unchanged.",
+                technical_explanation: "State files are written to a temporary file in the same \
+                                        directory, synchronised and renamed over the old file. One \
+                                        of these steps failed.",
+                recovery_action: "Check that the disk is not full and that the directory belongs \
+                                  to you, then try again.",
+            },
+            NetworkCode::StateInvalid => CodeEntry {
+                code: self,
+                title: "Saved data not understood",
+                severity: Severity::Error,
+                detection: "A state file is not valid JSON of the expected form, has an unknown \
+                            version or property, names a node twice, or breaks a limit.",
+                user_message: "Saved TUR Network data could not be understood, so it was not used.",
+                technical_explanation: "State files are parsed strictly. A file that is only \
+                                        partly understood is refused as a whole, so that a trust \
+                                        decision is never made from half of it.",
+                recovery_action: "Restore the file from a backup, or update TUR if the file was \
+                                  written by a newer version.",
+            },
+            NetworkCode::NodeDisabled => CodeEntry {
+                code: self,
+                title: "TUR Network is switched off",
+                severity: Severity::Notice,
+                detection: "A request needs TUR Network and the enabled setting is false.",
+                user_message: "TUR Network is switched off on this computer.",
+                technical_explanation: "Participation is off until a person switches it on. While \
+                                        it is off the node contacts nobody and admits nobody.",
+                recovery_action: "Switch TUR Network on if you want to use it.",
+            },
+            NetworkCode::SettingInvalid => CodeEntry {
+                code: self,
+                title: "Setting not accepted",
+                severity: Severity::Error,
+                detection: "A setting was given a value outside its range or of the wrong form, or \
+                            the setting does not exist.",
+                user_message: "The setting was not changed, because the value cannot be used.",
+                technical_explanation: "Each setting has a fixed form and range. They are checked \
+                                        when a setting is changed and when the settings file is \
+                                        read.",
+                recovery_action: "Choose a value of the form shown, then try again.",
+            },
+            NetworkCode::NodeIdInvalid => CodeEntry {
+                code: self,
+                title: "Not a node identifier",
+                severity: Severity::Error,
+                detection: "The text is not exactly 52 lowercase base32 characters that stand for \
+                            32 bytes.",
+                user_message: "This is not the identifier of a node.",
+                technical_explanation: "A node identifier is an Ed25519 public key in lowercase \
+                                        base32 without padding. There is one spelling for each \
+                                        key.",
+                recovery_action: "Copy the whole identifier again from the list of trusted nodes.",
+            },
+            NetworkCode::RandomUnavailable => CodeEntry {
+                code: self,
+                title: "No random numbers available",
+                severity: Severity::Error,
+                detection: "The random generator of the operating system reported an error.",
+                user_message: "Nothing was created, because this computer could not produce a safe \
+                               random number.",
+                technical_explanation: "Keys and invitation secrets are made only from the random \
+                                        generator of the operating system. There is no substitute \
+                                        for it.",
+                recovery_action: "Restart the computer, then try again.",
+            },
+            NetworkCode::PeerUnknown => CodeEntry {
+                code: self,
+                title: "Node not known",
+                severity: Severity::Notice,
+                detection: "A node that is not in the trust list was named in a request or tried \
+                            to connect.",
+                user_message: "This node is not one of your trusted nodes.",
+                technical_explanation: "Only nodes in the trust list are admitted. A node enters \
+                                        the list by pairing.",
+                recovery_action: "To connect to this node, invite it or join it with an \
+                                  invitation.",
+            },
+            NetworkCode::PeerRevoked => CodeEntry {
+                code: self,
+                title: "Node was revoked",
+                severity: Severity::Warning,
+                detection: "The trust list marks the node as revoked.",
+                user_message: "You removed your trust in this node, so it is not allowed in.",
+                technical_explanation: "A revoked node stays in the trust list, marked. It is \
+                                        admitted to no protocol, pairing included, and an \
+                                        invitation it answers does not bring it back.",
+                recovery_action: "No action is needed. To trust it again, ask its owner for an \
+                                  invitation and join with that.",
+            },
+            NetworkCode::AbilityMissing => CodeEntry {
+                code: self,
+                title: "Not allowed for this node",
+                severity: Severity::Notice,
+                detection: "The trust entry of the node does not hold the ability the protocol \
+                            needs.",
+                user_message: "This node is not allowed to do that.",
+                technical_explanation: "Each trust entry lists abilities. Every protocol needs \
+                                        connect, and messages need message as well.",
+                recovery_action: "To allow it, pair again with an invitation that includes it.",
+            },
+            NetworkCode::ProtocolUnknown => CodeEntry {
+                code: self,
+                title: "Unknown protocol",
+                severity: Severity::Notice,
+                detection: "A trusted node opened a stream with a protocol name that this version \
+                            does not have.",
+                user_message: "The other node asked for something this version of TUR does not \
+                               know.",
+                technical_explanation: "Protocol names carry a version. An unknown name is \
+                                        refused.",
+                recovery_action: "Update TUR on both computers.",
+            },
+            NetworkCode::RateLimited => CodeEntry {
+                code: self,
+                title: "Too many pairing attempts",
+                severity: Severity::Warning,
+                detection: "An unknown node, or all unknown nodes together, tried to pair more \
+                            often than the limit allows.",
+                user_message: "An unknown node tried to pair too often and was turned away for a \
+                               while.",
+                technical_explanation: "Pairing attempts of unknown nodes draw from one token \
+                                        bucket for each node and one for all of them. An empty \
+                                        bucket refuses the attempt before anything else is looked \
+                                        at.",
+                recovery_action: "Wait a minute before pairing again. If you were not pairing, no \
+                                  action is needed.",
+            },
+            NetworkCode::LabelInvalid => CodeEntry {
+                code: self,
+                title: "Name not usable",
+                severity: Severity::Error,
+                detection: "The label has more than 64 characters or contains a control character.",
+                user_message: "This name cannot be used for a node.",
+                technical_explanation: "Labels are shown in lists and in the terminal, so control \
+                                        characters and long texts are refused.",
+                recovery_action: "Choose a name of at most 64 ordinary characters.",
+            },
+            NetworkCode::PeerLimit => CodeEntry {
+                code: self,
+                title: "Too many trusted nodes",
+                severity: Severity::Notice,
+                detection: "The number of trusted nodes that are not revoked has reached the \
+                            max_peers setting.",
+                user_message: "You already have as many trusted nodes as your settings allow.",
+                technical_explanation: "The node keeps one connection to each trusted node, so \
+                                        their number is limited.",
+                recovery_action: "Revoke a node you no longer use, or raise the limit in the \
+                                  settings.",
+            },
+            NetworkCode::PeerRefused => CodeEntry {
+                code: self,
+                title: "Request refused",
+                severity: Severity::Notice,
+                detection: "This node refused a stream, or another node refused one of this node. \
+                            The precise reason is recorded only where the refusal was made.",
+                user_message: "The other node did not accept the request.",
+                technical_explanation: "Every refusal of a stream sends this one code, so that the \
+                                        other side cannot learn whether it is unknown, revoked or \
+                                        short of an ability.",
+                recovery_action: "Ask the owner of the other node whether it still trusts yours.",
+            },
+            NetworkCode::InvitationNone => CodeEntry {
+                code: self,
+                title: "No open invitation",
+                severity: Severity::Notice,
+                detection: "A node tried to pair and no invitation is open.",
+                user_message: "A node tried to pair, but you have no open invitation.",
+                technical_explanation: "An unknown node may use the pairing protocol only while an \
+                                        invitation is open.",
+                recovery_action: "If you want to pair, create an invitation.",
+            },
+            NetworkCode::InvitationExpired => CodeEntry {
+                code: self,
+                title: "Invitation expired",
+                severity: Severity::Notice,
+                detection: "The expiry time of the invitation or ticket has passed.",
+                user_message: "The invitation has expired.",
+                technical_explanation: "Invitations are valid for a short time only, which limits \
+                                        what a lost ticket can do.",
+                recovery_action: "Create a new invitation and use it straight away.",
+            },
+            NetworkCode::InvitationUsed => CodeEntry {
+                code: self,
+                title: "Invitation already used",
+                severity: Severity::Notice,
+                detection: "A node presented itself after the invitation had been accepted once.",
+                user_message: "The invitation has already been used.",
+                technical_explanation: "An invitation is good for one node. It is spent when the \
+                                        first valid proof is accepted.",
+                recovery_action: "Create a new invitation for each node.",
+            },
+            NetworkCode::InvitationVoid => CodeEntry {
+                code: self,
+                title: "Invitation cancelled",
+                severity: Severity::Warning,
+                detection: "Three pairing attempts with a wrong proof were made while the \
+                            invitation was open.",
+                user_message: "The invitation was cancelled after three wrong attempts.",
+                technical_explanation: "A wrong proof cannot be matched to one invitation, so it \
+                                        counts against every open one. The third makes the \
+                                        invitation void.",
+                recovery_action: "Create a new invitation and give the ticket only to the person \
+                                  it is for.",
+            },
+            NetworkCode::ProofInvalid => CodeEntry {
+                code: self,
+                title: "Wrong pairing proof",
+                severity: Severity::Warning,
+                detection: "The proof in a pairing request is not the one for any open invitation \
+                            and the node that sent it.",
+                user_message: "A node tried to pair without a valid invitation.",
+                technical_explanation: "The proof is an HMAC-SHA256 with the invitation secret \
+                                        over both node identifiers. It fails for another secret \
+                                        and also for another node than the one connected.",
+                recovery_action: "If you did not expect this, cancel the pairing and create a new \
+                                  invitation later.",
+            },
+            NetworkCode::TicketInvalid => CodeEntry {
+                code: self,
+                title: "Ticket not understood",
+                severity: Severity::Error,
+                detection: "The text is not tur-pair: followed by the strict base32 form of a \
+                            version 1 ticket.",
+                user_message: "This ticket is not complete or was changed.",
+                technical_explanation: "Tickets are parsed strictly: the prefix, the alphabet, the \
+                                        version, every property and every address must be right.",
+                recovery_action: "Copy the whole ticket again. If that does not help, ask for a \
+                                  new one.",
+            },
+            NetworkCode::PairRefused => CodeEntry {
+                code: self,
+                title: "Pairing refused",
+                severity: Severity::Notice,
+                detection: "The inviting node refused the pairing request. The precise reason is \
+                            recorded only there.",
+                user_message: "The other node did not accept the pairing.",
+                technical_explanation: "Every refused pairing sends this one code, so that a \
+                                        stranger cannot learn whether an invitation exists or why \
+                                        the attempt failed.",
+                recovery_action: "Ask for a new ticket and try again.",
+            },
+            NetworkCode::AcceptInvalid => CodeEntry {
+                code: self,
+                title: "Acceptance could not be verified",
+                severity: Severity::Warning,
+                detection: "The other node accepted the pairing without a proof that it knows the \
+                            invitation secret.",
+                user_message: "The other node could not prove that it sent the invitation, so it \
+                               was not trusted.",
+                technical_explanation: "The acceptance carries an HMAC-SHA256 with the invitation \
+                                        secret. A node that only took over the connection cannot \
+                                        make it.",
+                recovery_action: "Do not use this ticket again. Ask the person for a new one.",
+            },
+            NetworkCode::WrongInviter => CodeEntry {
+                code: self,
+                title: "Not the inviting node",
+                severity: Severity::Warning,
+                detection: "The authenticated identity of the connection differs from the inviter \
+                            in the ticket.",
+                user_message: "The node that answered is not the one that sent the invitation.",
+                technical_explanation: "The ticket names the inviter by its public key, and the \
+                                        transport proves the key of the other side. They must be \
+                                        equal.",
+                recovery_action: "Ask the person for a new ticket and try again.",
+            },
+            NetworkCode::FrameEmpty => CodeEntry {
+                code: self,
+                title: "Empty frame",
+                severity: Severity::Warning,
+                detection: "The length of a frame is zero.",
+                user_message: "The other node sent something that could not be understood.",
+                technical_explanation: "Each frame is a four-byte length and a JSON body, and the \
+                                        body is never empty.",
+                recovery_action: "If it happens again, update TUR on both computers.",
+            },
+            NetworkCode::FrameTooLarge => CodeEntry {
+                code: self,
+                title: "Frame too large",
+                severity: Severity::Warning,
+                detection: "The length of a frame is above 1 MiB, or more was received than the \
+                            decoder may hold.",
+                user_message: "The other node sent more data at once than is allowed.",
+                technical_explanation: "The length is checked before anything of the body is \
+                                        stored, so another node cannot make this one use memory \
+                                        without limit.",
+                recovery_action: "If it happens again, update TUR on both computers.",
+            },
+            NetworkCode::FrameInvalid => CodeEntry {
+                code: self,
+                title: "Frame not understood",
+                severity: Severity::Warning,
+                detection: "The body of a frame is not valid JSON of the expected form or version, \
+                            or came at a point where the protocol has none.",
+                user_message: "The other node sent something that could not be understood.",
+                technical_explanation: "Bodies are parsed strictly and unknown properties are \
+                                        refused. The stream is closed.",
+                recovery_action: "If it happens again, update TUR on both computers.",
+            },
+            NetworkCode::EnvelopeInvalid => CodeEntry {
+                code: self,
+                title: "Signed statement not understood",
+                severity: Severity::Warning,
+                detection: "An envelope is not of version 1, its signature is not 128 hexadecimal \
+                            digits, or its payload does not have the form of its kind.",
+                user_message: "A signed statement of another node could not be understood.",
+                technical_explanation: "Envelopes and their payloads are parsed strictly. The \
+                                        payload is parsed only after its signature was verified.",
+                recovery_action: "If it happens again, update TUR on both computers.",
+            },
+            NetworkCode::EnvelopeKind => CodeEntry {
+                code: self,
+                title: "Unexpected signed statement",
+                severity: Severity::Warning,
+                detection: "The kind of an envelope is not the one the receiver asked for.",
+                user_message: "Another node sent a signed statement in the wrong place.",
+                technical_explanation: "The kind is part of what is signed, so a statement made \
+                                        for one purpose cannot be used for another.",
+                recovery_action: "If it happens again, update TUR on both computers.",
+            },
+            NetworkCode::EnvelopeSignature => CodeEntry {
+                code: self,
+                title: "Signature does not match",
+                severity: Severity::Warning,
+                detection: "The Ed25519 signature does not verify for the kind, the payload and \
+                            the signer of the envelope.",
+                user_message: "A statement was changed on its way or was not made by the node it \
+                               names. It was not used.",
+                technical_explanation: "The signature covers a fixed prefix, the kind and the \
+                                        exact payload text.",
+                recovery_action: "No action is needed. If it happens again, check the node the \
+                                  statement came from.",
+            },
+            NetworkCode::EnvelopeTooLarge => CodeEntry {
+                code: self,
+                title: "Signed statement too large",
+                severity: Severity::Warning,
+                detection: "The payload of an envelope is larger than 64 KiB.",
+                user_message: "A signed statement is larger than allowed.",
+                technical_explanation: "The size is checked before the signature, so that a large \
+                                        statement costs no work.",
+                recovery_action: "If it happens again, update TUR on both computers.",
+            },
+            NetworkCode::RecordSigner => CodeEntry {
+                code: self,
+                title: "Statement by the wrong node",
+                severity: Severity::Warning,
+                detection: "An address record is not signed by its own node, a grant or revocation \
+                            is not signed by its issuer, or a node passed on a record that it may \
+                            not pass on.",
+                user_message: "A node made a statement that is not its own to make. It was not \
+                               used.",
+                technical_explanation: "A valid signature shows who made a statement. It must also \
+                                        be the node the statement belongs to.",
+                recovery_action: "No action is needed. If it happens again, check the node the \
+                                  statement came from.",
+            },
+            NetworkCode::RecordTime => CodeEntry {
+                code: self,
+                title: "Statement not valid now",
+                severity: Severity::Notice,
+                detection: "A statement has expired, is not valid yet, was issued in the future or \
+                            claims to be valid for too long.",
+                user_message: "A statement of another node is not valid at this time.",
+                technical_explanation: "Address records live at most seven days and may be issued \
+                                        at most ten minutes in the future. Grants are valid only \
+                                        in their own window.",
+                recovery_action: "Check that the date and time are right on both computers.",
+            },
+            NetworkCode::RecordInvalid => CodeEntry {
+                code: self,
+                title: "Statement not acceptable",
+                severity: Severity::Warning,
+                detection: "An address record has more than 16 addresses or one that is not \
+                            usable, or the nonce of a grant is not 32 hexadecimal digits.",
+                user_message: "A statement of another node has content that cannot be used.",
+                technical_explanation: "Each kind of statement has limits that are checked after \
+                                        its signature.",
+                recovery_action: "If it happens again, update TUR on both computers.",
+            },
+            NetworkCode::MessageTooLarge => CodeEntry {
+                code: self,
+                title: "Message too long",
+                severity: Severity::Error,
+                detection: "The text of a message is larger than 16 KiB.",
+                user_message: "The message is too long and was not sent.",
+                technical_explanation: "The limit is on the UTF-8 text. It keeps the queue of each \
+                                        node small.",
+                recovery_action: "Send the text in several messages.",
+            },
+            NetworkCode::MessageInvalid => CodeEntry {
+                code: self,
+                title: "Message not usable",
+                severity: Severity::Warning,
+                detection: "The identifier of a message is not 32 lowercase hexadecimal digits.",
+                user_message: "The message could not be used.",
+                technical_explanation: "The identifier is how a repeated message is recognised, so \
+                                        its form is fixed.",
+                recovery_action: "If it happens again, update TUR on both computers.",
+            },
+            NetworkCode::OutboxFull => CodeEntry {
+                code: self,
+                title: "Too many messages waiting",
+                severity: Severity::Error,
+                detection: "The number of messages waiting for one node has reached its limit.",
+                user_message: "The message was not sent, because too many messages are already \
+                               waiting for this node.",
+                technical_explanation: "Messages wait until the other node confirms them. A \
+                                        message that does not fit is refused, and none is dropped \
+                                        silently.",
+                recovery_action: "Wait until the other node is connected again, then send the \
+                                  message.",
+            },
+            NetworkCode::MessageMisaddressed => CodeEntry {
+                code: self,
+                title: "Message for or from another node",
+                severity: Severity::Warning,
+                detection: "The sender in a message is not the connected node, or the receiver is \
+                            not this node.",
+                user_message: "A node sent a message in the name of another, or one meant for \
+                               another. It was not delivered.",
+                technical_explanation: "Messages are not passed on. The sender must be the node \
+                                        whose key authenticated the connection.",
+                recovery_action: "No action is needed. If it happens again, check the node the \
+                                  message came from.",
+            },
+            NetworkCode::MessageDuplicate => CodeEntry {
+                code: self,
+                title: "Message already waiting",
+                severity: Severity::Notice,
+                detection: "A message was to be sent with the identifier of one that is still \
+                            waiting for the same node.",
+                user_message: "This message is already waiting to be sent.",
+                technical_explanation: "The receiver delivers each identifier once, so a second \
+                                        message with the same one would be lost.",
+                recovery_action: "No action is needed.",
+            },
+        }
+    }
+
+    /// The code as a validated [`ErrorCode`].
+    ///
+    /// Returns `None` only if the text form is not a valid TUR network code; a
+    /// unit test checks that this never happens for a registered code.
+    pub fn error_code(self) -> Option<ErrorCode> {
+        self.as_str()
+            .parse::<ErrorCode>()
+            .ok()
+            .filter(|code| code.family() == Family::Network)
+    }
+}
+
+/// The whole registry, in code order.
+pub fn registry() -> Vec<CodeEntry> {
+    NetworkCode::all().iter().map(|code| code.entry()).collect()
+}
+
+/// Wording that must never appear in a registry entry: it would steer a user
+/// towards bypassing a check.
+pub const FORBIDDEN_WORDING: &[&str] =
+    &["force", "override", "ignore", "skip", "disable", "anyway"];
+
+/// A condition with a registered code and what exactly went wrong.
+///
+/// The detail is for the local log and the terminal. It never holds a secret
+/// and is never sent to another node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkError {
+    /// The code.
+    pub code: NetworkCode,
+    /// What exactly went wrong.
+    pub detail: String,
+}
+
+impl NetworkError {
+    /// An error with this code and detail.
+    pub fn new(code: NetworkCode, detail: impl Into<String>) -> NetworkError {
+        NetworkError {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl fmt::Display for NetworkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.detail)
+    }
+}
+
+impl std::error::Error for NetworkError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_code_parses_as_a_network_code() {
+        for &code in NetworkCode::all() {
+            let parsed = code
+                .error_code()
+                .unwrap_or_else(|| panic!("{code} does not parse"));
+            assert_eq!(parsed.family(), Family::Network);
+            assert_eq!(parsed.as_str(), code.as_str());
+        }
+    }
+
+    #[test]
+    fn codes_are_unique_and_use_the_topics_of_this_component() {
+        let mut texts: BTreeSet<&str> = BTreeSet::new();
+        for code in NetworkCode::all() {
+            let text = code.as_str();
+            assert!(texts.insert(text), "{text} is used twice");
+            let known = ["NODE", "PEER", "PAIR", "WIRE", "MSG"]
+                .iter()
+                .any(|topic| text.starts_with(&format!("TUR-NETWORK-{topic}-")));
+            assert!(known, "{text}");
+        }
+    }
+
+    #[test]
+    fn every_entry_is_complete() {
+        let entries = registry();
+        assert_eq!(entries.len(), NetworkCode::all().len());
+        for entry in entries {
+            assert_eq!(entry.code.entry(), entry);
+            for text in [
+                entry.title,
+                entry.detection,
+                entry.user_message,
+                entry.technical_explanation,
+                entry.recovery_action,
+            ] {
+                assert!(!text.trim().is_empty(), "{}", entry.code);
+                assert!(
+                    !text.contains("  "),
+                    "{}: double space in {text:?}",
+                    entry.code
+                );
+            }
+            assert!(entry.user_message.ends_with('.'), "{}", entry.code);
+            assert!(entry.recovery_action.ends_with('.'), "{}", entry.code);
+        }
+    }
+
+    #[test]
+    fn registry_never_suggests_bypassing_a_check() {
+        for entry in registry() {
+            for text in [
+                entry.title,
+                entry.detection,
+                entry.user_message,
+                entry.technical_explanation,
+                entry.recovery_action,
+            ] {
+                let lowered = text.to_lowercase();
+                for word in FORBIDDEN_WORDING {
+                    assert!(
+                        !lowered.contains(word),
+                        "{}: {word:?} in {text:?}",
+                        entry.code
+                    );
+                }
+            }
+        }
+    }
+}

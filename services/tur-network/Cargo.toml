@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+[package]
+name = "tur-network"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "LicenseRef-TUR-Noncommercial-1.0.0"
+description = "TUR Network core: node identity, trust, pairing, admission and messages, without a network transport."
+repository = "https://github.com/giorgiogiudice/TUR"
+publish = false
+
+# Each component is its own workspace with its own lockfile. See ADR-0005.
+[workspace]
+
+[dependencies]
+# The TUR error-code vocabulary.
+tur-core = { path = "../../crates/tur-core" }
+# Serialises and strictly parses the state files and everything nodes say to
+# each other, all of which is JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Command-line parsing. Colour and suggestion features are left out to keep the
+# dependency tree small; the `env` feature is deliberately not enabled, so no
+# argument can be supplied through the environment.
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# Ed25519 signatures and HMAC-SHA256. The random generator of the system is
+# used by the command line only; the library is given its random bytes. The
+# project already uses ring through rustls.
+ring = "0.17"
+# Clears the node's secret key and invitation secrets from memory on drop.
+zeroize = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
