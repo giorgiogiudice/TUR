@@ -42,6 +42,7 @@ the [specification](../architecture/specification.md).
 | [0024](0024-problem-reports.md) | Problem reports: prepared by P@x, sent only with consent, to a private receiver | Accepted |
 | [0025](0025-live-session-and-graphical-installer.md) | The installer medium's live session and graphical installer | Proposed |
 | [0026](0026-windows-device-drivers-in-user-space.md) | Windows device drivers: hand-off and HID first, a user-space driver host only as an experiment | Proposed |
+| [0030](0030-tur-network.md) | TUR Network: a layer between a person's own nodes and the peers they trust, optional and off by default | Proposed |
 
 ## Open questions from the specification
 

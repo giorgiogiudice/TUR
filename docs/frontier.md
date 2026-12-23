@@ -51,6 +51,12 @@ turns one computer's failure into everyone's fix.
 | F5 | **Android by translation first.** As with Windows, an Android application can run as an ordinary program with a native window, with no Android system underneath, and a full Android container is the fallback. Also: how much of Android needs no ARM translation at all? | 30 open-source applications under the Android Translation Layer; a census of native code across F-Droid; an Android container started in continuous integration. | Under 10% of the sample reach a usable first screen | Open (`exp-android`) |
 | F6 | **Driver synthesis.** Given only a recording of the conversation between a device and its Windows driver, an AI can write a working native Linux driver. TUR would learn a device once, from its Windows driver, and every TUR computer would then support it natively. | An invented device with a protocol that exists nowhere else; an engineer who sees only the recording writes the Linux driver; a hidden test suite scores it with values never recorded. | The blind driver fails the handshake or more than half the features | **Supported, first trial: 18 of 18** on an invented device ([report](reports/exp-drvsynth-1.md)); a harder round is proposed |
 | F9 | **Real Macs as the oracle for Mac-only applications.** Applications written only for the Mac (Objective-C or Swift, AppKit or SwiftUI) are out of re-hosting's reach. An AI-driven differential loop, with GitHub's macOS runners (Apple hardware) as the black-box oracle, extends Darling's AppKit far enough that a ladder of open-source Mac-only applications shows usable windows on Linux. Darling, unlike Wine, accepts AI-assisted contributions when a person answers for them. | About 430 probe observations of public Foundation, AppKit and SwiftUI behaviour, built once on macOS and run on macOS and under Darling; a ten-rung ladder from TUR's own hello-world window to small SwiftUI applications, built from source; at each cycle Darling with and without TUR's patch queue at the same commit. | After 12 fix cycles or 6 weeks, rung 2 (TUR's Objective-C form) shows no usable window with TUR's queue; or under 25% of the targeted differences are closed and verified; budget 400 macOS runner minutes | Planned (`exp-macfw`, [plan](reports/exp-macfw-0.md)); nothing run |
+| N1 | **Trust without a server: the protocol.** Three nodes pair by a ticket passed from person to person, exchange messages exactly once, and carry on after one of them leaves and returns. | The protocol core of TUR Network with whole nodes on a simulated network: no socket, no real clock, no randomness. | A message lost or delivered twice, or a node that nobody admitted being served | **Supported on a simulated network only**: all 11 whole-node tests passed in CI (run 51214114849, commit 2b914c3). Recorded here after that run; what it does not show is [below](#tur-network-computers-that-already-trust-each-other) |
+| N2 | **The same over a real transport.** Three daemons on one machine do what N1 does over real QUIC connections, each side authenticated by its node key, with no relay and no discovery service. | Three processes on the loopback interface of one CI runner; every contact they make is recorded. | It needs any server outside the three processes | Open (`exp-network`); not yet measured |
+| N3 | **Home routers.** Two nodes behind different routers that keep port numbers reach each other directly. A node behind a router that randomises them falls back to our own relay and still works. A direct connection that is up survives the relay being stopped. A node that restarts is reconnected without anybody doing anything. | Network namespaces on one CI runner, with address-translating routers of both kinds and a relay of our own; three runs. | No direct path in the port-preserving case in 3 of 3 runs: the choice of transport is reopened. Any contact with a server the test did not start makes the result void | Open (`exp-network`); not yet measured |
+| N4 | **A site outlives its publisher.** A site published on one node and held by three hosts is fetched and verified from its identifier alone, by a node that never met the publisher, after the publisher has left. | One publisher, three hosts, one reader; the publisher is stopped before the reader starts. | Any step has to trust a host's word instead of a signature or a hash | Open (`exp-network`); not yet measured |
+| N5 | **Verified, not requested.** The number of copies shown to a person is never higher than the number of hosts that passed an audit within the freshness window, with hosts in one failure domain counted once. | Injected faults: a host that deletes, a host that returns wrong bytes, two hosts that share a failure-domain label. | One counter-example | Open (`exp-network`); not yet measured |
+| N6 | **Real homes.** How often do two nodes in real home networks reach each other directly? | Nodes in many real home and mobile networks; the share of pairs with a direct path, and of what is relayed. | To be written, with the number of networks, before the first measurement | Planned; the project has no machines for it yet |
 
 ## Next in line
 
@@ -86,3 +92,42 @@ Ideas waiting for a slot, each to be written up the same way before it starts:
 - Upstream projects' rules are checked before anything is offered to them.
   Wine does not accept AI-written code; TUR offers it findings, not patches.
 - Negative results are published.
+
+## TUR Network: computers that already trust each other
+
+Computers that already trust each other should be able to find and serve each
+other without a company in the middle: one person's own machines, then those of
+family, friends or a small organisation. Nothing in this is a new technique;
+keys as identities, encrypted connections through home routers, content named by
+its hash and signed sites all exist. The bet is the integration: that an
+operating system can offer them together, without an account and without a token,
+switched off until the person wants it. The design is in
+[tur-network.md](architecture/tur-network.md), what can go wrong in the
+[threat model](architecture/tur-network-threat-model.md), and the evidence it
+starts from in the
+[technology evaluation](reports/tur-network-technology-evaluation.md).
+
+The hypotheses are N1 to N6 in the table above. The kill criteria of N2 to N5
+were written on 23 December 2026, before anything in them was measured. N1 had
+already run when it was entered here, so its criterion is a description, not a
+prediction.
+
+**What a simulation shows.** That the rules of the protocol fit together: who is
+admitted, what is repeated, what is remembered after a restart, in an order of
+events that is the same in every run. **What it does not show.** That the
+messages survive a real network, that anything is encrypted (the simulation has
+no transport), how fast it is, or that two routers let two nodes meet. One gap is
+known: a node hands a message to the application before it records having done so,
+so a crash at that moment repeats the message. The simulation restarts nodes
+only between steps and does not exercise it.
+
+**What one runner shows.** N2 to N5 run on one CI machine. Processes and network
+namespaces on one machine are never described as independent machines, and
+simulated routers are never described as home networks.
+
+**Why N6 cannot be answered from the literature.** The published figures
+disagree: 70 % of attempts in the peer-reviewed measurement of libp2p
+(<https://arxiv.org/abs/2604.12484>), about 90 % according to vendors
+(<https://tailscale.com/blog/nat-traversal-improvements-pt-1>,
+<https://docs.iroh.computer/concepts/holepunching>). They measure different
+things in different ways, and none of them measures TUR.
