@@ -1,0 +1,58 @@
+{
+  "session": 2,
+  "title": "Storing files",
+  "capture": "session-02.pcapng",
+  "text": "session-02.txt",
+  "clock": "seconds since the capture started, approximate",
+  "entries": [
+    {
+      "from": 0,
+      "did": "saved the file notes-a.bin (300 bytes) at 0x00010000",
+      "to": 1,
+      "shown": [
+        "stored 300 bytes at 0x00010000"
+      ]
+    },
+    {
+      "from": 1,
+      "did": "then read 300 bytes at 0x00010000",
+      "to": 2,
+      "shown": [
+        "read 300 bytes at 0x00010000, sha256 f77970465629f2e029958be02c74059e2157b3946a429167f49f8cdc4eb4555f"
+      ]
+    },
+    {
+      "from": 2,
+      "did": "compared notes-a.bin with the cartridge at 0x00010000",
+      "to": 3,
+      "shown": [
+        "match"
+      ]
+    },
+    {
+      "from": 2,
+      "did": "saved the file trace-b.bin (20000 bytes) at 0x00020000",
+      "to": 4,
+      "shown": [
+        "stored 20000 bytes at 0x00020000"
+      ]
+    },
+    {
+      "from": 3,
+      "did": "compared trace-b.bin with the cartridge at 0x00020000",
+      "to": 4,
+      "shown": [
+        "match"
+      ]
+    },
+    {
+      "from": 4,
+      "did": "next, read 512 bytes at 0x00024e00",
+      "to": 5,
+      "shown": [
+        "read 512 bytes at 0x00024e00, sha256 5bf2d75658ef56ec34b70745005367274851ef3fbcf2b5ea5fbaa19ee4c51462"
+      ]
+    }
+  ],
+  "approximate": true
+}

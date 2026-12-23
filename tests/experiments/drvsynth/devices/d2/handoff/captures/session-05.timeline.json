@@ -1,0 +1,61 @@
+{
+  "session": 5,
+  "title": "Scratchpad and a restart",
+  "capture": "session-05.pcapng",
+  "text": "session-05.txt",
+  "clock": "seconds since the capture started, approximate",
+  "entries": [
+    {
+      "from": 0,
+      "did": "put the file temp-h.bin (1000 bytes) into the scratchpad at 0",
+      "to": 1,
+      "shown": [
+        "scratchpad: wrote 1000 bytes at 0x00000000"
+      ]
+    },
+    {
+      "from": 1,
+      "did": "put the file temp-i.bin (77 bytes) into the scratchpad at 0x000002a7",
+      "to": 2,
+      "shown": [
+        "scratchpad: wrote 77 bytes at 0x000002a7"
+      ]
+    },
+    {
+      "from": 1,
+      "did": "next, checked 1200 bytes of the scratchpad at 0",
+      "to": 2,
+      "shown": [
+        "scratchpad: read 1200 bytes at 0x00000000, sha256 13e46c5c7837df28ea188f686c1d78b329d9d43f0fa75eb7fa3b4ae11f4c5901"
+      ]
+    },
+    {
+      "from": 2,
+      "did": "next, restarted the cartridge",
+      "to": 4,
+      "shown": [
+        "restarted"
+      ]
+    },
+    {
+      "from": 4,
+      "did": "read 1200 bytes of the scratchpad at 0 (after the restart)",
+      "to": 5,
+      "shown": [
+        "scratchpad: read 1200 bytes at 0x00000000, sha256 655a3ef0465a9f30fddf25f4dde0c19a05c6f9069b83961800c1944165955273"
+      ]
+    },
+    {
+      "from": 5,
+      "did": "next, checked the cartridge information",
+      "to": 6,
+      "shown": [
+        "firmware 2.3.7",
+        "serial CW2-5E19A4",
+        "storage 2097152",
+        "scratchpad 40960"
+      ]
+    }
+  ],
+  "approximate": true
+}

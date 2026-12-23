@@ -1,0 +1,61 @@
+{
+  "session": 10,
+  "title": "Near the end of the storage",
+  "capture": "session-10.pcapng",
+  "text": "session-10.txt",
+  "clock": "seconds since the capture started, approximate",
+  "entries": [
+    {
+      "from": 0,
+      "did": "stored the file tail-o.bin (6000 bytes) at 0x001fe000",
+      "to": 1,
+      "shown": [
+        "stored 6000 bytes at 0x001fe000"
+      ]
+    },
+    {
+      "from": 1,
+      "did": "then read the last 100 bytes of the storage, at 0x001fff9c",
+      "to": 2,
+      "shown": [
+        "read 100 bytes at 0x001fff9c, sha256 da6f14970ce356ce01a5b340291e9d8b2652eb63fbf8f328ca6a87a727fde4d9"
+      ]
+    },
+    {
+      "from": 2,
+      "did": "compared tail-o.bin with the cartridge at 0x001fe000",
+      "to": 3,
+      "shown": [
+        "match"
+      ]
+    },
+    {
+      "from": 2,
+      "did": "erased the last block, 4096 bytes at 0x001ff000",
+      "to": 3,
+      "shown": [
+        "erased 4096 bytes at 0x001ff000"
+      ]
+    },
+    {
+      "from": 3,
+      "did": "read 6000 bytes at 0x001fe000",
+      "to": 4,
+      "shown": [
+        "read 6000 bytes at 0x001fe000, sha256 d1cb9ec999e05ec2d8f23cdf64f50e1e62592bbce4107219ecd65c0f5396ea81"
+      ]
+    },
+    {
+      "from": 4,
+      "did": "asked for the cartridge information",
+      "to": 5,
+      "shown": [
+        "firmware 2.3.7",
+        "serial CW2-5E19A4",
+        "storage 2097152",
+        "scratchpad 40960"
+      ]
+    }
+  ],
+  "approximate": true
+}

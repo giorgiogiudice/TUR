@@ -1,0 +1,74 @@
+{
+  "session": 3,
+  "title": "Erasing and writing in place",
+  "capture": "session-03.pcapng",
+  "text": "session-03.txt",
+  "clock": "seconds since the capture started, approximate",
+  "entries": [
+    {
+      "from": 0,
+      "did": "erased 8192 bytes at 0x00030000",
+      "to": 1,
+      "shown": [
+        "erased 8192 bytes at 0x00030000"
+      ]
+    },
+    {
+      "from": 1,
+      "did": "wrote the file cal-c.bin (1000 bytes) at 0x00030000 without erasing first",
+      "to": 2,
+      "shown": [
+        "wrote 1000 bytes at 0x00030000"
+      ]
+    },
+    {
+      "from": 2,
+      "did": "wrote the file cal-d.bin (333 bytes) at 0x00030400",
+      "to": 3,
+      "shown": [
+        "wrote 333 bytes at 0x00030400"
+      ]
+    },
+    {
+      "from": 2,
+      "did": "wrote the file tag-e.bin (200 bytes) at 0x00030521",
+      "to": 3,
+      "shown": [
+        "wrote 200 bytes at 0x00030521"
+      ]
+    },
+    {
+      "from": 3,
+      "did": "read 4096 bytes at 0x00030000",
+      "to": 4,
+      "shown": [
+        "read 4096 bytes at 0x00030000, sha256 8a2f73f30677b2b038db617a100a79590fa40b0461262ea3b97465897bbffd62"
+      ]
+    },
+    {
+      "from": 4,
+      "did": "wrote the file patch-f.bin (16 bytes) over the start of cal-c.bin at 0x00030000, without erasing",
+      "to": 5,
+      "shown": [
+        "wrote 16 bytes at 0x00030000"
+      ]
+    },
+    {
+      "from": 5,
+      "did": "checked 16 bytes at 0x00030000",
+      "to": 6,
+      "shown": [
+        "read 16 bytes at 0x00030000, sha256 ffb02d202e1d659e2c15db1579a93133d3d121de954f3d63e55a7ba21d41a9a5"
+      ]
+    },
+    {
+      "from": 5,
+      "did": "then compared cal-c.bin with the cartridge at 0x00030000",
+      "to": 6,
+      "shown": [
+        "differs at 0x00030000"
+      ]
+    }
+  ],
+  "approximate": true
+}

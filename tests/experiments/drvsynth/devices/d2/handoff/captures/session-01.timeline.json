@@ -1,0 +1,59 @@
+{
+  "session": 1,
+  "title": "First use",
+  "capture": "session-01.pcapng",
+  "text": "session-01.txt",
+  "clock": "seconds since the capture started, approximate",
+  "entries": [
+    {
+      "from": 0,
+      "to": 13,
+      "did": "started the computer with the gadget plugged in",
+      "shown": []
+    },
+    {
+      "from": 12,
+      "did": "looked up the cartridge information",
+      "to": 14,
+      "shown": [
+        "firmware 2.3.7",
+        "serial CW2-5E19A4",
+        "storage 2097152",
+        "scratchpad 40960"
+      ]
+    },
+    {
+      "from": 13,
+      "did": "checked the first 4096 bytes of the storage (old captures from the instrument)",
+      "to": 14,
+      "shown": [
+        "read 4096 bytes at 0x00000000, sha256 6d14ce9aa659a8225e3d581ab0a3247b3e1613f072bd4ccce1e4ceea63e8834a"
+      ]
+    },
+    {
+      "from": 14,
+      "did": "next, checked 3000 bytes at 0x00040000 (the capture file run-17.dat, 3000 bytes)",
+      "to": 15,
+      "shown": [
+        "read 3000 bytes at 0x00040000, sha256 3114520aded3c6caa8d55f21e05d6979a017cbd9574872d4151dda03a45a7a2f"
+      ]
+    },
+    {
+      "from": 15,
+      "did": "read 64 bytes of the scratchpad at 0",
+      "to": 16,
+      "shown": [
+        "scratchpad: read 64 bytes at 0x00000000, sha256 f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b"
+      ]
+    },
+    {
+      "from": 16,
+      "did": "compared run-17.dat (3000 bytes) with the cartridge at 0x00040000",
+      "to": 17,
+      "shown": [
+        "match"
+      ]
+    }
+  ],
+  "approximate": true
+}

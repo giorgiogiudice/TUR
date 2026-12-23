@@ -1,0 +1,77 @@
+{
+  "session": 6,
+  "title": "Mistakes",
+  "capture": "session-06.pcapng",
+  "text": "session-06.txt",
+  "clock": "seconds since the capture started, approximate",
+  "entries": [
+    {
+      "from": 0,
+      "did": "tried to erase 4096 bytes at 0x00030800 (not on a block boundary)",
+      "to": 1,
+      "shown": [
+        "refused: not on a block boundary"
+      ]
+    },
+    {
+      "from": 1,
+      "did": "read 64 bytes at 0x00030000",
+      "to": 2,
+      "shown": [
+        "read 64 bytes at 0x00030000, sha256 5c65b102c5dde6ff0e7597637c70aebae2bb82f665494b20a8d996f95fc04171"
+      ]
+    },
+    {
+      "from": 1,
+      "did": "tried to erase 8192 bytes at 0x001ff000",
+      "to": 2,
+      "shown": [
+        "refused: outside the cartridge"
+      ]
+    },
+    {
+      "from": 2,
+      "did": "tried to write the file big-j.bin (700 bytes) at 0x001fff00, 256 bytes before the end",
+      "to": 3,
+      "shown": [
+        "refused: outside the cartridge"
+      ]
+    },
+    {
+      "from": 3,
+      "did": "read the last 256 bytes of the storage, at 0x001fff00",
+      "to": 4,
+      "shown": [
+        "read 256 bytes at 0x001fff00, sha256 7d16668d9fdc71e2cdaeef085f9d7430d7f730d5f05ef0e5fa03f5377bc12f10"
+      ]
+    },
+    {
+      "from": 4,
+      "did": "then tried to store the file log-k.bin (5000 bytes) at 0x00050100 (not on a block boundary)",
+      "to": 5,
+      "shown": [
+        "refused: not on a block boundary"
+      ]
+    },
+    {
+      "from": 4,
+      "did": "tried to put the file temp-l.bin (300 bytes) into the scratchpad at 0x0000a000 (its end)",
+      "to": 5,
+      "shown": [
+        "refused: outside the cartridge"
+      ]
+    },
+    {
+      "from": 5,
+      "did": "looked up the cartridge information",
+      "to": 6,
+      "shown": [
+        "firmware 2.3.7",
+        "serial CW2-5E19A4",
+        "storage 2097152",
+        "scratchpad 40960"
+      ]
+    }
+  ],
+  "approximate": true
+}

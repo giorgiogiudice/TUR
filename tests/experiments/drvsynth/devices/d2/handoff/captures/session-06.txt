@@ -1,0 +1,154 @@
+# session-06.pcapng: readable form of the pcapng capture beside this file
+# (Linux usbmon, one line per event; the pcapng is the complete record).
+#
+# time    seconds since the capture started (the timeline uses the same clock)
+# ev      S = transfer submitted by the host, C = completed, E = submission error
+# xfer    ctrl, bulk, intr (interrupt) or iso, with the direction (in = device to host)
+# ep      endpoint number;  dev = device address on the bus
+# urb     the last 4 hex digits of the transfer's id: an S and its C share it
+# setup   control submissions: bmRequestType bRequest wValue wIndex wLength
+#         (wValue, wIndex, wLength as 16-bit numbers, i.e. already byte-swapped)
+# status  completions: 0 = success, negative = Linux errno (-32 stall, -2 cancelled ...)
+# len     bytes requested (S) or transferred (C)
+# data    the bytes, in hex, in the order they crossed the bus
+#
+   0.526355 S ctrl-in  ep00 dev002 urb=a480 setup=c1 85 0000 0000 0010 len=16
+   0.526528 C ctrl-in  ep00 dev002 urb=a480 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 9e 8a ac d0
+   0.526812 S bulk-out ep09 dev002 urb=a480 len=32 data=00 00 00 00 ea 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 a3 72 fb 7f 01 00 00 2b bc 74 c0 cf
+   0.526955 C bulk-out ep09 dev002 urb=a480 status=0 len=32
+   0.527195 S ctrl-in  ep00 dev002 urb=c300 setup=c1 85 0000 0000 0010 len=16
+   0.527298 C ctrl-in  ep00 dev002 urb=c300 status=0 len=16 data=2b 00 00 00 00 00 00 00 00 00 00 00 a3 72 fb 7f
+   0.527530 S bulk-in  ep06 dev002 urb=c3c0 len=512
+   0.527623 C bulk-in  ep06 dev002 urb=c3c0 status=0 len=0
+   0.527864 S bulk-out ep09 dev002 urb=c000 len=32 data=00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 a3 72 fb 80 00 00 00 67 bc 74 c0 cf
+   0.527999 C bulk-out ep09 dev002 urb=c000 status=0 len=32
+   0.528223 S ctrl-in  ep00 dev002 urb=af00 setup=c1 85 0000 0000 0010 len=16
+   0.528311 C ctrl-in  ep00 dev002 urb=af00 status=0 len=16 data=67 00 00 00 00 00 00 00 00 00 00 00 a3 72 fb 80
+   0.528574 S bulk-in  ep06 dev002 urb=c3c0 len=512
+   0.528684 C bulk-in  ep06 dev002 urb=c3c0 status=0 len=0
+   0.528969 S bulk-out ep09 dev002 urb=c300 len=32 data=00 00 00 00 00 08 03 df 00 00 10 00 00 00 00 00 00 00 00 00 a3 72 fb 81 08 00 00 4f bc 74 c0 cf
+   0.529094 C bulk-out ep09 dev002 urb=c300 status=0 len=32
+   0.529350 S ctrl-in  ep00 dev002 urb=af00 setup=c1 85 0000 0000 0010 len=16
+   0.529430 C ctrl-in  ep00 dev002 urb=af00 status=0 len=16 data=4f 7e f0 00 00 00 00 00 00 00 00 00 a3 72 fb 81
+   0.529659 S bulk-in  ep06 dev002 urb=a780 len=512
+   0.529760 C bulk-in  ep06 dev002 urb=a780 status=-32 len=0
+   0.530019 S ctrl-in  ep00 dev002 urb=af00 setup=c1 85 0000 0000 0010 len=16
+   0.530116 C ctrl-in  ep00 dev002 urb=af00 status=0 len=16 data=4f 7e f0 00 00 00 00 00 00 00 00 00 a3 72 fb 81
+   0.530366 S ctrl-out ep00 dev002 urb=a480 setup=02 01 0000 0009 0000 len=0
+   0.530458 C ctrl-out ep00 dev002 urb=a480 status=0 len=0
+   0.530556 S ctrl-out ep00 dev002 urb=a480 setup=02 01 0000 0086 0000 len=0
+   0.530625 C ctrl-out ep00 dev002 urb=a480 status=0 len=0
+   0.530902 S ctrl-out ep00 dev002 urb=a480 setup=41 13 0000 0000 0000 len=0
+   0.530992 C ctrl-out ep00 dev002 urb=a480 status=0 len=0
+   1.259501 S bulk-out ep09 dev002 urb=a780 len=32 data=00 00 00 40 00 00 03 df 00 00 00 40 00 00 00 00 00 00 00 00 a6 42 6b 4c 08 00 00 e0 bc 74 c0 cf
+   1.259754 C bulk-out ep09 dev002 urb=a780 status=0 len=32
+   1.260014 S bulk-in  ep06 dev002 urb=c3c0 len=64
+   1.260124 C bulk-in  ep06 dev002 urb=c3c0 status=0 len=64 data=43 a0 43 04 c2 00 00 22 b0 04 1a d8 b3 50 21 22 5a e5 ec e6 31 4c b5 2b 25 0d 04 eb 24 22 d4 19 42 f9 f5 32 59 80 c4 9e cd f9 aa 8b a4 66 d8 d8 c8 4b 28 8d 3e dc da be 48 89 09 12 95 50 2f f2
+   1.260372 S ctrl-in  ep00 dev002 urb=c3c0 setup=c1 85 0000 0000 0010 len=16
+   1.260453 C ctrl-in  ep00 dev002 urb=c3c0 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 a6 42 6b 4c
+   1.260708 S bulk-out ep09 dev002 urb=c3c0 len=0
+   1.260819 C bulk-out ep09 dev002 urb=c3c0 status=0 len=0
+   1.988628 S ctrl-in  ep00 dev002 urb=a9c0 setup=c1 85 0000 0000 0010 len=16
+   1.988814 C ctrl-in  ep00 dev002 urb=a9c0 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 a6 42 6b 4c
+   1.989073 S bulk-out ep09 dev002 urb=c780 len=32 data=00 00 00 00 ea 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 32 53 f4 55 01 00 00 2b bc 74 c0 cf
+   1.989215 C bulk-out ep09 dev002 urb=c780 status=0 len=32
+   1.989475 S ctrl-in  ep00 dev002 urb=c240 setup=c1 85 0000 0000 0010 len=16
+   1.989585 C ctrl-in  ep00 dev002 urb=c240 status=0 len=16 data=2b 00 00 00 00 00 00 00 00 00 00 00 32 53 f4 55
+   1.989853 S bulk-in  ep06 dev002 urb=c000 len=512
+   1.989956 C bulk-in  ep06 dev002 urb=c000 status=0 len=0
+   1.990206 S bulk-out ep09 dev002 urb=cb40 len=32 data=00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 32 53 f4 56 00 00 00 67 bc 74 c0 cf
+   1.990356 C bulk-out ep09 dev002 urb=cb40 status=0 len=32
+   1.990609 S ctrl-in  ep00 dev002 urb=a300 setup=c1 85 0000 0000 0010 len=16
+   1.990757 C ctrl-in  ep00 dev002 urb=a300 status=0 len=16 data=67 00 00 00 00 00 00 00 00 00 00 00 32 53 f4 56
+   1.991022 S bulk-in  ep06 dev002 urb=a300 len=512
+   1.991114 C bulk-in  ep06 dev002 urb=a300 status=0 len=0
+   1.991370 S bulk-out ep09 dev002 urb=a300 len=32 data=00 00 00 00 00 f0 1f df 00 00 20 00 00 00 00 00 00 00 00 00 32 53 f4 57 08 00 00 4f bc 74 c0 cf
+   1.991485 C bulk-out ep09 dev002 urb=a300 status=0 len=32
+   1.991739 S ctrl-in  ep00 dev002 urb=cb40 setup=c1 85 0000 0000 0010 len=16
+   1.991831 C ctrl-in  ep00 dev002 urb=cb40 status=0 len=16 data=4f 52 d7 00 00 00 00 00 00 00 00 00 32 53 f4 57
+   1.992067 S bulk-in  ep06 dev002 urb=cb40 len=512
+   1.992153 C bulk-in  ep06 dev002 urb=cb40 status=-32 len=0
+   1.992385 S ctrl-in  ep00 dev002 urb=cb40 setup=c1 85 0000 0000 0010 len=16
+   1.992487 C ctrl-in  ep00 dev002 urb=cb40 status=0 len=16 data=4f 52 d7 00 00 00 00 00 00 00 00 00 32 53 f4 57
+   1.992731 S ctrl-out ep00 dev002 urb=c000 setup=02 01 0000 0009 0000 len=0
+   1.992822 C ctrl-out ep00 dev002 urb=c000 status=0 len=0
+   1.992929 S ctrl-out ep00 dev002 urb=c000 setup=02 01 0000 0086 0000 len=0
+   1.993014 C ctrl-out ep00 dev002 urb=c000 status=0 len=0
+   1.993263 S ctrl-out ep00 dev002 urb=c000 setup=41 13 0000 0000 0000 len=0
+   1.993356 C ctrl-out ep00 dev002 urb=c000 status=0 len=0
+   2.721932 S ctrl-in  ep00 dev002 urb=a900 setup=c1 85 0000 0000 0010 len=16
+   2.722106 C ctrl-in  ep00 dev002 urb=a900 status=0 len=16 data=00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+   2.722378 S bulk-out ep09 dev002 urb=c000 len=32 data=00 00 03 00 00 ff 1f df 00 00 03 00 00 00 00 00 00 00 00 00 d7 7a dd d3 08 00 00 2e bc 74 c0 cf
+   2.722529 C bulk-out ep09 dev002 urb=c000 status=0 len=32
+   2.722778 S bulk-out ep09 dev002 urb=c000 len=768 data=fc 34 26 28 8d 9d 2c 10 a4 54 e1 fc ae 71 39 4f db 45 dd 65 a3 8d d6 51 27 c7 5a bd 6f de 08 ad 21 11 2c c4 4f a3 b5 89 ce ee 16 b2 52 a9 0f a4 7a 73 63 ee 70 b9 f5 6e b3 51 7d 31 4f 8e 15 92 e6 e1 e5 89 bd 84 4a f7 f5 6c 17 3d ca a9 29 e3 ed 0b eb 85 4f 9a 55 b1 df 44 1f 52 81 7d 57 a4 ba e1 7f 21 88 3a d1 2b c6 ec b9 97 23 7d 8a 01 02 86 54 50 99 5f ed ba 0f 88 ec b9 98 62 2b b6 48 5f 6b a2 c7 d2 5d ac ba 88 b2 c3 95 00 3b 01 79 af b3 2a cf d9 39 c9 e6 9c 58 cd bc 94 9b 65 87 8f 08 a3 bf 1d f9 66 ff 33 80 36 08 9c d3 2d a4 2c 0e 4f e6 40 5e 4c 7c 99 ec 80 f5 88 32 e7 78 59 b2 72 55 4a bf 3c 9a 03 a6 59 56 be 02 1f 30 73 3d ce 12 69 09 79 80 7f d3 ec 12 29 1c 29 22 6d f7 e2 58 91 34 00 e0 c0 45 b8 6e 0a 21 c1 c2 3a 01 24 78 72 26 64 9c f9 0f 1a 9b 30 3c d6 23 22 3b a3 67 7c 85 77 fe 7a 9d 6e d3 59 d9 dd 56 a2 cc 48 d5 7b 70 2a 73 3d eb 60 86 97 0b 71 50 19 e3 e3 48 a9 ca 30 78 a3 c6 f4 4b 57 0f 48 99 69 6e 6a 21 5c bf 2c 16 c6 2c 96 1e d8 d3 2d 6e f8 1b f4 c2 76 f2 69 37 10 4b 00 73 79 90 b2 bd 83 a3 49 f0 d8 3d 01 f7 7f b9 62 5d 12 14 a1 ef 2a 4f 54 76 52 49 46 f3 77 af a0 b1 0d 51 33 5f 03 8c d6 99 a8 28 dd 02 c6 f8 67 7c ac ad c3 db ec 52 db 17 25 7c b3 dd f5 3b 61 ff e3 b8 31 88 f9 f8 f2 86 72 64 7e 3f c7 24 4f 4a 95 5f 9d dc 47 83 01 55 4e ab 17 f5 96 eb 3c d2 aa 1b fa 37 d0 b5 e9 24 02 0b b4 a2 8f 3f 8e fc 62 24 08 aa 07 dd 1b d8 09 8d e3 21 c4 24 60 37 66 76 af 8f 63 90 de 3d c4 6c 6e 3e fb 83 b6 3f 06 43 af ee 3b 55 de d7 b8 72 6d c1 e4 d3 7d 69 31 ed 99 2b 59 63 c5 b1 d1 75 ae 4b b6 c7 6a 4b db ec 6f 93 84 e5 99 64 bd 1c c8 25 2a b9 64 39 d1 66 3b 4a 75 c1 71 b7 c8 92 ac e8 82 13 e6 7d a0 1c 78 42 d9 ab 97 20 3e 52 eb a2 a0 b7 cc 9a fd 7f 20 c5 80 64 f9 bd 89 1b c1 28 7b 30 f5 74 4d 48 03 c6 d2 97 8f f7 70 8b a3 00 b9 5f 0e a0 56 35 7f a3 a0 8d 1c 39 82 a0 f9 84 de 72 29 dd 23 07 bb 34 78 64 dd ee 1f 17 a8 b7 94 d1 4d 27 8a 45 46 51 fb ff fa 52 d2 20 7e e1 6a 5b 05 19 d5 05 21 ca b3 10 55 b7 31 5d 4d af 25 1c f7 dc 01 b8 2e 4f ab a1 13 32 b6 b2 b0 54 37 f2 3c a0 25 5a 62 b9 07 39 74 cf cc 36 0a c2 5f a2 af a6 83 2e 8f bb 4a 3c 47 c5 68 e9 e0 42 a2 89 36 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+   2.723720 C bulk-out ep09 dev002 urb=c000 status=-32 len=0
+   2.723949 S ctrl-in  ep00 dev002 urb=cb40 setup=c1 85 0000 0000 0010 len=16
+   2.724049 C ctrl-in  ep00 dev002 urb=cb40 status=0 len=16 data=2e 52 d7 00 00 00 00 00 00 00 00 00 d7 7a dd d3
+   2.724281 S ctrl-in  ep00 dev002 urb=a300 setup=c1 85 0000 0000 0010 len=16
+   2.724354 C ctrl-in  ep00 dev002 urb=a300 status=0 len=16 data=2e 52 d7 00 00 00 00 00 00 00 00 00 d7 7a dd d3
+   2.724623 S ctrl-out ep00 dev002 urb=c000 setup=02 01 0000 0009 0000 len=0
+   2.724740 C ctrl-out ep00 dev002 urb=c000 status=0 len=0
+   2.724837 S ctrl-out ep00 dev002 urb=c000 setup=02 01 0000 0086 0000 len=0
+   2.724903 C ctrl-out ep00 dev002 urb=c000 status=0 len=0
+   2.725152 S ctrl-out ep00 dev002 urb=c000 setup=41 13 0000 0000 0000 len=0
+   2.725246 C ctrl-out ep00 dev002 urb=c000 status=0 len=0
+   3.453081 S bulk-out ep09 dev002 urb=c240 len=32 data=00 00 01 00 00 ff 1f df 00 00 01 00 00 00 00 00 00 00 00 00 9e eb 5a 3e 08 00 00 e0 bc 74 c0 cf
+   3.453307 C bulk-out ep09 dev002 urb=c240 status=0 len=32
+   3.453572 S bulk-in  ep06 dev002 urb=c780 len=256
+   3.453693 C bulk-in  ep06 dev002 urb=c780 status=0 len=256 data=fc 34 26 28 8d 9d 2c 10 a4 54 e1 fc ae 71 39 4f db 45 dd 65 a3 8d d6 51 27 c7 5a bd 6f de 08 ad 21 11 2c c4 4f a3 b5 89 ce ee 16 b2 52 a9 0f a4 7a 73 63 ee 70 b9 f5 6e b3 51 7d 31 4f 8e 15 92 e6 e1 e5 89 bd 84 4a f7 f5 6c 17 3d ca a9 29 e3 ed 0b eb 85 4f 9a 55 b1 df 44 1f 52 81 7d 57 a4 ba e1 7f 21 88 3a d1 2b c6 ec b9 97 23 7d 8a 01 02 86 54 50 99 5f ed ba 0f 88 ec b9 98 62 2b b6 48 5f 6b a2 c7 d2 5d ac ba 88 b2 c3 95 00 3b 01 79 af b3 2a cf d9 39 c9 e6 9c 58 cd bc 94 9b 65 87 8f 08 a3 bf 1d f9 66 ff 33 80 36 08 9c d3 2d a4 2c 0e 4f e6 40 5e 4c 7c 99 ec 80 f5 88 32 e7 78 59 b2 72 55 4a bf 3c 9a 03 a6 59 56 be 02 1f 30 73 3d ce 12 69 09 79 80 7f d3 ec 12 29 1c 29 22 6d f7 e2 58 91 34 00 e0 c0 45 b8 6e 0a 21 c1 c2 3a 01 24 78 72 26 64 9c f9 0f 1a 9b 30 3c d6
+   3.453959 S ctrl-in  ep00 dev002 urb=a9c0 setup=c1 85 0000 0000 0010 len=16
+   3.454059 C ctrl-in  ep00 dev002 urb=a9c0 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 9e eb 5a 3e
+   3.454314 S bulk-out ep09 dev002 urb=a9c0 len=0
+   3.454405 C bulk-out ep09 dev002 urb=a9c0 status=0 len=0
+   4.181283 S ctrl-in  ep00 dev002 urb=a9c0 setup=c1 85 0000 0000 0010 len=16
+   4.181458 C ctrl-in  ep00 dev002 urb=a9c0 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 9e eb 5a 3e
+   4.181754 S bulk-out ep09 dev002 urb=a9c0 len=32 data=00 00 00 00 ea 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 8d 3d 69 96 01 00 00 2b bc 74 c0 cf
+   4.181908 C bulk-out ep09 dev002 urb=a9c0 status=0 len=32
+   4.182167 S ctrl-in  ep00 dev002 urb=a9c0 setup=c1 85 0000 0000 0010 len=16
+   4.182267 C ctrl-in  ep00 dev002 urb=a9c0 status=0 len=16 data=2b 00 00 00 00 00 00 00 00 00 00 00 8d 3d 69 96
+   4.182506 S bulk-in  ep06 dev002 urb=a9c0 len=512
+   4.182612 C bulk-in  ep06 dev002 urb=a9c0 status=0 len=0
+   4.182893 S bulk-out ep09 dev002 urb=c3c0 len=32 data=00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 8d 3d 69 97 00 00 00 67 bc 74 c0 cf
+   4.183026 C bulk-out ep09 dev002 urb=c3c0 status=0 len=32
+   4.183259 S ctrl-in  ep00 dev002 urb=a780 setup=c1 85 0000 0000 0010 len=16
+   4.183354 C ctrl-in  ep00 dev002 urb=a780 status=0 len=16 data=67 00 00 00 00 00 00 00 00 00 00 00 8d 3d 69 97
+   4.183598 S bulk-in  ep06 dev002 urb=a480 len=512
+   4.183711 C bulk-in  ep06 dev002 urb=a480 status=0 len=0
+   4.183967 S bulk-out ep09 dev002 urb=af00 len=32 data=00 00 00 00 00 01 05 df 00 00 20 00 00 00 00 00 00 00 00 00 8d 3d 69 98 08 00 00 4f bc 74 c0 cf
+   4.184091 C bulk-out ep09 dev002 urb=af00 status=0 len=32
+   4.184317 S ctrl-in  ep00 dev002 urb=af00 setup=c1 85 0000 0000 0010 len=16
+   4.184429 C ctrl-in  ep00 dev002 urb=af00 status=0 len=16 data=4f 7e f0 00 00 00 00 00 00 00 00 00 8d 3d 69 98
+   4.184703 S bulk-in  ep06 dev002 urb=af00 len=512
+   4.184799 C bulk-in  ep06 dev002 urb=af00 status=-32 len=0
+   4.185047 S ctrl-in  ep00 dev002 urb=c780 setup=c1 85 0000 0000 0010 len=16
+   4.185126 C ctrl-in  ep00 dev002 urb=c780 status=0 len=16 data=4f 7e f0 00 00 00 00 00 00 00 00 00 8d 3d 69 98
+   4.185372 S ctrl-out ep00 dev002 urb=c780 setup=02 01 0000 0009 0000 len=0
+   4.185462 C ctrl-out ep00 dev002 urb=c780 status=0 len=0
+   4.185572 S ctrl-out ep00 dev002 urb=c780 setup=02 01 0000 0086 0000 len=0
+   4.185641 C ctrl-out ep00 dev002 urb=c780 status=0 len=0
+   4.185906 S ctrl-out ep00 dev002 urb=c780 setup=41 13 0000 0000 0000 len=0
+   4.185986 C ctrl-out ep00 dev002 urb=c780 status=0 len=0
+   4.916010 S bulk-out ep09 dev002 urb=a9c0 len=32 data=00 00 01 2c 00 a0 00 3a 00 00 01 2c 00 00 00 00 00 00 00 00 cf f3 cc c5 08 00 00 2e bc 74 c0 cf
+   4.916211 C bulk-out ep09 dev002 urb=a9c0 status=0 len=32
+   4.916478 S bulk-out ep09 dev002 urb=c000 len=300 data=be 36 a4 2e 97 be 75 a6 8e 6f 2b c1 a7 55 07 b1 64 ba e8 fe 2b 65 5c c8 c0 a3 5e 88 4f 07 cb da f0 6a 11 ae 6d 04 50 54 9a 6b 03 04 70 aa 53 90 36 80 f9 9e 3c 13 02 ed d3 28 ec c8 82 01 69 50 c0 d1 67 df a4 09 ad 84 29 f2 22 06 97 33 f8 35 e1 a9 a8 2f 92 19 06 e0 30 ca 47 e5 7e cf 17 e6 f7 a9 42 e6 37 11 3c 6f 47 bb b3 07 e4 6c 27 09 f7 a1 b0 42 00 26 9f 59 5a 5d 0b 22 8d 3e 6a 5f 2b c0 f6 12 fd b9 80 ee c0 f1 a5 5d bb 36 9d d3 60 a7 1b 4e 37 7b 2e 07 1a 32 9d e8 85 d8 b5 28 aa 0f 87 9b 41 9c fe 35 c9 b9 8b 08 4e 84 61 27 2f 80 c1 ae 49 cc 98 aa 9b 49 58 37 70 d3 ec 11 c1 cb f0 01 0d aa 05 07 9f 4e b1 4f 08 f2 cb b9 9e f1 c3 96 4a 79 76 30 f4 ff 8e 18 3b 4e 9f 6d 6f 4a ac f4 2f 31 2a c2 ff 8c 2d 6d bd 4a d4 b7 e9 21 08 bd 78 93 cf 84 f2 60 9f a1 07 e3 4f 38 d5 6a eb be b7 0b e3 96 fb d0 d9 8d 33 bd 1e 27 b2 dd 93 69 04 f3 a5 16 a8 1a e5 70 58 c5 52 fa 0f 18 df ff db 11 31 b0 99 80 f5 91
+   4.916633 C bulk-out ep09 dev002 urb=c000 status=-32 len=0
+   4.916902 S ctrl-in  ep00 dev002 urb=ca80 setup=c1 85 0000 0000 0010 len=16
+   4.916991 C ctrl-in  ep00 dev002 urb=ca80 status=0 len=16 data=2e 52 d7 00 00 00 00 00 00 00 00 00 cf f3 cc c5
+   4.917242 S ctrl-in  ep00 dev002 urb=c600 setup=c1 85 0000 0000 0010 len=16
+   4.917317 C ctrl-in  ep00 dev002 urb=c600 status=0 len=16 data=2e 52 d7 00 00 00 00 00 00 00 00 00 cf f3 cc c5
+   4.917559 S ctrl-out ep00 dev002 urb=6c00 setup=02 01 0000 0009 0000 len=0
+   4.917653 C ctrl-out ep00 dev002 urb=6c00 status=0 len=0
+   4.917773 S ctrl-out ep00 dev002 urb=6c00 setup=02 01 0000 0086 0000 len=0
+   4.917847 C ctrl-out ep00 dev002 urb=6c00 status=0 len=0
+   4.918136 S ctrl-out ep00 dev002 urb=6c00 setup=41 13 0000 0000 0000 len=0
+   4.918223 C ctrl-out ep00 dev002 urb=6c00 status=0 len=0
+   5.644893 S bulk-out ep09 dev002 urb=6c00 len=32 data=00 00 00 10 60 18 00 9a 00 00 00 10 00 00 00 00 00 00 00 00 58 0d 55 ce 08 00 00 e0 bc 74 c0 cf
+   5.645121 C bulk-out ep09 dev002 urb=6c00 status=0 len=32
+   5.645368 S bulk-in  ep06 dev002 urb=6c00 len=16
+   5.645490 C bulk-in  ep06 dev002 urb=6c00 status=0 len=16 data=03 00 00 20 00 00 92 ba 2d aa 00 00 a0 00 02 07
+   5.645775 S ctrl-in  ep00 dev002 urb=6d80 setup=c1 85 0000 0000 0010 len=16
+   5.645883 C ctrl-in  ep00 dev002 urb=6d80 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 58 0d 55 ce
+   5.646135 S bulk-out ep09 dev002 urb=6d80 len=0
+   5.646267 C bulk-out ep09 dev002 urb=6d80 status=0 len=0
+   5.646484 S ctrl-in  ep00 dev002 urb=c300 setup=80 06 0303 0409 00ff len=255
+   5.646585 C ctrl-in  ep00 dev002 urb=c300 status=0 len=22 data=16 03 43 00 57 00 32 00 2d 00 35 00 45 00 31 00 39 00 41 00 34 00

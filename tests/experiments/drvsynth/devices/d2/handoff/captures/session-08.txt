@@ -1,0 +1,60 @@
+# session-08.pcapng: readable form of the pcapng capture beside this file
+# (Linux usbmon, one line per event; the pcapng is the complete record).
+#
+# time    seconds since the capture started (the timeline uses the same clock)
+# ev      S = transfer submitted by the host, C = completed, E = submission error
+# xfer    ctrl, bulk, intr (interrupt) or iso, with the direction (in = device to host)
+# ep      endpoint number;  dev = device address on the bus
+# urb     the last 4 hex digits of the transfer's id: an S and its C share it
+# setup   control submissions: bmRequestType bRequest wValue wIndex wLength
+#         (wValue, wIndex, wLength as 16-bit numbers, i.e. already byte-swapped)
+# status  completions: 0 = success, negative = Linux errno (-32 stall, -2 cancelled ...)
+# len     bytes requested (S) or transferred (C)
+# data    the bytes, in hex, in the order they crossed the bus
+#
+   0.526367 S bulk-out ep09 dev002 urb=2240 len=32 data=00 00 01 2c 00 00 01 df 00 00 01 2c 00 00 00 00 00 00 00 00 e0 b3 6f 36 08 00 00 e0 bc 74 c0 cf
+   0.526585 C bulk-out ep09 dev002 urb=2240 status=0 len=32
+   0.526853 S bulk-in  ep06 dev002 urb=2d80 len=300
+   0.526954 C bulk-in  ep06 dev002 urb=2d80 status=-32 len=0
+   0.527214 S ctrl-in  ep00 dev002 urb=2240 setup=c1 85 0000 0000 0010 len=16
+   0.527345 C ctrl-in  ep00 dev002 urb=2240 status=0 len=16 data=e0 c9 1f 00 00 00 00 00 00 00 00 00 e0 b3 6f 36
+   0.527616 S ctrl-in  ep00 dev002 urb=2240 setup=c1 85 0000 0000 0010 len=16
+   0.527710 C ctrl-in  ep00 dev002 urb=2240 status=0 len=16 data=e0 c9 1f 00 00 00 00 00 00 00 00 00 e0 b3 6f 36
+   0.527970 S ctrl-out ep00 dev002 urb=2240 setup=02 01 0000 0009 0000 len=0
+   0.528049 C ctrl-out ep00 dev002 urb=2240 status=0 len=0
+   0.528159 S ctrl-out ep00 dev002 urb=2240 setup=02 01 0000 0086 0000 len=0
+   0.528223 C ctrl-out ep00 dev002 urb=2240 status=0 len=0
+   0.528492 S ctrl-out ep00 dev002 urb=2240 setup=41 13 0000 0000 0000 len=0
+   0.528578 C ctrl-out ep00 dev002 urb=2240 status=0 len=0
+   3.258711 S bulk-out ep09 dev002 urb=2240 len=32 data=00 00 01 2c 00 00 01 df 00 00 01 2c 00 00 00 00 00 00 00 00 fb 69 95 d3 08 00 00 e0 bc 74 c0 cf
+   3.258967 C bulk-out ep09 dev002 urb=2240 status=0 len=32
+   3.259244 S bulk-in  ep06 dev002 urb=2240 len=300
+   3.259370 C bulk-in  ep06 dev002 urb=2240 status=0 len=300 data=65 dd 04 6e 77 b9 03 8a dc 73 0e b2 76 61 16 9d 22 65 eb a6 4d d5 92 6d c0 2c 87 72 72 46 ef 9c 2e a1 ec 42 93 62 04 e5 bd 86 53 58 07 45 bf 93 11 66 84 18 9a 10 58 54 a0 f2 e6 ea e9 80 a3 c8 f0 db e0 07 57 bf 10 4e ff a3 e0 42 5f a6 1c 9b 04 f3 54 71 a6 eb 21 2a 7e 2c 71 5f c2 ae 0a 46 5f a3 9d 64 86 1e cf 98 75 70 b8 35 d0 46 bf 29 87 1f 22 1b cc b6 2d 52 eb be 7a 35 84 cc 0a b9 2a 43 5b 17 dd 13 04 5c 13 cf bf f3 1d 40 f5 4a 66 22 14 bc a1 78 12 2e 24 f7 8a 5f 3b de 70 41 0d ef a6 32 1d 6d a2 2d 3f db 3d d4 a9 ff a8 d3 b9 8c 40 f9 67 2e 38 96 50 15 a8 df a8 3d 49 af 73 5d 66 3b a3 cc 35 e7 42 25 94 82 45 e7 10 09 1d 69 67 80 d6 01 c6 15 07 dd be 36 9e fe 35 93 23 cc 56 56 3f bf e9 16 dd 84 23 bb 1c 16 cf 14 ec 1b 90 fb 8f ee 9c 43 17 8e f8 5f d5 5a 9e 3b 84 97 82 ec c9 01 fd 75 70 e2 d8 f7 29 cf ca 9d 6a 44 67 85 58 c8 72 f5 bd 31 44 e0 cf 8b 95 db fa cd b9 ae ff ae 04 8d a8 25 51 6e
+   3.259621 S ctrl-in  ep00 dev002 urb=2d80 setup=c1 85 0000 0000 0010 len=16
+   3.259711 C ctrl-in  ep00 dev002 urb=2d80 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 fb 69 95 d3
+   3.259966 S bulk-out ep09 dev002 urb=2900 len=0
+   3.260072 C bulk-out ep09 dev002 urb=2900 status=0 len=0
+   3.987844 S bulk-out ep09 dev002 urb=23c0 len=32 data=00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 90 00 00 00 00 87 6b 1e dc 0c 00 00 3e bc 74 c0 cf
+   3.988091 C bulk-out ep09 dev002 urb=23c0 status=0 len=32
+   3.988353 S ctrl-in  ep00 dev002 urb=2600 setup=c1 85 0000 0000 0010 len=16
+   3.988458 C ctrl-in  ep00 dev002 urb=2600 status=0 len=16 data=3e 00 00 00 00 00 00 00 00 00 00 00 87 6b 1e dc
+   3.988714 S bulk-in  ep06 dev002 urb=2600 len=512
+   3.988807 C bulk-in  ep06 dev002 urb=2600 status=0 len=0
+   5.716615 S bulk-out ep09 dev002 urb=2840 len=32 data=00 00 00 10 60 18 00 9a 00 00 00 10 00 00 00 00 00 00 00 00 1b 80 03 4d 08 00 00 e0 bc 74 c0 cf
+   5.716840 C bulk-out ep09 dev002 urb=2840 status=0 len=32
+   5.717096 S bulk-in  ep06 dev002 urb=2840 len=16
+   5.717221 C bulk-in  ep06 dev002 urb=2840 status=0 len=16 data=03 00 00 20 00 00 92 ba 2d aa 00 00 a0 00 02 07
+   5.717508 S ctrl-in  ep00 dev002 urb=2840 setup=c1 85 0000 0000 0010 len=16
+   5.717614 C ctrl-in  ep00 dev002 urb=2840 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 1b 80 03 4d
+   5.717867 S bulk-out ep09 dev002 urb=23c0 len=0
+   5.717987 C bulk-out ep09 dev002 urb=23c0 status=0 len=0
+   5.718210 S ctrl-in  ep00 dev002 urb=2900 setup=80 06 0303 0409 00ff len=255
+   5.718325 C ctrl-in  ep00 dev002 urb=2900 status=0 len=22 data=16 03 43 00 57 00 32 00 2d 00 35 00 45 00 31 00 39 00 41 00 34 00
+   6.446719 S bulk-out ep09 dev002 urb=2600 len=32 data=00 00 00 40 00 00 00 3a 00 00 00 40 00 00 00 00 00 00 00 00 46 79 06 07 08 00 00 e0 bc 74 c0 cf
+   6.446950 C bulk-out ep09 dev002 urb=2600 status=0 len=32
+   6.447184 S bulk-in  ep06 dev002 urb=cc00 len=64
+   6.447313 C bulk-in  ep06 dev002 urb=cc00 status=0 len=64 data=00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+   6.447554 S ctrl-in  ep00 dev002 urb=c900 setup=c1 85 0000 0000 0010 len=16
+   6.447644 C ctrl-in  ep00 dev002 urb=c900 status=0 len=16 data=e0 00 00 00 00 00 00 00 00 00 00 00 46 79 06 07
+   6.447870 S bulk-out ep09 dev002 urb=be40 len=0
+   6.448006 C bulk-out ep09 dev002 urb=be40 status=0 len=0

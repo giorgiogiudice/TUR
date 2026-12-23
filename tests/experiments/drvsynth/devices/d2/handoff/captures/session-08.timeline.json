@@ -1,0 +1,53 @@
+{
+  "session": 8,
+  "title": "Restarts",
+  "capture": "session-08.pcapng",
+  "text": "session-08.txt",
+  "clock": "seconds since the capture started, approximate",
+  "entries": [
+    {
+      "from": 0,
+      "did": "pressed the dock's restart button just as the program began reading 300 bytes at 0x00010000",
+      "to": 3,
+      "shown": [
+        "refused: the cartridge is restarting"
+      ]
+    },
+    {
+      "from": 3,
+      "did": "read 300 bytes at 0x00010000",
+      "to": 4,
+      "shown": [
+        "read 300 bytes at 0x00010000, sha256 f77970465629f2e029958be02c74059e2157b3946a429167f49f8cdc4eb4555f"
+      ]
+    },
+    {
+      "from": 3,
+      "did": "next, restarted the cartridge",
+      "to": 5,
+      "shown": [
+        "restarted"
+      ]
+    },
+    {
+      "from": 5,
+      "did": "then looked up the cartridge information",
+      "to": 6,
+      "shown": [
+        "firmware 2.3.7",
+        "serial CW2-5E19A4",
+        "storage 2097152",
+        "scratchpad 40960"
+      ]
+    },
+    {
+      "from": 6,
+      "did": "checked 64 bytes of the scratchpad at 0",
+      "to": 7,
+      "shown": [
+        "scratchpad: read 64 bytes at 0x00000000, sha256 f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b"
+      ]
+    }
+  ],
+  "approximate": true
+}

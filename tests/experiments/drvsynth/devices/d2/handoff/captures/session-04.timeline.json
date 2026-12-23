@@ -1,0 +1,50 @@
+{
+  "session": 4,
+  "title": "Big jobs",
+  "capture": "session-04.pcapng",
+  "text": "session-04.txt",
+  "clock": "seconds since the capture started, approximate",
+  "entries": [
+    {
+      "from": 0,
+      "did": "erased 262144 bytes (256 KiB) at 0x00080000",
+      "to": 5,
+      "shown": [
+        "erased 262144 bytes at 0x00080000"
+      ]
+    },
+    {
+      "from": 4,
+      "did": "next, saved the file bulk-g.bin (131072 bytes) at 0x000c0000",
+      "to": 8,
+      "shown": [
+        "stored 131072 bytes at 0x000c0000"
+      ]
+    },
+    {
+      "from": 7,
+      "did": "read 131072 bytes at 0x000c0000",
+      "to": 8,
+      "shown": [
+        "read 131072 bytes at 0x000c0000, sha256 3e24f4c3dba8a66488a00ab7d407db912089722979182cd10c05339692aeba7d"
+      ]
+    },
+    {
+      "from": 8,
+      "did": "compared bulk-g.bin with the cartridge at 0x000c0000",
+      "to": 9,
+      "shown": [
+        "match"
+      ]
+    },
+    {
+      "from": 9,
+      "did": "erased 98304 bytes at 0x00100000",
+      "to": 11,
+      "shown": [
+        "erased 98304 bytes at 0x00100000"
+      ]
+    }
+  ],
+  "approximate": true
+}
