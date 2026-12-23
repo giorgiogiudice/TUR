@@ -1,7 +1,16 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-dualrun-1 — the person's own Windows, started inside TUR from its real partitions (experiment)
 
-> **Update (23 December 2026, last): the resume matrix, 51242775389 on
+> **Update (23 December 2026, after the second matrix): 51268409935 on
+> `bdb15ca`** (section 5.31), on an Intel Xeon 6975P-C. Five of 13 power-ons
+> from a saved session failed with TUR's stand-in entry first, three of 14
+> with Windows': **undetermined** by the rules fixed before it. But **TUR's
+> entry first is not needed for a stall.** In five of the eight stalls
+> Windows' clock interrupt no longer arrived; in four of these the interrupt
+> controller's table was visibly wrong. Who wrote it wrong is not known. No
+> stop error this time, in too few resumes to conclude anything.
+>
+> **Update (23 December 2026, the first matrix): the resume matrix, 51242775389 on
 > `f164c57`** (section 5.29), on an AMD EPYC 9V74: sixteen
 > hibernate-and-resume attempts, the entry order alternating. One of six counted
 > resumes failed with TUR's stand-in entry first, none of seven with Windows':
@@ -5152,6 +5161,215 @@ time and should take 95 to 125.
 `matrix_history=fast-startup`. A red run is to be expected if the
 crash comes back. It is then red for that reason, which the last step names, and the evidence is
 complete.
+
+### 5.31 The second matrix as it happened (run 51268409935, 23 December 2026)
+
+Commit `bdb15ca`, the inputs of 5.30 (sixteen attempts, Windows' entry first in the
+first). Job 06:44 to 08:58 UTC, 134 minutes (forecast 95 to 125), the matrix 100.1 of them.
+Host: Intel Xeon 6975P-C, 4 processors, kernel 7.0.0-1018-aws, QEMU 8.2.2. No steal, at least
+8.2 GiB of memory available, no alarming kernel line. Read from the artifact
+`exp-dualrun-experiment` as untrusted data. The run was green. Inference is marked;
+**unplanned** marks what 5.30 did not ask.
+
+**In short.** By the rules fixed before the run, both questions are open: whether the order
+matters is **undetermined** (5 of 13 power-ons failed with TUR's entry first, 3 of 14 with
+Windows', p = 0.29), and for the stop error **too few resumed**. Two things are
+known that were not:
+
+- **TUR's entry first is not needed for a stall.** Three stalled with Windows' entry
+  first (attempts 1, 5 and 15), the first ever seen there.
+- **In five of the eight stalls Windows' clock interrupt had stopped arriving, and in four of
+  these the interrupt controller's table was visibly wrong** (unplanned). That is a
+  place to look for the cause, and it has no visible link to the boot entry.
+
+**What is counted.** An attempt has two power-ons from a saved session: the start from Fast
+Startup, and the resume from hibernation if the first one worked. An order has eight attempts,
+so 16 power-ons at most, one fewer for each start from Fast Startup that failed.
+
+| | Attempts | From Fast Startup: resumed, stalled | From hibernation: resumed, stalled | Power-ons counted | Failed |
+|---|---|---|---|---|---|
+| TUR's entry first | 8 | 5, 3 | 3, 2 | 8 + 5 = **13** | **5** |
+| Windows' entry first | 8 | 6, 2 | 5, 1 | 8 + 6 = **14** | **3** |
+
+That is the counting 5.30 prescribes. It was made again from the session files and from Windows' log
+as later starts read it, and agrees in every attempt. No power-on was left out, none was a
+fresh start, and every start went through the entry put first, by the firmware's own line.
+
+| # | First entry | Start from Fast Startup | Resume from hibernation | Kind of stall | The shutdown after the resume |
+|---|---|---|---|---|---|
+| 1 | Windows' | **stalled** | – | B | – |
+| 2 | TUR's | 0x1 | **stalled** | A | – |
+| 3 | Windows' | 0x1 | 0x2 | – | 32.6 s |
+| 4 | TUR's | 0x1 | 0x2 | – | 32.9 s |
+| 5 | Windows' | **stalled** | – | B | – |
+| 6 | TUR's | **stalled** | – | B | – |
+| 7 | Windows' | 0x1 | 0x2 | – | 31.4 s |
+| 8 | TUR's | 0x1 | 0x2 | – | **91.9 s** |
+| 9 | Windows' | 0x1 | 0x2 | – | 32.0 s |
+| 10 | TUR's | **stalled** | – | A | – |
+| 11 | Windows' | 0x1 | 0x2 | – | **106.5 s** |
+| 12 | TUR's | 0x1 | **stalled** | A | – |
+| 13 | Windows' | 0x1 | 0x2 | – | **237.4 s**, after the power button |
+| 14 | TUR's | **stalled** | – | A | – |
+| 15 | Windows' | 0x1 | **stalled** | A | – |
+| 16 | TUR's | 0x1 | 0x2 | – | 32.9 s |
+
+**The reading by 5.30's rules**
+
+*Question 1.* 13 and 14 counted; 12 of each are needed. One-sided p = 0.2928, the other
+side 0.918: **undetermined**. 5.30 said beforehand that a stall with Windows' entry first "would
+show that TUR's entry is not needed for one". There are three. This does not show that the
+order has no influence. The hibernations alone (2 of 5 against 1 of 6) are shown and not
+judged, as planned.
+
+*Question 2.* No stop error in 5 resumed Windows with Windows' entry first and none in 3 with TUR's.
+Six per order are needed: **nothing is concluded**. The line "below 17 %" of 5.30 was for 16 resumes
+and does not apply; none in eight still allows a rate of 31 % (95 %
+confidence). Every reading of the stop errors succeeded.
+
+**The five failures at Fast Startup, and the three at hibernation**
+
+The first matrix had one of the first kind (attempt 15 there) and one of the second. All eight
+have in common:
+
+- **Windows' kernel was in the machine, not the firmware.** All three processors were in the
+  upper half of the address space, at privilege level 0, with the page tables at `1ae000`. The halted
+  ones stood at an address ending in `0a950f` (the last 21 bits), as in 5.29.
+  `boot_screen: firmware` describes the picture only: the firmware's last lines and one
+  frame of the spinner, unchanged from about 8.5 s on.
+- **It had stopped early.** The disk's last request was finished 4.2 to 5.3 s after the start.
+  The saved image had been taken up (`WAKE`), but the resume element was still set; in all
+  eight good resumes it was cleared.
+- **Windows logged nothing for the power-on**: no boot type, no resume. The
+  only boot type after the saved session is the next start's own.
+- The second serial port was asked four times in each and never answered. A
+  key and the power button for 90 s did nothing.
+
+So Windows was loaded and its kernel had been entered, but it was not running in any useful sense.
+What differs is what the processors did (the letters are the table's):
+
+| | A: attempts 2, 10, 12, 14, 15 | B: attempts 1, 5, 6 | The eight good resumes, at 41 s |
+|---|---|---|---|
+| Processors | all three halted, both samples | two halted; one busy, interrupt 209 in service | mixed, working |
+| QEMU's processor use | almost none | 1.0 processor | 1.6 to 2.0 processors |
+| Interrupts counted on line 0 since the start | 14 to 316, **not one more in 5 s** | about 330,000, **1,700 more each second** | about 43,000 |
+| Interrupts of the serial lines | none, or about 200 at the most | none | about 1,400 on the first |
+
+**Line 0 is the clock.** It is the platform timer's line; it reaches the interrupt
+controller (the I/O APIC) at pin 2, and Windows gives it vector 209. The local timers of the
+processors are masked in every sample, good ones too. So this Windows on this
+stand-in PC takes its clock from that one line. (That it is the HPET is an inference: an
+unusual number of device-memory accesses, and a register holding that device's
+frequency.)
+
+- **Group A: the clock had stopped.** All processors were asleep and nothing was coming to wake them.
+  The first row of the table in 5.25, "a lost interrupt or timer", describes this, and was
+  written before any such sample existed.
+- **Group B: the clock ran and nothing else did.** One processor did nothing but serve it. The
+  controller's table looks right. In attempts 1 and 5 the harness wrote
+  `processors_moved: false`, because a processor in a short loop counts as not moved; attempt
+  6 is no different, only its samples fell on two places. The stall of 48697718409, on the
+  same processor model with one processor at 99 %, looks like this group; its registers were not kept.
+
+**The controller's table in group A** (unplanned). Good resumes always have the same
+values: pin 2 (clock) vector 209, sent to one processor (1, 2 or 4); pin 3
+(second serial port) vector 128; pin 4 (first serial port) vector 112.
+
+| Attempt | Pin 2, the clock: upper and lower half | What is wrong with it |
+|---|---|---|
+| good | `0x01000000` / `0x000008d1` (or 02, 04) | – |
+| 2 | `0x01000000` / `0x00000970` | It holds **pin 4's** value; pin 4 itself is still masked |
+| 12 | `0x04000000` / `0x00000980` | It holds **pin 3's** value; pin 3 itself is still masked |
+| 14 | `0x00000980` / `0x000008d1` | Pin 3's lower half stands in pin 2's **upper** half: sent to no processor; pin 3 is still masked |
+| 15 | `0x000008d1` / `0x000008d1` | Its own lower half stands in its upper half, and in pin 3's too: both sent to no processor |
+| 10 | `0x04000000` / `0x000008d1` | Nothing visible; the clock had stopped all the same |
+
+In four of five, a value meant for one register stands in another. Such a controller is
+written in two steps, first the register's number, then the value. Two writers at the same moment,
+each changing the number under the other, would leave exactly this. **That is an
+inference**: who wrote is not recorded. It could be Windows on two processors, or an
+error in KVM or QEMU. It explains neither attempt 10 nor group B.
+
+*The first matrix, looked at again.* Its two stalls (9 and 15) also had every processor
+halted. In both, vector **0** was waiting at one processor, which 5.29 did not mention. No
+device uses vector 0 in any good sample here, and a table entry whose lower half was
+overwritten could produce it. The table itself was not recorded then. That fits the same fault on
+an AMD host with one serial port; it does not prove it.
+
+**The new instruments**
+
+| Instrument | What it did |
+|---|---|
+| The agent reopens its port after a failed write | Used once in the logs that were kept: in attempt 7, about 5 s after the resume, the second port's process failed to write, reopened and sent the line 0.1 s later. The first port, whose silence made the two "x" of 5.29, never failed in those logs. **So there was no "x", but this run does not show that the repair removed them**: the case did not come up |
+| The second serial port | Never needed: the first answered in every Windows that ran |
+| Windows' log as the judge of a silent agent | **Never used.** All eight silent agents were in stalled starts, which the rule leaves alone |
+| The reading of stop errors | Read each time; found none |
+| The state from QEMU | Both samples at all eight stalls and one in all eight good resumes, without an error. It gave this run's main finding |
+
+The second port may also have **played a part**. In attempts 12, 14 and 15 its line is involved in the
+damage, and it did not exist in the first matrix. Attempt 2 involves only the first
+port and the clock, so it is not the only way. The rate of stalls here must not be read as the rate of a PC without it.
+
+**Not healthy either** (unplanned). Three of the eight resumed Windows needed 92, 107 and
+237 s to shut down, the others 31 to 33 s. All that time about three processors were busy under "Shutting
+down". Attempt 13 ended only after the power button. Windows logged a clean stop
+for it and, at the next start, also an unexpected shutdown (EventLog 6008). `matrix.md` says "resumed" and no more.
+
+**No stop error here, six of twelve in the first matrix**
+
+That is a **difference between two runs, not a finding about processors**. Between them changed:
+the processor (AMD EPYC 9V74, Intel Xeon 6975P-C), the cloud and its host kernel (Azure, AWS), which entry
+came first in attempt 1, the installation (the same medium, installed anew), the second
+serial port and its process, the reading of the machine's state just before the shutdown in
+which Windows had crashed, and chance. The same holds for the stalls: 2 of 31 power-ons there, 8 of 27 here. On this processor
+model, earlier runs had one stall in six power-ons.
+
+**The predictions of 5.30**
+
+| # | Verdict |
+|---|---|
+| N1 no attempt lost to a silent agent | **Held**, but untested: no running Windows was silent |
+| N2 a stall shows processors halted at one place in the kernel, or one busy | **Held**: five and three |
+| N3 no module name for a stop error | Not tested: no stop error |
+| N4 stop errors again on an EPYC 9V74 | Not tested: another host |
+
+**What the two matrices together show, and what they do not**
+
+As a description only, without a test, since the runs differ as listed and 5.30 ruled out adding them:
+
+| Failed of tried | First matrix | Second matrix | Together |
+|---|---|---|---|
+| TUR's entry first | 2 of 15 | 5 of 13 | 7 of 28 |
+| Windows' entry first | 0 of 16 | 3 of 14 | 3 of 30 |
+
+(The first matrix is counted by 5.30's rule: its two silent attempts were resumes by Windows' log.)
+
+- **Shown:** a power-on from a saved session can stall with either entry first, so TUR's entry
+  is not necessary for it (attempts 1, 5 and 15 here). With either entry most
+  power-ons work. All ten stalls had Windows' kernel in memory.
+- **Not shown:** that the order has no influence. The direction was the same in both matrices and neither
+  could decide it.
+- **Not shown:** why the table is wrong, what stops group B, what causes the stop error, or
+  that any of this happens on a real PC. As far as is known here, a current PC gives Windows a
+  processor-local clock, which does not pass through this controller. If so, the stalls may be a property of this stand-in
+  machine.
+
+**The next step**
+
+5.29 advised explaining one stall rather than counting more. This run confirms that and makes it
+concrete: **change the clock, not the entry.** (A proposal; nothing is implemented.)
+
+1. *First, one short run* (`install,native0` with two extra starts; an estimated 30 to 40 minutes, no
+   matrix). Offer the stand-in PC a clock that does not pass through the I/O APIC: a time-stamp counter
+   declared constant (`invtsc`), which is nearer to a real PC, or else Hyper-V's timer, which
+   TUR's guest sessions have already used. One look at the interrupt counts shows whether line 0
+   then stays quiet. If it does not with either, step 2 is not worth running.
+2. *Then one matrix of sixteen* that alternates the **clock**, with one entry order throughout and rules written
+   before it. If about three in ten power-ons fail with the old clock and none with the new, sixteen
+   of each find it with a chance of about 55 %. Only the new clock's column matters
+   for TUR: if it has no stall, the question about the entry can be asked again on a machine without
+   this fault. The table should then also be read once at about 15 s when the picture does not change.
+3. More runs that alternate the entry are **not** advised before that. They would mostly count this fault.
 
 ## 6. Protected, layered, controlled by P@x
 

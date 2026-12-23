@@ -143,6 +143,14 @@ own: still too few to say. It also found that a resumed Windows
 is not always healthy: six of the twelve that came back crashed when
 they were next asked to shut down, with either entry first. Why is not known.
 
+An eighth run (51268409935, the same day) repeated the sixteen on an Intel
+machine and counted every start from a saved session. Five of 13 failed with the
+stand-in entry first and three of 14 with Windows' own: still undecided, but
+**the stand-in entry is not needed for such a failure.** In five of the eight
+failures Windows no longer received its clock interrupt. Why is not known, nor
+whether it can happen outside this virtual machine. No Windows crashed
+this time, among only eight that resumed.
+
 **Limits, plainly.**
 
 - Virtual machines only. Real computers differ exactly where this is hard:
@@ -155,8 +163,8 @@ they were next asked to shut down, with either entry first. Why is not known.
 - Without the remedy, starting Windows inside TUR changed which system the
   virtual PC started by default; with it, it did not, once, in virtual
   machines.
-- The Fast Startup failure of the fourth run and the hibernation failures
-  of the fourth and fifth are not explained (see above).
+- The Fast Startup failure of the fourth run and the failed resumes of the
+  fourth, fifth, seventh and eighth are not explained (see above).
 - After a resume from hibernation in the third run, Windows was locked and
   refused to shut down when asked, and it did not obey the power button
   either; it had to be powered off. No guest session had touched the disk
