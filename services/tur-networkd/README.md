@@ -20,7 +20,8 @@ simulated routers of `tests/nat`: runs 51225103517, 51227722689, 51234890429,
 51263296689 and, with the ledger of names, 51265837835. The first and the fourth
 were red because of the harness; the others held in full. All of it on
 single CI machines, never between two real computers, and the gateway never with a
-browser.
+browser. **Sealed sites came after those runs: what is said below about them is
+written, and not yet compiled or run.**
 
 ## What it never does
 
@@ -35,6 +36,8 @@ browser.
 - **It accepts no relay whose certificate it cannot check.** For a relay with a
   certificate no public authority signed, `run --relay-ca FILE` names the
   certificate (PEM). It is accepted in addition to the public authorities.
+- **It shows a sealed site to no browser**, and writes no read key to its log, an
+  error or a status. It prints one only for `site read-key show`.
 - **It logs no secret and no message.** Nodes are written as fingerprints
   unless `--verbose-ids` is given.
 - **It trusts nobody because of a ticket alone**, unless the invitation was made
@@ -95,6 +98,8 @@ Everything but `run` asks a daemon that is running. All but `watch` take
 | `site fetch`, `site unpin` | a copy of a site for oneself, and its end |
 | `site replicate --copies N`, `site withdraw` | copies on other nodes, and the end of a site |
 | `site export`, `site import` | a site as a directory, to carry it on a disk |
+| `site create --sealed`, `site share`, `site unshare`, `site rotate`, `site reseal`, `site open`, `site read-key show/take` | a site that only chosen nodes can read, see [below](#sealed-sites) |
+| `settings show`, `settings set` | the two settings about sealed sites |
 | `hosting status`, `hosting set` | how much is kept for others |
 | `store status` | what is stored, and why |
 | `names status`, `names contact add/remove/list` | how far the ledger of names is here, and where its witnesses are |
@@ -143,6 +148,59 @@ tur-networkd run --gateway 127.0.0.1:8088
 
 Without `--control`, the socket is `$XDG_RUNTIME_DIR/tur-network/control.sock`.
 Without `--state-dir`, the state is where `tur-network` has it.
+
+## Sealed sites
+
+Status: **written, not yet compiled or run.** An experiment, for test data only, until
+a cryptographer has read the
+[design](../../docs/architecture/tur-network-private-data.md).
+
+The files of a sealed site, their names and its title are encrypted before they are
+stored. Nodes that keep copies see how large it is, when it changes and who fetches it.
+What it says can be read only by the nodes that the publisher's node gives the read
+key.
+
+```sh
+# The publisher:
+tur-networkd site create diary --title "My diary" --sealed
+tur-networkd site publish ./diary --site diary --wait
+tur-networkd site share diary --with NODE
+tur-networkd peer set NODE --abilities connect,message,blob-fetch
+# The reader:
+tur-networkd settings set sealed_keys true
+tur-networkd site fetch SITE --wait
+tur-networkd site open SITE --to ./diary --wait
+```
+
+| Command | What it does, and what it does not |
+|---|---|
+| `site create NAME --sealed` | A site is sealed from the beginning or never. `site publish` then needs no word for it, and never publishes it open |
+| `site share SITE --with NODE` | The node is given the key when it is connected and asks. **It also needs `blob-fetch`**, here or at a node with a copy, and `sealed_keys` switched on |
+| `site unshare SITE --with NODE --yes` | No more keys from the next version on. The node keeps what it has, and can read later what did not change |
+| `site rotate SITE` | The same content as the next version, under a new key, at once |
+| `site reseal SITE [--directory DIR] --yes` | Other keys for everything. It is all stored again and sent again to every node |
+| `site open SITE --to DIR` | The files, readable, in a new directory that only you can enter. For one file: `tur-network site cat`, which works while the daemon runs |
+| `site read-key show SITE` | Prints the key. **Whoever has it can read the site for ever.** Whoever loses every key has lost the site |
+| `site read-key take -` | Takes such a key from the standard input. A version for it has to be known here |
+| `settings set sealed_keys true` | Ask for keys and keep them. `false` deletes those of the sites of others |
+| `settings set hosting_sealed VALUE` | For whom sealed sites are hosted: `nobody`, `own-nodes` (the default) or `everyone-allowed`. **Fewer than before deletes the copies of the others** |
+
+- What cannot be undone is refused without `--yes`, with `TUR-NETWORK-CTRL-006` and
+  the consequences.
+- A node of your own with the ability `seal-keys` is given the key of every sealed site.
+- **A version is published only after its key is on the disk.** If `sealed-keys.json`
+  or `sealed-sites.json` cannot be written, publishing fails and says so.
+- That a site is sealed is in `sealed-sites.json` and once more beside its secret key,
+  in `sites/SITE.sealed.json`, with its title and the directory it was published from.
+  If that file is damaged, the site is not published. If you move the key of a site by
+  hand, take this file along.
+- The command line of the core does not know that second file. Do not publish a sealed
+  site with `tur-network site publish` while the daemon is stopped: it refuses only as
+  long as `sealed-sites.json` or a version of the site is there.
+- The gateway answers 404 as for a site it does not have. The log says
+  `gateway_refused` with `TUR-NETWORK-SEAL-009`, at most once a minute for a site.
+- `site import` does not replace a version that can be read by one that cannot, unless
+  `--replace-readable` is given.
 
 ## Names
 
@@ -408,6 +466,8 @@ parameters and results, `src/notices.rs` for the events of `subscribe`, and
 - Each stream of the core is one bidirectional QUIC stream. Its first frame is
   `Open`, from the side that opens it. A stream that does not send it within 10
   seconds is reset.
+- Which protocols there are is the core's business. The one for read keys,
+  `tur/key/1`, is a stream like the others.
 - If two nodes dial each other at the same time, the connection dialled by the
   node with the lower identifier stays.
 - A connection is closed with one of these codes: 1 not wanted, 2 collision, 3
@@ -446,7 +506,9 @@ a new ticket helps.
 - Finding nodes in the local network (mDNS). The setting `lan_discovery` has no
   effect.
 - Finding nodes anywhere else, other than through addresses that were exchanged.
-- Encryption of what is stored. Whoever can read the disk can read the sites.
+- Encryption of what is stored, but for sealed sites. Whoever can read the disk can
+  read the sites, and also the sealed ones whose key is on it.
+- A lock for the file with the read keys, and a way back after every key is lost.
 - Going on with a fetch after a restart. Blobs that are there are not fetched
   again, but the fetch has to be asked for again.
 - In the gateway: parts of a file (`Range`), so a long video cannot be skipped
@@ -463,6 +525,10 @@ a new ticket helps.
 
 `tests/loopback.rs` runs whole daemons in one process on 127.0.0.1, and
 `tests/sites.rs` does so with sites, hosts, the gateway and the digits.
+`tests/sealed.rs` does it with sealed sites: hosts without a key, readers that come and
+go, and state files that cannot be written. It searches what the daemons sent, stored
+and logged for keys and plain text. Two fields in `config.rs` (`Testing`) let a test
+record frames and log lines; no argument and no setting leads there.
 `tests/names.rs` runs four witnesses and up to three followers, with short epochs.
 `tests/relay.rs` runs two that have no direct address, with a relay in the test
 process. The setting that accepts the certificate of that relay exists only if
