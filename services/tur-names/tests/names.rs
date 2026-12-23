@@ -311,7 +311,14 @@ fn an_owner_changes_keys_without_giving_the_name_away() {
     let rotate = Action::RotateOwner {
         new_owner: two_of_three(),
     };
-    town.done(NAME, rotate, &[&owner(1)]);
+    // The new keys have to sign as well, as many as they need later.
+    for signers in [vec![1], vec![1, 21]] {
+        let secrets: Vec<OwnerSecret> = signers.into_iter().map(owner).collect();
+        let secrets: Vec<&OwnerSecret> = secrets.iter().collect();
+        let code = town.refused(NAME, rotate.clone(), &secrets);
+        assert_eq!(code, NamesCode::NewOwnerUnproven);
+    }
+    town.done(NAME, rotate, &[&owner(1), &owner(21), &owner(22)]);
     let record = town.record(NAME);
     assert_eq!((record.owner.clone(), record.epoch), (two_of_three(), 2));
     assert!(record.recovery.is_some());
@@ -328,7 +335,7 @@ fn an_owner_changes_keys_without_giving_the_name_away() {
 #[test]
 fn everybody_sees_a_recovery_and_the_owner_stops_it() {
     let mut town = Town::with_recovery();
-    let started = town.done(NAME, recover_for(10), &[&owner(9)]);
+    let started = town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
     let follower = town.network.follower(town.office);
     let seen = follower.recoveries_of(&owner(1).key()).value;
     assert_eq!(seen.len(), 1);
@@ -347,7 +354,7 @@ fn everybody_sees_a_recovery_and_the_owner_stops_it() {
 fn a_name_whose_key_is_lost_is_recovered_after_the_delay() {
     let mut town = Town::with_recovery();
     // Nobody has the key of owner 1 any more.
-    town.done(NAME, recover_for(10), &[&owner(9)]);
+    town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
     let early = town.refused(NAME, Action::RecoveryFinish, &[&owner(9)]);
     assert_eq!(early, NamesCode::RecoveryTooEarly);
     town.network.epochs(11);
@@ -371,7 +378,7 @@ fn nobody_accepts_a_name_while_it_is_being_recovered() {
     let accepted = town
         .network
         .sign_on(town.office, NAME, accept(transfer), &[&owner(2)]);
-    town.done(NAME, recover_for(10), &[&owner(9)]);
+    town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
     let judged = town.judged(&accepted);
     assert_eq!(judged, Err(NamesCode::TransferDuringRecovery));
     // The owner stops it, and what Bob signed is still good.

@@ -308,6 +308,31 @@ fn two_of_three_people_sign_the_same_file() {
 }
 
 #[test]
+fn it_is_shown_who_still_has_to_sign() {
+    let scratch = Scratch::new("missing");
+    saved_state(&scratch, false);
+    let (old, new) = (scratch.key(1), scratch.key(2));
+    let to = key_text(2);
+    let mut args = vec!["op", "rotate-owner", "--name", "example.tur"];
+    args.extend(["--state", "state.json", "--key", &old]);
+    args.extend(["--out", "rotate.json", "--to", &to]);
+    let shown = scratch.ok(&args);
+    assert!(shown.contains("the owner: has signed"), "{shown}");
+    assert!(shown.contains("the new keys: ONE MORE"), "{shown}");
+    let show = ["op", "show", "rotate.json", "--state", "state.json"];
+    let parties = scratch.json(&show)["parties"].clone();
+    assert_eq!(parties[0]["missing"], 0);
+    assert_eq!(parties[1]["missing"], 1);
+    assert_eq!(parties[1]["open"][0], Value::from(to.as_str()));
+    scratch.ok(&["op", "sign", "rotate.json", "--key", &new]);
+    let parties = scratch.json(&show)["parties"].clone();
+    assert_eq!(parties[1]["missing"], 0);
+    // Without the state nobody knows whose name it is.
+    let shown = scratch.ok(&["op", "show", "rotate.json"]);
+    assert!(shown.contains("a saved state tells"), "{shown}");
+}
+
+#[test]
 fn a_transfer_shows_the_recipient_in_every_form() {
     let scratch = Scratch::new("offer");
     saved_state(&scratch, false);

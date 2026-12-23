@@ -129,18 +129,22 @@ counts once, and nothing signed before a transfer counts after it.
 | `set-target` | owner, administrator with `target`, manager | says which site the name shows |
 | `set-admin`, `remove-admin` | owner | appoints or dismisses an administrator |
 | `set-recovery` | owner | chooses the recovery keys and their delay |
-| `rotate-owner` | owner | takes other keys; administrators, managers and recovery stay |
+| `rotate-owner` | owner **and** the new keys | takes other keys; administrators, managers and recovery stay |
 | `transfer-start` | owner | offers the name to somebody |
 | `transfer-accept` | recipient | takes it, and decides about the target |
 | `transfer-cancel` | owner | withdraws the offer |
 | `transfer-decline` | recipient | declines it |
-| `recovery-start`, `recovery-finish` | recovery keys | recovers the name after the delay |
+| `recovery-start` | recovery keys **and** the new owner | begins to recover the name |
+| `recovery-finish` | recovery keys | gives it to the new owner after the delay |
 | `recovery-cancel` | owner | stops a recovery |
 | `subname-create` | owner; administrator with `subnames` for a delegated name | creates a name one label below |
 | `subname-remove` | owner | removes a delegated name |
 | `subname-release` | owner | makes a delegated name independent, for good |
 
-An owner is one to eight keys and the number of them that have to sign.
+An owner is one to eight keys and the number of them that have to sign. Whoever
+becomes the owner of a name that exists signs for it, so a mistyped key cannot
+swallow a name. `op show --state` lists who has signed and who still has to. The
+one exception is `subname-create` for an independent name: check that key well.
 
 **Registering** takes two steps, because every witness sees an operation before
 it is final and could take the name first. `register-commit` records a hash of

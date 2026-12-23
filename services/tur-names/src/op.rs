@@ -51,8 +51,9 @@ pub const OPERATION_VERSION: u32 = 1;
 /// The longest payload, in bytes.
 pub const MAX_OPERATION: usize = 8 * 1024;
 
-/// The most signatures on one operation.
-pub const MAX_SIGNATURES: usize = MAX_OWNER_KEYS;
+/// The most signatures on one operation: those of two owners, because new keys
+/// sign together with the old ones.
+pub const MAX_SIGNATURES: usize = 2 * MAX_OWNER_KEYS;
 
 // An optional property has to be there, as `null`, because an operation has one
 // way to say a thing. `deserialize_with = "Option::deserialize"` makes serde
@@ -426,7 +427,7 @@ impl SignedOperation {
         if self.signatures.len() >= MAX_SIGNATURES {
             return Err(NamesError::new(
                 NamesCode::OpTooLarge,
-                "it has eight signatures already",
+                format!("it has {MAX_SIGNATURES} signatures already"),
             ));
         }
         let sig = hex_encode(&signer.sign(&signed_bytes(&self.payload)));
@@ -848,10 +849,10 @@ mod tests {
         signed.payload = " ".repeat(MAX_OPERATION + 1);
         assert_eq!(code_of(&signed), NamesCode::OpTooLarge);
 
-        let secrets: Vec<OwnerSecret> = (1..=9).map(owner).collect();
+        let secrets: Vec<OwnerSecret> = (1..=17).map(owner).collect();
         let all: Vec<&OwnerSecret> = secrets.iter().collect();
-        assert!(SignedOperation::sign(&operation(), &all[..8]).is_ok());
-        let error = SignedOperation::sign(&operation(), &all).expect_err("nine");
+        assert!(SignedOperation::sign(&operation(), &all[..MAX_SIGNATURES]).is_ok());
+        let error = SignedOperation::sign(&operation(), &all).expect_err("one more");
         assert_eq!(error.code, NamesCode::OpTooLarge);
     }
 

@@ -14,16 +14,21 @@
 //! | `register-commit` | anybody |
 //! | `register` | the new owner |
 //! | `set-target` | the owner, an administrator with `target`, the manager of a delegated name |
-//! | `set-admin`, `remove-admin`, `set-recovery`, `rotate-owner` | the owner |
+//! | `set-admin`, `remove-admin`, `set-recovery` | the owner |
+//! | `rotate-owner` | the owner, and the new keys |
 //! | `transfer-start`, `transfer-cancel` | the owner |
 //! | `transfer-accept`, `transfer-decline` | the recipient |
-//! | `recovery-start`, `recovery-finish` | the recovery keys |
+//! | `recovery-start` | the recovery keys, and the new owner |
+//! | `recovery-finish` | the recovery keys |
 //! | `recovery-cancel` | the owner |
 //! | `subname-create` | the owner; for a new delegated name also an administrator with `subnames` |
 //! | `subname-remove`, `subname-release` | the owner |
 //!
 //! A signature by any other key makes the operation invalid, also if enough
-//! of the right ones are there.
+//! of the right ones are there. Of everybody named here as many keys have to
+//! sign as their number says. Nobody becomes the owner of a name that exists
+//! without having signed for it, so a mistyped key cannot swallow a name. The
+//! owner of a new independent name below another is the one exception.
 //!
 //! # Time
 //!
@@ -307,6 +312,26 @@ impl Step<'_> {
             return refuse(NamesCode::PermissionMissing, "this is for the owner only");
         }
         Err(refusal)
+    }
+
+    /// The signers without those that are there for the new owner only.
+    fn without(&self, new_owner: &OwnerSpec, present: &OwnerSpec) -> Vec<OwnerKey> {
+        let counts = |key: &OwnerKey| present.contains(key) || !new_owner.contains(key);
+        self.signers.iter().copied().filter(counts).collect()
+    }
+
+    /// Whether the new owner signed as well, which proves that somebody has
+    /// the keys.
+    fn proved(&self, new_owner: &OwnerSpec) -> Result<(), NamesError> {
+        let signed = self.signers.iter().filter(|key| new_owner.contains(key));
+        let (signed, needed) = (signed.count(), usize::from(new_owner.threshold()));
+        if signed < needed {
+            return refuse(
+                NamesCode::NewOwnerUnproven,
+                format!("{signed} of {needed} signatures of the new owner"),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -875,9 +900,20 @@ impl State {
                 step.change(&mut record, Change::RecoverySet { recovery })?;
             }
             Action::RotateOwner { new_owner } => {
-                step.owner_only(&record)?;
+                let present = step.without(new_owner, &record.owner);
+                if present.is_empty() {
+                    step.owner_only(&record)?;
+                }
+                let by_present = Step {
+                    operation: step.operation,
+                    signers: &present,
+                    at: step.at,
+                    height: step.height,
+                };
+                by_present.owner_only(&record)?;
                 not_offered(&record)?;
                 not_recovering(&record)?;
+                step.proved(new_owner)?;
                 if *new_owner == record.owner {
                     return refuse(NamesCode::OwnerSpecInvalid, "these are the keys it has");
                 }
@@ -985,8 +1021,10 @@ impl State {
                 let Some(recovery) = &record.recovery else {
                     return refuse(NamesCode::RecoveryNotConfigured, "there are no keys for it");
                 };
-                recovery.by.authorises(step.signers)?;
+                let present = step.without(new_owner, &recovery.by);
+                recovery.by.authorises(&present)?;
                 not_recovering(&record)?;
+                step.proved(new_owner)?;
                 let pending = PendingRecovery {
                     id: step.operation,
                     new_owner: new_owner.clone(),

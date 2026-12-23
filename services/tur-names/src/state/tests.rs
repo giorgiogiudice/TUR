@@ -636,7 +636,7 @@ fn a_recovery_takes_its_time() {
     assert_eq!(code, NamesCode::NotAuthorised);
     let code = ledger.refused(NAME, Action::RecoveryFinish, &[&owner(3)]);
     assert_eq!(code, NamesCode::RecoveryNotPending);
-    ledger.ok(NAME, recover_for(4), &[&owner(3)]);
+    ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
     let code = ledger.refused(NAME, recover_for(5), &[&owner(3)]);
     assert_eq!(code, NamesCode::RecoveryPending);
 
@@ -660,7 +660,7 @@ fn the_owner_stops_a_recovery() {
     let code = ledger.refused(NAME, Action::RecoveryCancel, &[&owner(1)]);
     assert_eq!(code, NamesCode::RecoveryNotPending);
     ledger.ok(NAME, recovery(3), &[&owner(1)]);
-    ledger.ok(NAME, recover_for(4), &[&owner(3)]);
+    ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
     // Neither new keys nor an offer while it is pending.
     let none = Action::SetRecovery { recovery: None };
     for action in [none.clone(), offer_to(2)] {
@@ -679,7 +679,7 @@ fn no_offer_is_accepted_during_a_recovery() {
     let mut ledger = Ledger::with_name();
     ledger.ok(NAME, recovery(3), &[&owner(1)]);
     let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
-    ledger.ok(NAME, recover_for(4), &[&owner(3)]);
+    ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
     let code = ledger.refused(NAME, accept(transfer), &[&owner(2)]);
     assert_eq!(code, NamesCode::TransferDuringRecovery);
     ledger.at = 1000 + DAY;
@@ -1079,7 +1079,7 @@ fn an_owner_takes_other_keys_and_keeps_everything() {
     }
     let code = ledger.refused(NAME, rotate(1), &[&owner(1)]);
     assert_eq!(code, NamesCode::OwnerSpecInvalid);
-    ledger.ok(NAME, rotate(2), &[&owner(1)]);
+    ledger.ok(NAME, rotate(2), &[&owner(1), &owner(2)]);
 
     let record = ledger.record(NAME);
     assert_eq!((record.owner.clone(), record.epoch), (single(2), 2));
@@ -1102,7 +1102,7 @@ fn an_owner_takes_other_keys_and_keeps_everything() {
     ledger.ok(CHILD, target(3), &[&owner(3)]);
 
     // Not while somebody else may be about to get the name.
-    ledger.ok(NAME, recover_for(7), &[&owner(6)]);
+    ledger.ok(NAME, recover_for(7), &[&owner(6), &owner(7)]);
     let code = ledger.refused(NAME, rotate(1), &[&owner(2)]);
     assert_eq!(code, NamesCode::RecoveryPending);
 }
@@ -1113,7 +1113,7 @@ fn a_signed_acceptance_survives_other_changes_of_the_version() {
     ledger.ok(NAME, recovery(3), &[&owner(1)]);
     let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
     let accepted = signed(&ledger.state, NAME, accept(transfer), &[&owner(2)]);
-    ledger.ok(NAME, recover_for(4), &[&owner(3)]);
+    ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
     assert!(matches!(
         ledger.state.judge(&accepted, ledger.at),
         Verdict::NotYet(_)
@@ -1329,4 +1329,49 @@ fn the_end_of_an_offer_ends_what_was_signed_for_names_below() {
         assert_eq!(code, NamesCode::OpWrongVersion);
         ledger.ok(CHILD, target(7), &[&owner(4)]);
     }
+}
+
+#[test]
+fn nobody_gets_a_name_by_new_keys_that_nobody_has() {
+    let mut ledger = Ledger::with_name();
+    let two = OwnerSpec::new(vec![owner(4).key(), owner(5).key()], 2).expect("2 of 2");
+    let rotate = Action::RotateOwner {
+        new_owner: two.clone(),
+    };
+    for (signers, expected) in [
+        (vec![1], NamesCode::NewOwnerUnproven),
+        (vec![1, 4], NamesCode::NewOwnerUnproven),
+        // The new keys alone have no say.
+        (vec![4, 5], NamesCode::NotAuthorised),
+        // Nor can a stranger help.
+        (vec![1, 4, 5, 6], NamesCode::NotAuthorised),
+    ] {
+        let secrets: Vec<OwnerSecret> = signers.into_iter().map(owner).collect();
+        let secrets: Vec<&OwnerSecret> = secrets.iter().collect();
+        assert_eq!(ledger.refused(NAME, rotate.clone(), &secrets), expected);
+    }
+    ledger.ok(NAME, rotate, &[&owner(1), &owner(4), &owner(5)]);
+    assert_eq!(ledger.record(NAME).owner, two);
+
+    // A key that is an old and a new one signs once for both.
+    let grown = OwnerSpec::new(vec![owner(4).key(), owner(6).key()], 1).expect("1 of 2");
+    let rotate = Action::RotateOwner { new_owner: grown };
+    ledger.ok(NAME, rotate, &[&owner(4), &owner(5)]);
+}
+
+#[test]
+fn a_recovery_is_signed_by_the_new_owner_as_well() {
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, recovery(3), &[&owner(1)]);
+    let code = ledger.refused(NAME, recover_for(4), &[&owner(3)]);
+    assert_eq!(code, NamesCode::NewOwnerUnproven);
+    let code = ledger.refused(NAME, recover_for(4), &[&owner(4)]);
+    assert_eq!(code, NamesCode::ThresholdNotMet);
+    let code = ledger.refused(NAME, recover_for(4), &[&owner(3), &owner(5)]);
+    assert_eq!(code, NamesCode::NotAuthorised);
+    ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
+    // The recovery keys can be the new owner.
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, recovery(3), &[&owner(1)]);
+    ledger.ok(NAME, recover_for(3), &[&owner(3)]);
 }

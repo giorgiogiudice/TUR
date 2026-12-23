@@ -105,6 +105,8 @@ string_enum! {
         KeyPermissions => "TUR-NAMES-OWNER-012",
         /// The key file is not one of an owner key.
         KeyFormat => "TUR-NAMES-OWNER-013",
+        /// The new keys have not signed.
+        NewOwnerUnproven => "TUR-NAMES-OWNER-014",
         /// A transfer of the name is pending.
         TransferPending => "TUR-NAMES-TRANSFER-001",
         /// There is no such transfer.
@@ -554,6 +556,19 @@ impl NamesCode {
                 technical_explanation: "Files of node keys and site keys have the same form and \
                                         another kind, and are refused.",
                 recovery_action: "Use the file that was created for the owner key.",
+            },
+            NamesCode::NewOwnerUnproven => CodeEntry {
+                code: self,
+                title: "New keys have not signed",
+                severity: Severity::Error,
+                detection: "A change of the keys, or the start of a recovery, lacks signatures of \
+                            the new owner.",
+                user_message: "The new owner has to sign this as well.",
+                technical_explanation: "As many of the new keys have to sign as the new owner \
+                                        needs for anything else. That proves that somebody has \
+                                        these keys; a name given to keys that nobody has is lost.",
+                recovery_action: "Let the holders of the new keys add their signatures to the same \
+                                  file.",
             },
             NamesCode::TransferPending => CodeEntry {
                 code: self,

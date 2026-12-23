@@ -10,7 +10,8 @@
 //!   write it to a file. The epoch and version of the name are given, or read
 //!   from a state snapshot.
 //! * `op sign`: add the signature of another owner.
-//! * `op show`: say in plain words what an operation does.
+//! * `op show`: say in plain words what an operation does, who has signed it
+//!   and who still has to.
 //! * `state show`, `state history`: look at a state snapshot.
 //! * `codes`: the error-code registry.
 //!
@@ -48,6 +49,7 @@ use crate::op::{
     TargetChoice, commitment, target_text,
 };
 use crate::owner::{OwnerKey, OwnerSpec, load_owner_key, write_new_owner_key};
+use crate::parties::{Party, parties};
 use crate::record::{HistoryEntry, NameRecord};
 use crate::snapshot::{ReadSnapshot, Snapshot};
 
@@ -328,7 +330,8 @@ pub enum OpCommand {
         #[arg(long, conflicts_with = "by")]
         none: bool,
     },
-    /// Take other keys as the same owner. Administrators and recovery stay
+    /// Take other keys as the same owner. Administrators and recovery stay.
+    /// The new keys have to sign the file as well (`op sign`)
     RotateOwner {
         /// What every operation has.
         #[command(flatten)]
@@ -391,7 +394,8 @@ pub enum OpCommand {
         #[arg(long, value_name = "ID")]
         transfer: Option<String>,
     },
-    /// Start the recovery of a name with its recovery keys
+    /// Start the recovery of a name with its recovery keys. The new owner has
+    /// to sign the file as well (`op sign`)
     RecoveryStart {
         /// What every operation has.
         #[command(flatten)]
@@ -458,10 +462,13 @@ pub enum OpCommand {
         #[arg(long = "key", value_name = "FILE")]
         key: PathBuf,
     },
-    /// Show what an operation does and who signed it
+    /// Show what an operation does, who signed it and who still has to
     Show {
         /// The file with the operation
         file: PathBuf,
+        /// A saved state, to tell who the owner of the name is
+        #[arg(long, value_name = "FILE")]
+        state: Option<PathBuf>,
     },
 }
 
@@ -567,6 +574,7 @@ struct OperationReport<'a> {
     operation: &'a Operation,
     description: Vec<String>,
     signers: &'a [OwnerKey],
+    parties: Vec<Party>,
 }
 
 #[derive(Serialize)]
@@ -1098,16 +1106,30 @@ fn build(
     let signers: Vec<_> = secrets.iter().collect();
     let signed = SignedOperation::sign(&operation, &signers)?;
     write_new(&common.out, &operation_text(&signed)?)?;
-    print_operation(&signed, json, out)
+    print_operation(&signed, place.snapshot.as_ref(), json, out)
 }
 
 fn print_operation(
     signed: &SignedOperation,
+    snapshot: Option<&ReadSnapshot>,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<(), Failure> {
     let verified = signed.verify()?;
     let operation = verified.operation();
+    if let Some(snapshot) = snapshot
+        && snapshot.state.ledger() != operation.ledger
+    {
+        return Err(NamesError::new(
+            NamesCode::OpWrongLedger,
+            "the saved state is of another ledger",
+        )
+        .into());
+    }
+    let record = snapshot
+        .zip(operation.name.as_ref())
+        .and_then(|(snapshot, name)| snapshot.state.record(name));
+    let parties = parties(&verified, record);
     if json {
         let report = OperationReport {
             schema_version: SCHEMA_VERSION,
@@ -1117,6 +1139,7 @@ fn print_operation(
             operation,
             description: operation.action.describe(),
             signers: verified.signers(),
+            parties,
         };
         return print_json(&report, out);
     }
@@ -1127,6 +1150,9 @@ fn print_operation(
     ];
     for signer in verified.signers() {
         lines.push(format!("  {}", signer.describe()));
+    }
+    for party in &parties {
+        lines.extend(party.describe());
     }
     lines.push(
         "The signatures are good. Whether these keys may do this is decided by the ledger."
@@ -1148,9 +1174,15 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             };
             write_atomic(&path, &operation_text(&signed)?)
                 .map_err(|error| NamesError::from_network(NamesCode::FileUnwritable, &error))?;
-            return print_operation(&signed, json, out);
+            return print_operation(&signed, None, json, out);
         }
-        OpCommand::Show { file } => return print_operation(&read_operation(file)?, json, out),
+        OpCommand::Show { file, state } => {
+            let snapshot = match state {
+                Some(path) => Some(Snapshot::read(&read_text(path)?)?),
+                None => None,
+            };
+            return print_operation(&read_operation(file)?, snapshot.as_ref(), json, out);
+        }
         OpCommand::RegisterCommit {
             common,
             salt_file,
