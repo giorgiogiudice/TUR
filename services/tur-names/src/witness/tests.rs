@@ -2,8 +2,10 @@
 
 use super::*;
 use crate::ids::Commitment;
+use crate::owner::OwnerSpec;
 use crate::testing::{
-    EPOCH_MS, announce, block_after, certify, genesis, leader, note, owner, register, sign, witness,
+    EPOCH_MS, announce, block_after, certify, genesis, leader, note, owner, register, sign, signed,
+    witness,
 };
 
 /// Operation `number` of those that are valid on an empty ledger.
@@ -449,6 +451,32 @@ fn a_clock_that_was_set_back_makes_nobody_sign() {
     let block = block_after(voter.chain(), root, 1, epoch, vec![noted(1)]);
     let actions = give(&mut voter, from, proposal(block), epoch);
     assert!(votes(&actions).is_empty());
+}
+
+#[test]
+fn a_thief_does_not_take_the_places_of_others_in_the_queue() {
+    let empty = State::new(&genesis(4));
+    let by = |number: u8, subject: &str, action: Change| {
+        signed(&empty, subject, action, &[&owner(number)])
+    };
+    let recovery = || Change::RecoveryStart {
+        new_owner: OwnerSpec::single(owner(3).key()),
+    };
+    let first = by(1, "one.tur", Change::Renew);
+    assert!(share_places(
+        &first,
+        &by(1, "one.tur", Change::SetTarget { target: None })
+    ));
+    assert!(!share_places(&first, &by(3, "one.tur", recovery())));
+    assert!(!share_places(&first, &by(1, "two.tur", Change::Renew)));
+    // For registrations everybody can make keys, so they count together.
+    let registration = by(1, "one.tur", register(1));
+    assert!(share_places(&registration, &by(2, "one.tur", register(2))));
+    assert!(!share_places(&registration, &by(3, "one.tur", recovery())));
+    // An announcement says nothing about its name.
+    let announcement = by(1, "", announce(&empty, "one.tur", 1));
+    let another = by(1, "", announce(&empty, "two.tur", 1));
+    assert!(!share_places(&announcement, &another));
 }
 
 #[test]

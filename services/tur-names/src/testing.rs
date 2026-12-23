@@ -130,24 +130,25 @@ pub(crate) fn genesis(witnesses: u8) -> Arc<Genesis> {
 }
 
 /// The last moment of an operation in the tests: of an announcement such that
-/// it is valid from the beginning to the end of the first day, of everything
-/// else for ever.
-pub(crate) fn last_moment(action: &Action) -> u64 {
+/// it is valid from the beginning to the end of the first day, of the start of a
+/// recovery a day after this time, of everything else for ever.
+pub(crate) fn last_moment(action: &Action, at: u64) -> u64 {
     match action {
+        Action::RecoveryStart { .. } => at + DAY_MS,
         Action::RegisterCommit { .. } => DAY_MS + 3_600_000,
         _ => FOR_EVER,
     }
 }
 
 /// Signs an operation for the state a name has now. An announcement states no
-/// name, and an answer to an offer no version.
+/// name, and what is bound to another operation no version.
 pub(crate) fn sign(
     state: &State,
     subject: &str,
     action: Action,
     signers: &[&OwnerSecret],
 ) -> SignedOperation {
-    let last = last_moment(&action);
+    let last = last_moment(&action, 0);
     sign_at(state, 0, subject, action, last, signers)
 }
 
@@ -171,7 +172,7 @@ pub(crate) fn sign_at(
         .filter(|_| existing)
         .and_then(|subject| state.next_position(subject, at))
         .unwrap_or((0, 0));
-    let version = if action.answers_offer() { 0 } else { version };
+    let version = if action.states_no_version() { 0 } else { version };
     let operation = Operation {
         ledger: state.ledger(),
         name: subject,

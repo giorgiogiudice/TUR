@@ -74,9 +74,37 @@
 //! was refused because of an offer becomes valid when the offer is over: who
 //! signed it has to sign again.
 //!
-//! The answers to an offer are valid for the offer and the ownership epoch they
-//! name, whatever the version. A recovery that is started and cancelled again
-//! changes the version, and a signed acceptance stays valid.
+//! A dismissal of an administrator is accepted as well, because it changes
+//! nothing that is offered.
+//!
+//! # What nobody can delay
+//!
+//! Most operations state the version of the record, so whoever may change
+//! anything, even only the target, can make them void by being first in every
+//! block. Where the rules mean somebody to prevail against such a person, the
+//! operation states no version ([`Action::states_no_version`]):
+//!
+//! | Operation | Bound to the epoch and to | Cannot be delayed by |
+//! |---|---|---|
+//! | `transfer-accept`, `transfer-decline`, `transfer-cancel` | the offer | anybody |
+//! | `recovery-start` | nothing else | whoever has the keys of the owner |
+//! | `recovery-finish`, `recovery-cancel` | the recovery | the same; administrators |
+//! | `guard-finish`, `guard-veto` | the guarded change | the same; administrators |
+//! | `remove-admin` | the appointment | the administrator who is dismissed |
+//!
+//! What such an operation is about ends when it is applied, so none of them
+//! counts twice. A `recovery-start` is about nothing earlier. So it is
+//! remembered from its block until its last valid moment and refused until
+//! then, whether its recovery is pending, cancelled or finished. That moment is
+//! at most [`MAX_RECOVERY_START_MS`] after the block, which bounds what is
+//! remembered. A new `recovery-start` has another last moment and therefore
+//! another identifier.
+//!
+//! The recovery keys could start a recovery again in the block that cancels the
+//! one before, and so keep the owner from ever changing them. Therefore the
+//! owner can use `set-recovery` while a recovery is pending, if the owner alone
+//! could cancel that and there is no guard. It cancels the recovery. While one
+//! is pending the recovery keys cannot change the version.
 //!
 //! # The guard
 //!
@@ -89,9 +117,6 @@
 //! recovery ends it. One change waits at a time. Everything else can be changed
 //! meanwhile. The guard that counts is the one before the change, so nobody can
 //! shorten it at once. The first choice of recovery keys has no guard.
-//!
-//! A veto is bound to the change and not to the version. Otherwise a thief who
-//! changes the target in every block could keep it from ever being valid.
 //!
 //! # Lifetime
 //!
@@ -113,7 +138,7 @@
 //! of the name above can create it again.
 //!
 //! What was refused because a name had expired can be valid after the renewal,
-//! if it does not depend on the version: that is, an answer to an offer.
+//! if it states no version.
 //!
 //! # Names that were removed
 //!
@@ -131,9 +156,9 @@
 //! keys that announced something on the last day with an announcement, and for
 //! each, in the order of the keys, the key, the day and the count; the number
 //! of commitments, and for each, in the order of their bytes, the commitment,
-//! the operation, the time and the height; the number of remembered commitment
-//! operations, and for each, in the order of their identifiers, the
-//! identifier, the last valid moment and the height.
+//! the operation, the time and the height; the number of remembered operations
+//! (`register-commit` and `recovery-start`), and for each, in the order of
+//! their identifiers, the identifier, the last valid moment and the height.
 
 use std::collections::BTreeMap;
 use std::mem;
@@ -163,6 +188,10 @@ pub const DAY_MS: u64 = 86_400_000;
 /// How long after the longest age of a commitment its operation can still be
 /// valid, in milliseconds. It allows for clocks that differ.
 pub const COMMIT_MARGIN_MS: u64 = 3_600_000;
+
+/// How long after its block a `recovery-start` can still be valid at most, in
+/// milliseconds. It is remembered for that long.
+pub const MAX_RECOVERY_START_MS: u64 = 7 * DAY_MS;
 
 /// What the genesis document says about names.
 #[derive(Debug, PartialEq, Eq)]
@@ -217,8 +246,8 @@ pub struct Committed {
     pub height: u64,
 }
 
-/// A commitment operation that was applied. It is remembered until its last
-/// valid moment, so that it counts once.
+/// A `register-commit` or `recovery-start` that was applied. It is remembered
+/// until its last valid moment, so that it counts once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spent {
@@ -284,6 +313,8 @@ struct Plan {
     remove: Vec<NameRecord>,
     commit: Option<Commitment>,
     reveal: Option<Commitment>,
+    /// Whether the operation is remembered until its last valid moment.
+    once: bool,
 }
 
 /// What every history entry of one operation has in common.
@@ -448,6 +479,18 @@ fn not_guarded(record: &NameRecord) -> Result<(), NamesError> {
     }
 }
 
+/// Refuses an operation about another one that is not pending: with this code
+/// if that is over, and otherwise as too early, because the other one may not
+/// be here yet. Which of the two it is decides only whether somebody keeps the
+/// operation, not whether it is valid.
+fn not_pending<T>(record: &NameRecord, id: &OpId, over: NamesCode) -> Result<T, NamesError> {
+    if record.history.iter().any(|entry| entry.operation == *id) {
+        refuse(over, format!("{id} is not pending"))
+    } else {
+        refuse(NamesCode::OpAhead, format!("{id} is not recorded"))
+    }
+}
+
 /// The offer an answer is about.
 fn offer(record: &NameRecord, id: &OpId) -> Result<Transfer, NamesError> {
     if let Some(transfer) = &record.pending_transfer
@@ -467,13 +510,7 @@ fn offer(record: &NameRecord, id: &OpId) -> Result<Transfer, NamesError> {
     if record.pending_guarded.as_ref().is_some_and(waits) {
         return refuse(NamesCode::OpAhead, format!("{id} has not taken effect"));
     }
-    // The answer can be here before the offer is. Which of these codes it is
-    // decides only whether somebody keeps the answer, not whether it is valid.
-    if record.history.iter().any(|entry| entry.operation == *id) {
-        refuse(NamesCode::TransferNone, format!("{id} is not pending"))
-    } else {
-        refuse(NamesCode::OpAhead, format!("{id} is not recorded"))
-    }
+    not_pending(record, id, NamesCode::TransferNone)
 }
 
 impl State {
@@ -613,14 +650,14 @@ impl State {
         self.committed.get(commitment)
     }
 
-    /// The commitment operations that were applied and could still be valid,
-    /// in the order of their identifiers.
+    /// The operations that are remembered so that they count once, in the order
+    /// of their identifiers. Some may be out of time by now.
     pub fn spent(&self) -> impl Iterator<Item = &Spent> {
         self.spent.values()
     }
 
-    /// The height of the block that applied a commitment operation, for as
-    /// long as it is remembered.
+    /// The height of the block that applied a `register-commit` or
+    /// `recovery-start`, for as long as it is remembered.
     pub fn spent_at(&self, operation: &OpId) -> Option<u64> {
         self.spent.get(operation).map(|one| one.height)
     }
@@ -753,16 +790,28 @@ impl State {
         match self.check(operation, at) {
             Ok(()) => Verdict::Valid,
             Err(error) if error.code.may_pass() => Verdict::NotYet(error),
-            Err(error) if self.may_be_free(operation.operation(), &error) => Verdict::NotYet(error),
+            Err(error) if self.may_change(operation.operation(), &error) => Verdict::NotYet(error),
             Err(error) => Verdict::Never(error),
         }
     }
 
-    /// Whether an operation was refused because a name exists that can be free
-    /// before the operation is out of time. Where nothing happens, the last
-    /// block is old, and by its time the name is not free yet.
-    fn may_be_free(&self, operation: &Operation, refusal: &NamesError) -> bool {
+    /// Whether an operation was refused for a reason that is final for most
+    /// operations and not for this one.
+    ///
+    /// A name that is taken can be free before the operation is out of time.
+    /// Where nothing happens, the last block is old, and by its time the name
+    /// is not free yet. And what states no version stays valid when a recovery
+    /// ends or the owner chooses other recovery keys.
+    fn may_change(&self, operation: &Operation, refusal: &NamesError) -> bool {
         let name = match (&operation.action, refusal.code) {
+            (
+                Action::RecoveryStart { .. },
+                NamesCode::RecoveryPending
+                | NamesCode::RecoveryNotConfigured
+                | NamesCode::NotAuthorised
+                | NamesCode::ThresholdNotMet,
+            )
+            | (Action::GuardFinish { .. }, NamesCode::RecoveryPending) => return true,
             (Action::Register { .. }, NamesCode::NameTaken) => operation.name.as_ref(),
             (Action::SubnameCreate { child, .. }, NamesCode::ChildExists) => Some(child),
             _ => None,
@@ -813,15 +862,6 @@ impl State {
                     height,
                 },
             );
-            self.spent.retain(|_, one| at <= one.valid_until);
-            self.spent.insert(
-                operation.id(),
-                Spent {
-                    operation: operation.id(),
-                    valid_until: operation.operation().valid_until,
-                    height,
-                },
-            );
             let day = at / DAY_MS;
             self.registrations.retain(|_, one| one.day == day);
             for &key in operation.signers() {
@@ -831,6 +871,17 @@ impl State {
                         .or_insert(Registrations { key, day, count: 0 });
                 one.count = one.count.saturating_add(1);
             }
+        }
+        if plan.once {
+            self.spent.retain(|_, one| at <= one.valid_until);
+            self.spent.insert(
+                operation.id(),
+                Spent {
+                    operation: operation.id(),
+                    valid_until: operation.operation().valid_until,
+                    height,
+                },
+            );
         }
         Ok(Applied {
             operation: operation.id(),
@@ -870,13 +921,13 @@ impl State {
         if operation.epoch > record.epoch {
             return ahead("epoch", operation.epoch, record.epoch);
         }
-        if operation.action.answers_offer() {
-            // It is bound to the offer. That there is one way to say so keeps
-            // the identifier of an answer the same for everybody.
+        if operation.action.states_no_version() {
+            // It is bound to what it is about. That there is one way to say so
+            // keeps the identifier the same for everybody.
             if operation.version != 0 {
                 return refuse(
                     NamesCode::OpMalformed,
-                    "an answer to an offer is for version 0",
+                    "this operation states version 0",
                 );
             }
             return Ok(record);
@@ -1041,8 +1092,8 @@ impl State {
             operation.action,
             Action::Renew
                 | Action::RecoveryStart { .. }
-                | Action::RecoveryCancel
-                | Action::RecoveryFinish
+                | Action::RecoveryCancel { .. }
+                | Action::RecoveryFinish { .. }
                 | Action::GuardVeto { .. }
         );
         if life == Life::Free || (life == Life::Grace && !goes_on) {
@@ -1089,15 +1140,16 @@ impl State {
                     key: *key,
                     permissions: permissions.clone(),
                     until: *until,
+                    appointed_by: step.operation,
                 };
                 appoint(&mut record, &admin, at)?;
                 step.change(&mut record, Change::AdminSet { admin })?;
             }
-            Action::RemoveAdmin { key } => {
+            Action::RemoveAdmin { key, appointment } => {
                 step.owner_only(&record)?;
-                not_offered(&record)?;
-                if record.admin(key).is_none() {
-                    return refuse(NamesCode::AdminUnknown, format!("{key} is not one"));
+                let meant = |admin: &Admin| admin.appointed_by == *appointment;
+                if !record.admin(key).is_some_and(meant) {
+                    return not_pending(&record, appointment, NamesCode::AdminUnknown);
                 }
                 record.admins.retain(|admin| admin.key != *key);
                 step.change(&mut record, Change::AdminRemoved { key: *key })?;
@@ -1105,7 +1157,15 @@ impl State {
             Action::SetRecovery { recovery } => {
                 step.owner_only(&record)?;
                 not_offered(&record)?;
-                not_recovering(&record)?;
+                // Who could cancel the recovery and then choose other keys can
+                // do both at once, or else the old keys are in between.
+                let at_once = record
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|keys| keys.owner_can_cancel && keys.guard_ms == 0);
+                if !at_once {
+                    not_recovering(&record)?;
+                }
                 let least = self.rules.min_recovery_delay_ms;
                 if let Some(chosen) = recovery
                     && chosen.delay_ms < least
@@ -1114,6 +1174,10 @@ impl State {
                         NamesCode::RecoveryDelayTooShort,
                         format!("{} ms, the least is {least} ms", chosen.delay_ms),
                     );
+                }
+                if let Some(pending) = record.pending_recovery.take() {
+                    let recovery = pending.id;
+                    step.change(&mut record, Change::RecoveryCancelled { recovery })?;
                 }
                 let recovery = recovery.clone();
                 let change = GuardedChange::SetRecovery { recovery };
@@ -1227,6 +1291,19 @@ impl State {
                 step.change(&mut record, Change::TransferDeclined { transfer })?;
             }
             Action::RecoveryStart { new_owner } => {
+                if let Some(known) = self.spent.get(&step.operation) {
+                    return refuse(
+                        NamesCode::RecoveryUsed,
+                        format!("recorded in block {}", known.height),
+                    );
+                }
+                if operation.valid_until > at.saturating_add(MAX_RECOVERY_START_MS) {
+                    return refuse(
+                        NamesCode::RecoveryLasting,
+                        format!("until {}, and it is {at}", operation.valid_until),
+                    );
+                }
+                plan.once = true;
                 let Some(recovery) = &record.recovery else {
                     return refuse(NamesCode::RecoveryNotConfigured, "there are no keys for it");
                 };
@@ -1243,12 +1320,16 @@ impl State {
                 record.pending_recovery = Some(pending.clone());
                 step.change(&mut record, Change::RecoveryStarted { recovery: pending })?;
             }
-            Action::RecoveryCancel => {
+            Action::RecoveryCancel { recovery } => {
+                let meant = |pending: &PendingRecovery| pending.id == *recovery;
+                if !record.pending_recovery.as_ref().is_some_and(meant) {
+                    return not_pending(&record, recovery, NamesCode::RecoveryNotPending);
+                }
                 match &record.recovery {
-                    Some(recovery) if !recovery.owner_can_cancel => {
-                        step.owner_with(&record, &recovery.by)?;
-                        let signed = step.signers.iter().filter(|key| recovery.by.contains(key));
-                        if signed.count() < usize::from(recovery.by.threshold()) {
+                    Some(keys) if !keys.owner_can_cancel => {
+                        step.owner_with(&record, &keys.by)?;
+                        let signed = step.signers.iter().filter(|key| keys.by.contains(key));
+                        if signed.count() < usize::from(keys.by.threshold()) {
                             return refuse(
                                 NamesCode::RecoveryNotCancellable,
                                 "the recovery keys have to sign as well",
@@ -1257,31 +1338,32 @@ impl State {
                     }
                     _ => step.owner_only(&record)?,
                 }
-                let Some(pending) = record.pending_recovery.take() else {
-                    return refuse(NamesCode::RecoveryNotPending, "there is none to cancel");
-                };
-                let recovery = pending.id;
+                record.pending_recovery = None;
+                let recovery = *recovery;
                 step.change(&mut record, Change::RecoveryCancelled { recovery })?;
             }
-            Action::RecoveryFinish => {
+            Action::RecoveryFinish { recovery } => {
+                let pending = record
+                    .pending_recovery
+                    .take_if(|pending| pending.id == *recovery);
+                let Some(pending) = pending else {
+                    return not_pending(&record, recovery, NamesCode::RecoveryNotPending);
+                };
                 let Some(keys) = record.recovery.take() else {
                     return refuse(NamesCode::RecoveryNotConfigured, "there are no keys for it");
                 };
                 keys.by.authorises(step.signers)?;
-                let Some(recovery) = record.pending_recovery.take() else {
-                    return refuse(NamesCode::RecoveryNotPending, "there is none to finish");
-                };
-                if at < recovery.ready_at {
+                if at < pending.ready_at {
                     return refuse(
                         NamesCode::RecoveryTooEarly,
-                        format!("ready at {}, and it is {at}", recovery.ready_at),
+                        format!("ready at {}, and it is {at}", pending.ready_at),
                     );
                 }
-                let previous = mem::replace(&mut record.owner, recovery.new_owner.clone());
+                let previous = mem::replace(&mut record.owner, pending.new_owner.clone());
                 plan.keep = self.followers(&record, step, false)?;
                 record.epoch = raised(record.epoch)?;
                 let change = Change::Recovered {
-                    recovery,
+                    recovery: pending,
                     previous,
                     admins_removed: mem::take(&mut record.admins),
                     transfer_removed: record.pending_transfer.take().map(|offer| offer.id),
@@ -1289,10 +1371,13 @@ impl State {
                 };
                 step.change(&mut record, change)?;
             }
-            Action::GuardFinish => {
+            Action::GuardFinish { change } => {
                 step.owner_only(&record)?;
-                let Some(guarded) = record.pending_guarded.take() else {
-                    return refuse(NamesCode::GuardNotPending, "there is none to finish");
+                let guarded = record
+                    .pending_guarded
+                    .take_if(|guarded| guarded.id == *change);
+                let Some(guarded) = guarded else {
+                    return not_pending(&record, change, NamesCode::GuardNotPending);
                 };
                 not_recovering(&record)?;
                 if at < guarded.ready_at {
@@ -1304,20 +1389,11 @@ impl State {
                 plan.keep = self.take_effect(&mut record, step, guarded.change)?;
             }
             Action::GuardVeto { change } => {
-                step.owner_or_recovery(&record)?;
                 let waits = |guarded: &Guarded| guarded.id == *change;
                 if !record.pending_guarded.as_ref().is_some_and(waits) {
-                    let known = record
-                        .history
-                        .iter()
-                        .any(|entry| entry.operation == *change);
-                    let code = if known {
-                        NamesCode::GuardNotPending
-                    } else {
-                        NamesCode::OpAhead
-                    };
-                    return refuse(code, format!("{change} does not wait"));
+                    return not_pending(&record, change, NamesCode::GuardNotPending);
                 }
+                step.owner_or_recovery(&record)?;
                 record.pending_guarded = None;
                 let change = *change;
                 step.change(&mut record, Change::GuardVetoed { change })?;
@@ -1490,6 +1566,7 @@ impl State {
         }
         Ok(Plan {
             commit: Some(commitment),
+            once: true,
             ..Plan::default()
         })
     }

@@ -57,15 +57,16 @@ use crate::block::{
 use crate::chain::{Chain, Conflict, FinalBlock, Placed};
 use crate::codes::{NamesCode, NamesError};
 use crate::ids::{BlockId, OpId};
-use crate::name::Name;
-use crate::op::{SignedOperation, VerifiedOperation};
+use crate::op::{Action as Change, SignedOperation, VerifiedOperation};
 use crate::state::{State, Verdict};
 use crate::wire::Message;
 
 /// The most operations that wait for a block.
 pub const MAX_PENDING: usize = 1024;
 
-/// The most operations that wait for the same name.
+/// The most operations that wait for the same name, among registrations and
+/// among other operations that one key signed. Whoever fills this up does not
+/// keep others from changing the name, or from stopping a thief.
 pub const MAX_PENDING_PER_NAME: usize = 8;
 
 /// How many epochs old proposals and votes are remembered.
@@ -755,12 +756,10 @@ impl Witness {
                 .check(&verified, at)
                 .map_err(|_| error)?;
         }
-        // An announcement states no name.
-        let name: Option<&Name> = verified.operation().name.as_ref();
         let same = self
             .waiting
             .values()
-            .filter(|other| name.is_some() && other.verified.operation().name.as_ref() == name)
+            .filter(|other| share_places(&other.verified, &verified))
             .count();
         if self.waiting.len() >= MAX_PENDING || same >= MAX_PENDING_PER_NAME {
             return Err(NamesError::new(
@@ -909,6 +908,22 @@ impl Witness {
         self.remember(epoch, self.me, id, statement, out);
         out.broadcast(Message::Vote { vote: signed });
     }
+}
+
+/// Whether two waiting operations count against each other in
+/// [`MAX_PENDING_PER_NAME`]: both are for the same name, and both register it
+/// or have a signer in common.
+fn share_places(one: &VerifiedOperation, other: &VerifiedOperation) -> bool {
+    // An announcement states no name.
+    let name = &one.operation().name;
+    if name.is_none() || *name != other.operation().name {
+        return false;
+    }
+    let registers = |operation: &VerifiedOperation| {
+        matches!(operation.operation().action, Change::Register { .. })
+    };
+    (registers(one) && registers(other))
+        || one.signers().iter().any(|key| other.signers().contains(key))
 }
 
 impl std::fmt::Debug for Witness {
