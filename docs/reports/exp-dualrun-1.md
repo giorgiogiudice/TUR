@@ -1,6 +1,16 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-dualrun-1 — the person's own Windows, started inside TUR from its real partitions (experiment)
 
+> **Update (23 December 2026, later): the repeat of the separating run,
+> 51222898415 on `4842a4c`** (section 5.26), on a third kind of host (Intel
+> Xeon Platinum 8573C). With TUR's stand-in entry first **the resume from
+> hibernation worked this time**, as did the Fast Startup shutdown. With
+> Windows' entry first the Fast Startup shutdown worked, but the test agent
+> did not answer in the start after it, so **the hibernation and its resume
+> were not tried**. Resumes so far: one of three with TUR's entry first, two
+> of two with Windows'. **Whether the entry matters is still undetermined.** A
+> guest at its lock screen did not obey the power button.
+>
 > **Update (23 December 2026): the separating run, 48697718409 on `0d6aac3`,
 > answered half its question** (section 5.24). On an Intel host with TUR's
 > stand-in entry first, Windows' Fast Startup shutdown and the start after
@@ -157,6 +167,9 @@ NEXT SAFE ACTION
   unit tests, registered predictions and one hand-started run.
   (23 December 2026: done, sections 5.20 to 5.24. Next: the repeat of the
   separating run, section 5.25.)
+  (23 December 2026, later: done, section 5.26; it did not separate the
+  causes. Next: close the harness gaps listed there, then one run with many
+  resumes in alternating order; proposed, not implemented.)
 ```
 
 ## The answer
@@ -618,9 +631,9 @@ during the first hours; nothing had run.
 | | Hypothesis | Kill criterion | Result |
 |---|---|---|---|
 | H1 | A natively installed Windows starts unmodified as a guest from the same disk and natively again, repeatedly | Repair needed in either direction | **Supported for this case** (runs 48592965021, 48619184277, 48649937193 and 48674813843, sections 5.12, 5.16, 5.18 and 5.21; the fourth adds five round trips, 32 trip starts in all reaching the agent): eleven native→guest→native round trips on NVMe in the first three runs, ten of them the registered plan run twice (two identities, with and without a TPM, two ways of closing the guest); all 22 trip starts reached TUR's agent; no repair either way by Windows' own start records, and in the third run none in screen samples taken every 5 s from the start; no executable boot file changed (snapshot after every start); the same 45 boot-start drivers in every native start; Windows' checks clean. H1x: started on AHCI (on a layer) without repair, once. Virtual machines only, one Windows build, never activated |
-| H2 | Reliable refusals; the guest gets only Windows' partitions; a kill leaves Windows no worse than a power cut | A state that must be refused is accepted; a byte outside the given partitions changes; damage Windows cannot repair itself | **Partly: the refusal and isolation halves supported for this case, kills not measured.** Synthetic part passed (31 of 31, section 5.0). Real Windows (5.16, 5.18): a Fast Startup shutdown and a hibernation each refused by both signals (010, 011), in two runs; no false refusal of a fully shut down Windows in any run; seventeen guest sessions got partitions 1 to 5 and never TUR's, TUR's partition hashed unchanged after each, 0 sectors written outside Windows' partitions in the sixteen sessions counted. Kills of a running guest: **not measured** (an unplanned power cut of a native start, 5.16, was recovered by Windows itself). **Added 23 December 2026: one false refusal** of a cleanly shut down Windows in the fifth run (013, after a failed resume and a cleaning start; 5.24), fixed in code, not yet re-run |
+| H2 | Reliable refusals; the guest gets only Windows' partitions; a kill leaves Windows no worse than a power cut | A state that must be refused is accepted; a byte outside the given partitions changes; damage Windows cannot repair itself | **Partly: the refusal and isolation halves supported for this case, kills not measured.** Synthetic part passed (31 of 31, section 5.0). Real Windows (5.16, 5.18): a Fast Startup shutdown and a hibernation each refused by both signals (010, 011), in two runs; no false refusal of a fully shut down Windows in any run; seventeen guest sessions got partitions 1 to 5 and never TUR's, TUR's partition hashed unchanged after each, 0 sectors written outside Windows' partitions in the sixteen sessions counted. Kills of a running guest: **not measured** (an unplanned power cut of a native start, 5.16, was recovered by Windows itself). **Added 23 December 2026: one false refusal** of a cleanly shut down Windows in the fifth run (013, after a failed resume and a cleaning start; 5.24), fixed in code, not yet re-run. **Later the same day:** the sixth run refused four of four saved sessions and made no false refusal, but the state that had misled the reader did not occur in it (5.26) |
 | H3 | Identity can be carried; with it Windows reports fewer changes | none (decides only the explanation) | **Partly.** Carrying works as far as Windows reports it (trips 3 to 5: the stand-in PC's model, UUID, serials and disk serial, 5.16). "Fewer changes" **not established**: each carried start added one known device against two at trip 1's first guest start; the third run named them (5.18): the one per start is a new instance of Hyper-V's dynamic-memory device, added by a generic start as well, and trip 1's two are the generic identity's computer device and a software component bound to it, added once. Carrying the identity spares only that pair. Activation **not testable**: never activated |
-| H4 | Memory return, USB hand-over and clean shutdown with built-in drivers | None of them possible without added drivers | **Partly**: a clean shutdown from outside with built-in drivers, the ACPI power button, was obeyed in four guest sessions (12.0 and 7.0 s in 5.16, 7.5 and 11.5 s in 5.18, Windows recording a clean power-off). On a locked native Windows after a resume from hibernation neither Windows' plain shutdown (exit 1271) nor the power button worked (5.18); a guest at a lock screen not measured. Memory return (the memory device was present, nothing was reclaimed) and USB hand-over **not measured** |
+| H4 | Memory return, USB hand-over and clean shutdown with built-in drivers | None of them possible without added drivers | **Partly**: a clean shutdown from outside with built-in drivers, the ACPI power button, was obeyed in four guest sessions (12.0 and 7.0 s in 5.16, 7.5 and 11.5 s in 5.18, Windows recording a clean power-off). On a locked native Windows after a resume from hibernation neither Windows' plain shutdown (exit 1271) nor the power button worked (5.18); a guest at a lock screen not measured. **Added 23 December 2026:** a guest at its lock screen did not obey the power button in 120 s, once; Windows' forced shutdown ended it in 9.0 s (5.26). Memory return (the memory device was present, nothing was reclaimed) and USB hand-over **not measured** |
 | H5 | Each Windows application as its own host window: (a) RemoteApp, (b) TUR's own helper | (a) no separate windows; (b) hidden content cannot be obtained without Remote Desktop | **Not measured** in the guest; (a) excluded for good by the owner's licence decision; (b) see section 7.2 (`inwin`, not a guest) |
 | H6 | Protected sessions: discard leaves every byte; commit is seen natively; interrupted commit completes; undo; repair from outside | A discarded session changes a byte, or a kept one needs repair | Synthetic part passed (section 5.0). Real Windows: **(1) partly**: six sessions discarded, the disk's state token unchanged, no write outside Windows' partitions; two of them a change Windows itself treats as destructive (a fresh start of a Fast Startup volume), after which the next native start resumed the saved session untouched and Windows' own log held no trace of the guest's start (5.16, 5.18); the whole disk was not hashed. (2) to (5) **not measured** |
 | H7 | The guest's start fits a budget; a saved guest can be resumed | No controller Windows starts from can be saved | **Not measured** against its criterion: cold starts in CI recorded (first guest start without enlightenments 41.4 s, 65.7 s and 60.7 s in the three runs; with enlightenments 20.3 to 24.3 s; nested virtualisation); saved state not run |
@@ -1133,6 +1146,7 @@ Startup shutdown and a hibernation of a real Windows; 5.3 NOT RUN).
 | 48674064784 | `da2f50e` | Stage `lint` only: success, 1 min 45 s (the lead's record; its log was not read for this write-up) | The checks of the arm A harness before the hand-started experiment |
 | **48674813843** | **`da2f50e`** | **All eleven phases, green; hand-started 23:41Z, harness 23:52:22Z to 01:12:03Z** (79.7 minutes of harness, about 91 for the job) | **Arm A of 5.19** (5.20): the guest's store a mirror of the PC's, started through `BootNext`; `native0c`. Section 5.21. **TUR's entry stayed first through all 22 starts**; no guest restarted itself. **New:** in `states`, with every native start going through TUR's stand-in entry, the Fast Startup shutdown never finished and the resumed Windows stalled; **a different host** (AMD EPYC 7763, Azure kernel), so the entry and the host are confounded |
 | **48697718409** | **`0d6aac3`** | **Five of the eight selected phases did their work; the job was green** (harness 02:32:43Z to 03:12:27Z on 11 December) | The separating run of 5.23, on the Intel host. Section 5.24. With TUR's entry first the Fast Startup shutdown and its resume worked, the resume from hibernation stalled. **Harness:** a false refusal (013) after the cleaning start, so `swap` was refused and `states-b` and `locked-guest` did not run. Entry and host still not separated |
+| **51222898415** | **`4842a4c`** | **All eight phases completed, green; `states-b` did only half of its work** (harness 01:59:34Z to 02:53:52Z on 23 December) | The repeat of 5.25, on a third host type (Intel Xeon Platinum 8573C). Section 5.26. TUR's entry first: Fast Startup shutdown and resume from hibernation both worked. Windows' entry first: the Fast Startup shutdown worked, then **the test agent was silent in a living Windows**, so no hibernation and no resume. A locked guest did not obey the power button. Entry and host still not separated |
 
 **Hardening for the first real run (9 December 2026).** First ran in
 48440550631, which lost its runner; then partly replaced by the rebuild of
@@ -3588,6 +3602,12 @@ before it, now read differently:
   only. The firmware's own counter (`MTC`) has since been seen to change in
   every native start.
 
+**Second correction (23 December 2026, after run 51222898415, section 5.26).**
+"Two successes through `0003`, one failure through `00D0`" is no longer the
+whole record: a resume through `00D0` has now worked on an Intel host. The two
+causes are still not ordered for the resume. The Fast Startup shutdown has now
+worked through `00D0` on two Intel models; its only failure is still this run's.
+
 **Not available from the evidence:** `BOOTSTAT.DAT`'s content (only its
 hash is kept), any non-global firmware variable, the processor state during
 either hang, a screenshot during the hybrid hang other than the last one.
@@ -4022,6 +4042,13 @@ No row of 5.23's table of meanings applies: each needs both passes.
   inference, not measured. A real TUR entry would start TUR's own loader,
   which nothing here has tested.
 
+**Correction (23 December 2026, after run 51222898415, section 5.26).** The
+text above stays as it was written. A resume with TUR's entry first has since
+worked, on another Intel model. So over all runs the resume stands at one
+success in three with TUR's entry first and two in two with Windows'. The
+count on the Xeon 6975P-C is unchanged. The register capture of item 5 below
+runs, but its disassembly does not: this QEMU answers that it has none.
+
 **What changed in the harness because of it** (23 December 2026; unit tests
 with stand-ins only, no QEMU started).
 
@@ -4069,6 +4096,20 @@ component, before any key press.
 | T7 | The guest at its lock screen: whether it obeys the power button | Not predicted (never measured) |
 | T8 | If a resumed Windows is locked, `shutdown /s /t 0` answers 1271 and `/s /f /t 0` ends it within 60 s | Medium, as S7 |
 
+**Outcomes, added on 23 December 2026 after run 51222898415** (evidence in
+5.26; the predictions above and the rest of this section are as registered):
+
+| # | Outcome |
+|---|---|
+| T1 | Fast Startup shutdown **held**; resume **not tested** |
+| T2 | Not predicted; the resume **completed** |
+| T3 | **Held** (Intel host) |
+| T4 | **Held**, both halves |
+| T5 | **Held**; the new state of the hibernation file did not occur |
+| T6 | **Held** |
+| T7 | Not predicted; the button was **not obeyed** in 120 s |
+| T8 | **Held** |
+
 **What each outcome of the resume would mean** (one pass per cell; the Fast
 Startup shutdown is read by the same table, separately):
 
@@ -4113,6 +4154,307 @@ interrupts the guest briefly and could end a stall by itself. A start that
 hangs while shutting down, as in 5.21, is not captured, only one that never
 reached the agent. The new hibernation-file state has a synthetic test that
 was not run (it needs root and a loop device).
+
+### 5.26 The repeat separating run as it happened: run 51222898415 (23 December 2026)
+
+Dispatched by hand, stage `experiment`, the selection of 5.25, commit
+`4842a4c`; harness 01:59:34Z to 02:53:52Z, job from about 01:54Z. Read the
+same day from the artifact `exp-dualrun-experiment` (248 files), as untrusted
+data, with scripts kept outside it. Inference is marked. The limits of 5.21
+apply unchanged: two QEMU/KVM configurations on a CI runner, a stand-in entry
+that points at Windows' own `bootmgfw.efi`, one installation, never activated.
+Line numbers are those of the artifact's files.
+
+**In short.** With TUR's stand-in entry first, everything worked, **the resume
+from hibernation included**. The order was then swapped. With Windows' entry
+first the Fast Startup shutdown worked and Windows came back from it, but the
+harness's test agent never answered in that start. The harness only
+hibernates a Windows whose agent answers, so **no hibernation was asked for
+and no resume was tried with Windows' entry first**. The run therefore does
+not separate the entry from the host or from chance. It does show that TUR's
+entry first is not enough to make a resume fail.
+
+**The host is a third kind.** Intel Xeon Platinum 8573C, 4 processors, 15,982
+MiB, kernel 7.0.0-1020-azure, QEMU 8.2.2 (`results.md`, "The host"). Not the
+Xeon 6975P-C of the two successes and of the failure in 5.24, and not an AMD
+host. Steal 0.0 %; at least 8.47 GiB of memory available; no kernel line
+naming a cause.
+
+**The phases**
+
+| Phase | Minutes | What it did | Is "ran" earned? |
+|---|---|---|---|
+| install | 19.8 | Setup; agent at 1064.1 s; shutdown in 19.3 s | Yes |
+| native0 | 3.4 | One native start through `0003`, 86.5 s to the agent | Yes |
+| native0b | 2.4 | TUR's entry written first; one start through `00D0`, 51.4 s | Yes |
+| states-a | 8.0 | All five starts, every step | Yes |
+| swap | 2.4 | Windows' entry first, TUR's second, read back; native-swap through `0003` | Yes |
+| states-b | 10.9 | Fast Startup half done; **hibernation and resume not done** | **Only in part** |
+| locked-guest | 3.7 | The guest locked, the power button sent, waited 120 s | Yes |
+| final | 3.5 | Native start, Windows' disk check, `chkdsk` | Yes |
+
+Nothing was refused that should have been accepted, no phase reached its
+limit, the watchdog gave no verdict, and no power was cut. The last workflow
+step passed because `ci/outcome.py` reads one status per phase, and
+`states-b` said "ran". **That is a milder form of the fault of 5.24**: a phase
+that did half of its work was counted as whole.
+
+**`states-a` (TUR's entry first) and `states-b` (Windows' entry first), step by
+step.** Times are UTC. Every native start of a pass went through the entry named
+in its heading; the protected guest always starts through `0003`.
+
+| Start | QEMU started | Agent (s) | Ended by, end (s) | What was found |
+|---|---|---|---|---|
+| **`00D0` first** | | | | |
+| state-prepare-a | 02:25:13 | 51.4 | shutdown, 7.4 | accepted |
+| state-fast-a | 02:26:16 | 51.8 | **Fast Startup shutdown, 13.8** | `HIBR`; refused, 010 and 011 |
+| state-fast-anyway-a (guest) | 02:28:00 | 39.4 | shutdown, 8.3; thrown away | boot type 0x0; 0 sectors outside Windows' partitions |
+| state-after-fast-a | 02:29:52 | 38.8 | hibernation, 7.0 | boot type **0x1**; then `HIBR`, refused, 010 and 011 |
+| **state-resume-a** | 02:31:47 | **41.7** | locked: 1271, then `/f`; 33.0 | boot type **0x2: resumed**; accepted afterwards |
+| **`0003` first** | | | | |
+| native-swap | 02:33:17 | 50.9 | shutdown, 10.4 | boot type 0x0 |
+| state-prepare-b | 02:35:39 | 51.4 | shutdown, 7.4 | accepted |
+| state-fast-b | 02:36:43 | 50.9 | **Fast Startup shutdown, 9.7** | `HIBR`; refused, 010 and 011 |
+| state-fast-anyway-b (guest) | 02:38:20 | 38.5 | shutdown, 8.3; thrown away | boot type 0x0; 0 sectors outside |
+| **state-after-fast-b** | 02:40:11 | **none in 248.9** | **power button, obeyed in 12.6** | boot type **0x1**; below |
+| state-clean-b (cleaning start) | 02:45:13 | 39.8 | shutdown, 10.3 | boot type **0x1**; accepted afterwards |
+
+**state-after-fast-b was not a stalled Windows.** What the evidence shows:
+
+- Windows' own log, read in the next start, has "The boot type was 0x1" at
+  02:40:17.7 (`facts/state-clean-b-end-record.json`): it took up its Fast
+  Startup session.
+- The desktop was there with its taskbar, and **the taskbar's clock went on**:
+  2:41, 2:42 and 2:44 in the pictures taken at 66.0, 142.5 and about 274 s.
+- A window titled `powershell.exe` was read on the screen at 30.4 s
+  (`early-screens.jsonl`, line 6), as at 30.8 and 31.0 s in the two other
+  starts of this run that followed a Fast Startup shutdown. In those two the
+  agent answered about 8 s later. That this window is the agent starting is an
+  inference.
+- The harness received no line from the agent on the serial port in 248.9 s,
+  and none after a key press.
+- The power button was obeyed: 12.6 s from the button to the end of QEMU.
+
+**Why the agent was silent is not known.** It ends without a trace if it
+cannot open the serial port (`guest/agent.ps1`), so that the port was not
+available, that the agent stopped, or that the port carried nothing after the
+resume are all possible and none is shown. In the five other starts after a
+Fast Startup shutdown in all runs (four in the scenario, and state-clean-b) it
+answered. What was seen is a gap in the harness's only channel, not a failure
+of Windows.
+
+**One line of `results.md` misleads.** For `states-b` it says "Hibernation
+refused: yes". No hibernation was asked for. The refused session is the one
+Windows wrote when the **power button** was pressed: with Fast Startup on,
+the button on the stand-in PC made a Fast Startup shutdown (Kernel-Power 42 at
+02:45:04.5, `HIBR` on the disk, boot type 0x1 in the next start). The refusal
+itself was right.
+
+**The register samples** (`sessions/state-after-fast-b/stall-cpu-1.txt` and
+`-2.txt`, at 248.9 and 253.9 s; the first real use of `ci/stallcpu.py`).
+
+| Processor | Sample 1 | Sample 2 | Moved? |
+|---|---|---|---|
+| 0 | `fffff80788168cae`, running | `fffff807884a950f`, halted | yes |
+| 1 | `fffff807884a950f`, halted | `fffff807884a950f`, halted | no |
+| 2 | `fffff807884a950f`, halted | `fffff807882af3f8`, running | yes |
+
+- All six are at privilege level 0, in 64-bit mode, with interrupts enabled,
+  not in system management mode, in the upper half of the address space.
+- The three processors share **one halt address**; a processor halted there in
+  one sample runs elsewhere in the other. In sample 1 processor 2 had an
+  interrupt in service (vector 209). The local timer is masked on all three;
+  no request was pending.
+- QEMU used 2.38 processor-seconds between the samples, about half of one
+  processor, and each virtual processor about 0.16 for minutes before.
+- **No instruction was read**: this QEMU answers `x /12i` with "Asm output not
+  supported on this arch".
+
+Reading (inference): the shared halt address is Windows' idle loop, and the
+processors leave it to do short work. That is an idle, living Windows, as the
+clock says. The addresses are not the firmware's or a boot loader's: those run
+in the lower half, by 5.25's own table. **None of the causes in that table
+fits**, because the start was not stalled. The samples say nothing about the
+stalled resumes of 5.21 and 5.24: no resume stalled in this run.
+
+**Every attempt so far.** All runs that ran `states`; dates are of the run, in
+UTC. "Reached the agent" is the harness's criterion.
+
+Resume from hibernation (`shutdown /h`, then a native start):
+
+| Date | Run | Host processor | First entry | Result |
+|---|---|---|---|---|
+| 10 Dec | 48619184277 | Intel Xeon 6975P-C | Windows' (no TUR entry existed) | **resumed**, 48.1 s; 0x2 |
+| 10 Dec | 48649937193 | Intel Xeon 6975P-C | Windows' (TUR's third) | **resumed**, 40.7 s; 0x2 |
+| 11 Dec | 48674813843 | AMD EPYC 7763 | TUR's | **failed**: 0x2 recorded, then idle; cut |
+| 11 Dec | 48697718409 | Intel Xeon 6975P-C | TUR's | **failed**: frozen at the logo, one processor busy; cut |
+| 23 Dec | 51222898415 | Intel Xeon Platinum 8573C | TUR's | **resumed**, 41.7 s; 0x2 |
+| 23 Dec | 51222898415 | Intel Xeon Platinum 8573C | Windows' | **not tried** |
+
+Fast Startup shutdown (`shutdown /s /hybrid`), and the native start after it:
+
+| Date | Run | Host processor | First entry | Shutdown | Start after it |
+|---|---|---|---|---|---|
+| 10 Dec | 48619184277 | Intel Xeon 6975P-C | Windows' | 8.1 s | 0x1, agent 30.0 s |
+| 10 Dec | 48649937193 | Intel Xeon 6975P-C | Windows' | 12.1 s | 0x1, agent 33.8 s |
+| 11 Dec | 48674813843 | AMD EPYC 7763 | TUR's | **hung**, cut at 481.9 s | no saved session to resume |
+| 11 Dec | 48697718409 | Intel Xeon 6975P-C | TUR's | 12.3 s | 0x1, agent 34.1 s |
+| 23 Dec | 51222898415 | Intel Xeon Platinum 8573C | TUR's | 13.8 s | 0x1, agent 38.8 s |
+| 23 Dec | 51222898415 | Intel Xeon Platinum 8573C | Windows' | 9.7 s | 0x1, **no agent** |
+
+(The power button's Fast Startup shutdown in state-after-fast-b, and the 0x1
+start state-clean-b after it, both through `0003`, are one more success that
+was not planned.)
+
+Per cell, successes of attempts:
+
+| Host processor | Resume, TUR's first | Resume, Windows' first | Fast Startup shutdown, TUR's first | Fast Startup shutdown, Windows' first |
+|---|---|---|---|---|
+| Intel Xeon 6975P-C | 0 of 1 | 2 of 2 | 1 of 1 | 2 of 2 |
+| Intel Xeon Platinum 8573C | 1 of 1 | **none** | 1 of 1 | 1 of 1 |
+| AMD EPYC 7763 | 0 of 1 | none | 0 of 1 | none |
+| All | **1 of 3** | **2 of 2** | 2 of 3 | 3 of 3 |
+
+**Does the failure depend on which entry is first? Still undetermined.**
+
+- *Not shown that it does.* The two failed resumes both had TUR's entry first.
+  If the entry made no difference, two failures among five attempts would
+  both fall on the three with TUR's entry three times in ten. And one resume
+  with TUR's entry first has now worked.
+- *Not shown that it does not.* No resume has ever failed with Windows' entry
+  first; two attempts cannot exclude a failure that comes, say, every third
+  time.
+- *What is excluded:* that TUR's entry first **always** makes the resume fail.
+  If the entry matters, it matters together with something else (the host, or
+  chance).
+- *The host is not separated either.* The one processor model with resumes
+  under both orders has one attempt with TUR's entry and two with Windows'.
+- *For the Fast Startup shutdown*, both orders worked on this host, and the only
+  failure in six stays the AMD host's.
+
+**Each prediction of 5.25.**
+
+| # | Outcome | Evidence |
+|---|---|---|
+| T1 | **Fast Startup shutdown: held** (9.7 s). **Resume: not tested** | `results.json`, `scenarios.states-b` (line 8248): no `native_resume` |
+| T2 | Not predicted. **It completed**: agent at 41.7 s, boot type 0x2, before any key press | `results.json` line 7700; `facts/state-resume-a-end-record.json` |
+| T3 | **Held** (Intel host): 13.8 s | `results.md` line 99 |
+| T4 | **Held, both halves.** After TUR's entry was written only the harness's swap changed a global variable; `MTC` changed in all 12 native starts after the installation and in none of the 3 guest starts | `boot-state/02` to `18`, compared here file by file |
+| T5 | **Held.** All four saved sessions refused with 010 and 011 (two in each pass, the fourth being the power button's); Windows accepted after the one cleaning start; `swap` and `states-b` ran. **The new state "invalidated" did not occur**: the file read "used" or "empty" each time | `results.json` lines 7442, 7699, 8433, 8696, 8850 |
+| T6 | **Held**: through `0003`, 50.9 s | `results.md` line 86 |
+| T7 | Not predicted. **Not obeyed** in 120 s | `results.json` line 8920 |
+| T8 | **Held**: 1271, then `/f`, off 32.5 s after it | `results.json` line 7829 |
+
+**The statements S1 to S7 of 5.23**, still open after 5.24:
+
+| # | Verdict now |
+|---|---|
+| S1 | **Partly**: Fast Startup image written and refused, held; hibernation, its refusal and the resume **not tested** |
+| S2 | Not predicted; outcome: **both components complete** |
+| S3 | **Did not hold as worded**, as in 5.24: `MTC` changes in every native start. No boot variable changed |
+| S4 | **Held** for every image written: both of `states-a`, and the two Fast Startup images of `states-b`. A hibernation in `states-b`: not tested |
+| S5 | **Held for the entry and the agent** (`0003`, 50.9 s). "No firmware variable": **not as worded**, `MTC` changed |
+| S6 | Not predicted; outcome: **not obeyed** |
+| S7 | **Held**, once |
+
+**Which row of 5.25's table applies.** For the Fast Startup shutdown, the third
+(both complete): the failure of 5.21 was not reproduced, neither cause is
+shown. For the resume, **none**: each row needs both passes. The kill statement
+is not met. Its last sentence names `swap` or `states-b` not running; here
+`states-b` ran without its resume, and in substance the same holds: **on the
+resume, the run has not answered its question.**
+
+**The locked guest** (S6 and T7, measured for the first time, once). A
+protected guest, locked through the agent; the power button at 02:48:03; the
+lock screen stayed, its clock going from 2:48 to 2:49; nothing in 120 s. Then
+`shutdown /s /t 0` answered 1271 and `/s /f /t 0` ended it in 9.0 s. Layer
+thrown away, 0 sectors outside Windows' partitions, TUR's partition unchanged.
+With the locked native Windows of 5.18, the button has now failed at a lock
+screen on both configurations, once each. It was obeyed in all seven sessions
+where a running Windows was not locked (two guests each in 5.16, 5.18 and 5.21,
+and state-after-fast-b here). That the lock is the reason is an inference.
+
+**`final`.** native-final, after the clean shutdown of state-clean-b: agent at
+53.8 s, boot type 0x0. C: not dirty, the scan found no errors, `chkdsk` exit 0,
+"found no problems", 0 KB in bad sectors; the 45 boot-start drivers as before
+any guest session; 20 documents; TUR's partition unchanged; 146 files on the
+EFI system partition in every snapshot, only `BCD`, `BCD.LOG` and
+`BOOTSTAT.DAT` changed. Windows' record of the start: 56.1 s, against 53.4 s
+for native-0b.
+
+**The order of the firmware's entries in every snapshot of the PC's store:**
+after native-0 `0003, 0002, 0000`; from TUR's write to state-resume-a (snapshots
+03 to 09) `00D0, 0003, 0002, 0000`; from the swap to native-final (10 to 18)
+`0003, 00D0, 0002, 0000`. No start changed it.
+
+**Unexpected, and what it is worth.**
+
+1. **The agent's silence in state-after-fast-b.** It cost the run its answer.
+   Cause unknown (above).
+2. **The power button leaves a saved session on the stand-in PC** when Fast
+   Startup is on. Windows' ordinary behaviour, but it means a PC switched off by
+   its button can be one the check-list must refuse.
+3. **A shutdown asked for in a resumed session leaves no request in Windows'
+   log**: two of two (after state-resume-a, forced; after state-clean-b, not
+   forced) have no User32 1074, so the next start reads "clean, no request
+   recorded". The shutdowns were clean. Why is not known.
+4. The first guest start showed its firmware line at 8.2 s, the later two at
+   3.0 s, as in 5.21 (anomaly 3 there). In 5.24 the first did not. Harmless.
+5. Events dated 10:08 to 10:10 in every end record: the 8-hour clock offset of
+   Setup's first start, as before.
+6. The firmware's "failed to start ... DVD-ROM ... Time out", twice during the
+   installation: probably the medium waiting for a key (inference); the runs of
+   5.21 and 5.24 have the same two lines. Harmless.
+7. No repair or recovery screen in 189 samples; no QMP error; no kernel alarm
+   in 120 monitor samples; no heartbeat error; the guard removed nothing.
+
+**Faults and gaps of the harness, to close before another run** (none is fixed
+here).
+
+1. **The scenario gives up its main question when the agent is silent once.**
+   It should do the cleaning start and then try the hibernation again.
+2. **"Ran" is one word for a phase of several parts.** `states-*` should record
+   each part (Fast Startup shutdown, start after it, hibernation, resume) as
+   done or not done, and the last step should turn the run red when a part
+   is missing.
+3. **"Hibernation refused" must depend on a hibernation having been asked
+   for**; the same for `after_hibernation` in `results.json`.
+4. **"No agent" is not "Windows stalled".** The harness has one channel. It
+   should also look at the clock on the screen, and the agent should write to a
+   file on the test disk why it stopped, and try the port again.
+5. **The disassembly does not work on this QEMU.** Keeping the instruction
+   bytes instead would keep a few bytes of Windows' memory, which the present
+   rule forbids; that is a decision for the lead.
+6. **The samples are not taken at one moment.** The machine runs while it is
+   asked, so in sample 1 processor 0 is at one address in the register list and
+   at another a moment later.
+7. **The register capture has not met the case it was made for.**
+8. **The "invalidated" state of the hibernation file still rests on run
+   48697718409 alone**; this run never produced it.
+9. **One attempt per cell cannot answer the question**, and the host cannot be
+   chosen.
+
+**Proposal for the next run (not implemented).** Another run of the same shape
+would fill one empty cell with one attempt, on a host nobody can choose. What
+would settle it is **many resumes in one run, the order alternating**: after
+gaps 1 to 4 are closed, `install, native0, native0b`, then sixteen
+hibernations, each with its resume, TUR's entry first and Windows' entry first
+in turn (eight each), the order written only while Windows is shut down
+cleanly, then `final`.
+
+- Eight attempts per order on one host. If four or more fail and all of them
+  have TUR's entry first, chance alone would do that at most four times in a
+  hundred. If TUR's order really fails two times in three and Windows' never,
+  such a run would show it about nine times in ten.
+- If resumes fail under both orders, the entry is not needed for the failure.
+- If none fails in sixteen, the failure is rarer than about one in six on that
+  host (95 %), and that host can say nothing about the entry.
+- Length, from this run's times: about 2.5 minutes for a resume that works, with the
+  start and the hibernation before it, and about 5 more for one that stalls: so
+  about 40 to 80 minutes for the sixteen, and about 30 for the rest. It fits the budget of 240.
+
+Until then arm A's remedy is not recommended, as before. Nothing here was
+measured on a real PC.
 
 ## 6. Protected, layered, controlled by P@x
 
@@ -4477,6 +4819,8 @@ part and the summary (about 2,400), the workflow and CI helpers (about
   both runs that tried it** (sections 5.21 and 5.24), and worked in both
   runs with Windows' entry first; the cause is not known, and entry and host
   are not separated (added 23 December 2026).
+  **Correction (later on 23 December 2026):** it has since worked once, in a
+  third run (5.26): one success in three. The cause is still not known.
 - **The full shutdown after a resume from hibernation did not complete**
   once (section 5.16, anomaly 1) and the cause is not known; the harness
   neither kept the command's answer nor tried the power button. Until it
