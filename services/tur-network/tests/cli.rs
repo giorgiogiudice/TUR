@@ -332,7 +332,7 @@ fn nothing_is_changed_while_another_program_holds_the_state() {
     let _lock = StateLock::acquire(&scratch.state()).expect("locked");
     let node = "a".repeat(52);
     let directory = scratch.argument("nowhere");
-    let writing: [&[&str]; 11] = [
+    let writing: [&[&str]; 12] = [
         &["identity", "init"],
         &["invite", "create", "--role", "peer"],
         &["trust", "set", &node, "--domain", "home"],
@@ -342,6 +342,7 @@ fn nothing_is_changed_while_another_program_holds_the_state() {
         &["site", "publish", "bees", &directory],
         &["site", "name", "bees", &node],
         &["site", "import", &directory],
+        &["site", "unpin", "bees"],
         &["site", "key", "import", &directory],
         &["store", "gc"],
     ];
@@ -426,6 +427,17 @@ fn a_site_is_published_carried_and_read_elsewhere() {
     assert_eq!(imported["root"], second["root"]);
     let page = other.ok(&["site", "cat", site, "index.html"]);
     assert_eq!(page, "<h1>More bees</h1>\n");
+
+    // A copy goes when its person says so, and nothing of it is left.
+    let third = Scratch::new("site-unpinned");
+    third.ok(&["site", "import", &package]);
+    let status = third.json(&["store", "status"]);
+    assert_eq!(status["pins"][0]["withdrawn"], Value::Bool(false));
+    assert_eq!(text(&status["pins"][0]["reason"], "type"), "fetched");
+    let unpinned = third.json(&["site", "unpin", site]);
+    assert!(unpinned["freed_bytes"].as_u64() > Some(0));
+    assert_eq!(third.json(&["store", "status"])["blobs"], 0);
+    third.refused(&["site", "unpin", site], "TUR-NETWORK-SITE-013");
 
     // Reading a site gives no right to publish it. The key does, and it is
     // moved by a command of its own.

@@ -12,6 +12,12 @@
 //! about to do either. It asks for the newest record of every site it follows
 //! when a node connects and once an hour, and takes announcements of those
 //! sites only.
+//!
+//! A withdrawal ends the serving of what it covers and deletes what is only
+//! hosted. It does not reach into a copy that a person fetched or imported:
+//! the key of a site must not be a key to the disks of its readers. Such a
+//! copy stays until its person gives it up, and no later version takes its
+//! place unless that person asks for one.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -320,6 +326,26 @@ impl Node {
         self.take_withdrawal(envelope, None, now_ms, out)
     }
 
+    /// The person gives up their copy of a site.
+    pub(super) fn unpin_site(
+        &mut self,
+        site: SiteId,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let reason = PinReason::Fetched { site };
+        let dropped = self.state.pins.drop_where(|pin| pin.reason == reason);
+        let searched = self.work.fetches.remove(&(site, Purpose::Own)).is_some();
+        if !dropped && !searched {
+            return Err(NetworkError::new(
+                NetworkCode::SiteUnknown,
+                format!("{site} was not fetched or imported here"),
+            ));
+        }
+        self.pins_changed(out);
+        out.push(Action::Notify(Notice::SiteUnpinned { site }));
+        Ok(())
+    }
+
     /// Changes whether and how much is kept for others.
     pub(super) fn set_hosting(
         &mut self,
@@ -438,14 +464,28 @@ impl Node {
         }
     }
 
-    /// Whether the pins, or only those for one node, reach a blob.
+    /// Whether this node keeps a withdrawn version of a site because its
+    /// person fetched, imported or published it.
+    fn keeps_withdrawn(&self, site: &SiteId) -> bool {
+        let withdrawn = |pin: &Pin| self.state.sites.is_withdrawn(site, &pin.root);
+        self.state
+            .pins
+            .iter()
+            .any(|pin| pin.reason.site() == *site && withdrawn(pin))
+    }
+
+    /// Whether the pins, or only those for one node, reach a blob. What was
+    /// withdrawn is kept in some cases and never given out, so its pins do not
+    /// count here.
     fn reaches(
         &mut self,
         id: &ContentId,
         hosted_for: Option<&NodeId>,
     ) -> Result<bool, NetworkError> {
         if self.work.reach.is_none() {
-            let all = self.state.pins.reachable(&*self.store)?;
+            let book = &self.state.sites;
+            let served = |pin: &Pin| !book.is_withdrawn(&pin.reason.site(), &pin.root);
+            let all = self.state.pins.walk_where(&*self.store, served)?.ids;
             let mut hosted: BTreeMap<NodeId, BTreeSet<ContentId>> = BTreeMap::new();
             for pin in self.state.pins.iter() {
                 if let PinReason::Hosted { for_peer, .. } = &pin.reason
@@ -837,7 +877,9 @@ impl Node {
             .pins
             .iter()
             .filter(|pin| !matches!(pin.reason, PinReason::Published { .. }))
-            .map(|pin| pin.reason.site())
+            .map(|pin| (pin.reason.site(), pin.root))
+            .filter(|(site, root)| !self.state.sites.is_withdrawn(site, root))
+            .map(|(site, _)| site)
             .collect();
         for site in followed {
             self.queue(peer, SiteRequest::Latest { site });
@@ -996,7 +1038,12 @@ impl Node {
             return Ok(());
         }
         let own = (site, Purpose::Own);
-        let fetched = self.state.pins.get(&PinReason::Fetched { site }).is_some();
+        // A copy whose version was withdrawn stays as it is.
+        let fetched = self
+            .state
+            .pins
+            .get(&PinReason::Fetched { site })
+            .is_some_and(|pin| !self.state.sites.is_withdrawn(&site, &pin.root));
         let newer = standing == Standing::Newer;
         if self.work.fetches.contains_key(&own) || (fetched && newer) {
             self.aim(own, (&record, envelope), &[from], None, now_ms, out)?;
@@ -1164,7 +1211,10 @@ impl Node {
         }
     }
 
-    /// Takes a withdrawal, stops serving what it covers and passes it on.
+    /// Takes a withdrawal, stops serving what it covers, deletes what is only
+    /// hosted and passes it on. `from` is the node it came from; without one it
+    /// is the person at this computer who withdraws, and then the published
+    /// copy goes as well.
     fn take_withdrawal(
         &mut self,
         envelope: &Envelope,
@@ -1186,9 +1236,14 @@ impl Node {
             .sites
             .current(&site)
             .map(|(record, _)| record.root);
-        self.state
-            .pins
-            .drop_where(|pin| pin.reason.site() == site && left != Some(pin.root));
+        self.state.pins.drop_where(|pin| {
+            let goes = match pin.reason {
+                PinReason::Hosted { .. } => true,
+                PinReason::Published { .. } => from.is_none(),
+                PinReason::Fetched { .. } => false,
+            };
+            goes && pin.reason.site() == site && left != Some(pin.root)
+        });
         self.pins_changed(out);
         let ended: Vec<Key> = self
             .work
@@ -1209,6 +1264,7 @@ impl Node {
         out.push(Action::Notify(Notice::SiteWithdrawn {
             site,
             seq_after: withdrawal.seq_after,
+            kept: self.keeps_withdrawn(&site),
         }));
         for peer in self.audience(&site, from) {
             let withdrawal = envelope.clone();

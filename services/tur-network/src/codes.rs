@@ -1152,9 +1152,13 @@ impl NetworkCode {
                 detection: "The number of a record is within a withdrawal the site has signed.",
                 user_message: "The publisher has withdrawn this version of the site.",
                 technical_explanation: "A withdrawal is remembered, so a withdrawn record is not \
-                                        accepted when somebody sends it again.",
+                                        accepted when somebody sends it again. A withdrawn version \
+                                        is not given to other nodes, and copies kept for others \
+                                        are deleted. A copy that you fetched or imported yourself \
+                                        stays.",
                 recovery_action: "No action is needed. A later version is accepted if the \
-                                  publisher makes one.",
+                                  publisher makes one. To delete a copy of your own, use site \
+                                  unpin.",
             },
             NetworkCode::SiteChainBroken => CodeEntry {
                 code: self,

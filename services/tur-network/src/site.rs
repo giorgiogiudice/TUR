@@ -483,6 +483,24 @@ impl SiteBook {
         self.sites.get(site).map_or(0, Held::withdrawn_up_to)
     }
 
+    /// Whether this version of a site is one that was withdrawn. `root` is its
+    /// tree manifest.
+    ///
+    /// A version that is too old to be in the history here counts as withdrawn
+    /// if anything of the site was. Content that was published again under a
+    /// later number does not, for as long as that number stands.
+    pub fn is_withdrawn(&self, site: &SiteId, root: &ContentId) -> bool {
+        let withdrawn = self.withdrawn_up_to(site);
+        if withdrawn == 0 {
+            return false;
+        }
+        let version = self.sites.get(site).and_then(|held| {
+            let mut newest_first = held.chain.iter().rev();
+            newest_first.find(|(record, _)| record.root == *root)
+        });
+        version.is_none_or(|(record, _)| record.seq <= withdrawn)
+    }
+
     /// The signed withdrawal of a site, to pass on.
     pub fn withdrawal(&self, site: &SiteId) -> Option<&Envelope> {
         self.sites
@@ -1084,8 +1102,12 @@ mod tests {
         book.insert(&chain[1], NOW).expect("accepted");
         let one = SiteWithdrawal::sign(&site_secret(1), 1, NOW).expect("signed");
         let two = SiteWithdrawal::sign(&site_secret(1), 2, NOW).expect("signed");
+        let roots = [root("1"), root("2")];
+        assert!(!book.is_withdrawn(&site, &roots[0]));
         assert!(book.withdraw(&one, NOW).expect("accepted").1);
         assert!(book.current(&site).is_some());
+        assert!(book.is_withdrawn(&site, &roots[0]));
+        assert!(!book.is_withdrawn(&site, &roots[1]));
         assert!(book.withdraw(&two, NOW).expect("accepted").1);
         assert!(!book.withdraw(&one, NOW).expect("accepted").1);
         assert_eq!(book.withdrawal(&site), Some(&two));

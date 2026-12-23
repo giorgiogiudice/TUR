@@ -75,7 +75,8 @@
 //! The node makes no connection and sends nothing. A connection or stream it
 //! is told of is closed, and a request is answered with
 //! [`Notice::CommandRefused`]. What concerns this computer alone works all the
-//! same: revoking a peer, changing what it may do, and the hosting settings.
+//! same: revoking a peer, changing what it may do, the hosting settings, and
+//! giving up a copy of a site.
 //!
 //! # Sites
 //!
@@ -436,10 +437,19 @@ pub enum Command {
     },
     /// Withdraw versions of a site ([`crate::site::SiteWithdrawal`]). They are
     /// not served or kept here any more, and every node known to have them is
-    /// asked to do the same.
+    /// asked not to serve them and to delete what it only hosts. A copy that
+    /// a person fetched for themselves stays with that person.
     WithdrawSite {
         /// The signed withdrawal.
         envelope: Envelope,
+    },
+    /// Give up the copy of a site that the person fetched or imported, and any
+    /// search for it. This is the only way in which such a copy goes away
+    /// without another one taking its place. Answered with
+    /// [`Notice::SiteUnpinned`].
+    UnpinSite {
+        /// The site.
+        site: SiteId,
     },
     /// Change whether sites are kept for others, and how much. Switching it
     /// off deletes what is kept; a lower limit only refuses what is new.
@@ -627,12 +637,23 @@ pub enum Notice {
         /// The node it is kept for.
         for_peer: NodeId,
     },
-    /// The publisher has withdrawn versions of a site that was kept here.
+    /// The publisher has withdrawn versions of a site that was known here.
+    /// They are not served to anybody any more, and what was only hosted is
+    /// deleted.
     SiteWithdrawn {
         /// The site.
         site: SiteId,
         /// The last number that is withdrawn.
         seq_after: u64,
+        /// Whether a withdrawn copy stays on this computer because it is the
+        /// person's own. It stays until [`Command::UnpinSite`].
+        kept: bool,
+    },
+    /// The person gave up their copy of a site. What nothing else needs is
+    /// deleted at the next tick.
+    SiteUnpinned {
+        /// The site.
+        site: SiteId,
     },
     /// The number of verified copies of a published site has changed:
     /// "3 asked, 2 verified". The copy of this computer is not counted.
@@ -807,6 +828,11 @@ impl Node {
                     quota_bytes,
                     per_peer_bytes,
                 } => self.set_hosting(enabled, quota_bytes, per_peer_bytes, now_ms, out),
+                Command::UnpinSite { site } => {
+                    if let Err(error) = self.unpin_site(site, out) {
+                        refuse_command(error.code, out);
+                    }
+                }
                 Command::CreateInvitation { .. }
                 | Command::ConfirmPairing { .. }
                 | Command::RejectPairing { .. }
@@ -925,6 +951,7 @@ impl Node {
             }
             Command::FetchSite { site, from } => self.fetch_site(site, from, now_ms, out),
             Command::WithdrawSite { envelope } => self.withdraw_site(&envelope, now_ms, out),
+            Command::UnpinSite { site } => self.unpin_site(site, out),
             Command::SetHosting {
                 enabled,
                 quota_bytes,

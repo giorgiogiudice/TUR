@@ -75,6 +75,12 @@ pub enum SiteCommand {
         /// The directory
         directory: PathBuf,
     },
+    /// Give up the copy of a site that was fetched or imported, and delete what
+    /// nothing else needs. Nobody else can do this, not even its publisher
+    Unpin {
+        /// Identifier or local name of the site
+        site: String,
+    },
     /// Print one file of a site. With --json, print what is known of the file
     Cat {
         /// Identifier or local name of the site
@@ -97,7 +103,8 @@ impl SiteCommand {
             SiteCommand::Create { .. }
             | SiteCommand::Publish { .. }
             | SiteCommand::Name { .. }
-            | SiteCommand::Import { .. } => true,
+            | SiteCommand::Import { .. }
+            | SiteCommand::Unpin { .. } => true,
             SiteCommand::List
             | SiteCommand::Show { .. }
             | SiteCommand::Export { .. }
@@ -160,6 +167,9 @@ struct ListedSite {
     root: Option<ContentId>,
     own: bool,
     withdrawn: bool,
+    /// A withdrawn version is still on this computer, because the person
+    /// fetched, imported or published it here.
+    kept_withdrawn: bool,
 }
 
 #[derive(Serialize)]
@@ -212,12 +222,20 @@ struct FileReport<'a> {
 }
 
 #[derive(Serialize)]
+struct ListedPin {
+    #[serde(flatten)]
+    pin: Pin,
+    /// It is kept and not given to anybody.
+    withdrawn: bool,
+}
+
+#[derive(Serialize)]
 struct StoreReport {
     schema_version: u32,
     kind: &'static str,
     bytes: u64,
     blobs: usize,
-    pins: Vec<Pin>,
+    pins: Vec<ListedPin>,
     hosted_bytes: u64,
     hosting_enabled: bool,
     hosting_quota_bytes: u64,
@@ -228,6 +246,14 @@ struct StoreReport {
 struct GarbageReport {
     schema_version: u32,
     kind: &'static str,
+    freed_bytes: u64,
+}
+
+#[derive(Serialize)]
+struct UnpinnedReport {
+    schema_version: u32,
+    kind: &'static str,
+    site: SiteId,
     freed_bytes: u64,
 }
 
@@ -255,6 +281,10 @@ impl Local<'_> {
             pins,
             store: DirStore::new(directory),
         })
+    }
+
+    fn is_withdrawn(&self, pin: &Pin) -> bool {
+        self.book.is_withdrawn(&pin.reason.site(), &pin.root)
     }
 
     fn save_book(&self) -> Result<(), NetworkError> {
@@ -322,6 +352,7 @@ pub(super) fn site(
             directory: target,
         } => export(directory, site, target, json, out),
         SiteCommand::Import { directory: source } => import(directory, source, json, out),
+        SiteCommand::Unpin { site } => unpin(directory, site, json, out),
         SiteCommand::Cat { site, path } => cat(directory, site, path, json, out),
         SiteCommand::Key { command } => match command {
             SiteKeyCommand::Export { site, file } => key_export(directory, site, file, json, out),
@@ -541,6 +572,10 @@ fn list(directory: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failure
             root: newest.map(|record| record.root),
             own: site_key_path(directory, &site).exists(),
             withdrawn: newest.is_some() && local.book.current(&site).is_none(),
+            kept_withdrawn: local
+                .pins
+                .iter()
+                .any(|pin| pin.reason.site() == site && local.is_withdrawn(pin)),
         });
     }
     if json {
@@ -568,6 +603,9 @@ fn list(directory: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failure
         }
         if site.withdrawn {
             notes.push("withdrawn".to_owned());
+        }
+        if site.kept_withdrawn {
+            notes.push("your copy is kept".to_owned());
         }
         if !site.names.is_empty() {
             notes.push(format!("named {}", site.names.join(", ")));
@@ -614,7 +652,8 @@ fn show(directory: &Path, site: &str, json: bool, out: &mut dyn Write) -> Result
         return emit_json(out, &report);
     }
     let standing = match (report.withdrawn, report.complete) {
-        (true, _) => "withdrawn by its publisher",
+        (true, true) => "withdrawn by its publisher; the copy here is complete",
+        (true, false) => "withdrawn by its publisher",
         (false, true) => "complete",
         (false, false) => "parts are missing",
     };
@@ -681,6 +720,35 @@ fn import(directory: &Path, source: &Path, json: bool, out: &mut dyn Write) -> R
     local.save_book()?;
     local.save_pins()?;
     print_version("site-imported", &record, json, out)
+}
+
+fn unpin(directory: &Path, site: &str, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
+    let mut local = Local::load(directory)?;
+    let site = local.book.resolve(site)?;
+    let reason = PinReason::Fetched { site };
+    if !local.pins.drop_where(|pin| pin.reason == reason) {
+        return Err(Failure::Coded(NetworkError::new(
+            NetworkCode::SiteUnknown,
+            format!("{site} was not fetched or imported here"),
+        )));
+    }
+    local.save_pins()?;
+    let freed_bytes = collect_garbage(&mut local.store, &local.pins)?;
+    if json {
+        return emit_json(
+            out,
+            &UnpinnedReport {
+                schema_version: SCHEMA_VERSION,
+                kind: "site-unpinned",
+                site,
+                freed_bytes,
+            },
+        );
+    }
+    emit(
+        out,
+        &format!("Your copy of {site} was given up, which freed {freed_bytes} bytes.\n"),
+    )
 }
 
 fn cat(
@@ -782,7 +850,14 @@ fn store_status(directory: &Path, json: bool, out: &mut dyn Write) -> Result<(),
         kind: "store",
         bytes: local.store.total_bytes()?,
         blobs: local.store.ids()?.len(),
-        pins: local.pins.iter().copied().collect(),
+        pins: local
+            .pins
+            .iter()
+            .map(|pin| ListedPin {
+                pin: *pin,
+                withdrawn: local.is_withdrawn(pin),
+            })
+            .collect(),
         hosted_bytes: hosted,
         hosting_enabled: settings.hosting_enabled,
         hosting_quota_bytes: settings.hosting_quota_bytes,
@@ -802,13 +877,18 @@ fn store_status(directory: &Path, json: bool, out: &mut dyn Write) -> Result<(),
         report.hosting_quota_per_peer_bytes,
         report.pins.len()
     );
-    for pin in &report.pins {
-        let why = match pin.reason {
+    for listed in &report.pins {
+        let why = match listed.pin.reason {
             PinReason::Published { site } => format!("published: {site}"),
             PinReason::Fetched { site } => format!("fetched: {site}"),
             PinReason::Hosted { site, for_peer } => format!("hosted for {for_peer}: {site}"),
         };
-        text.push_str(&format!("  {why}\n"));
+        let note = if listed.withdrawn {
+            " (withdrawn, not given to anybody)"
+        } else {
+            ""
+        };
+        text.push_str(&format!("  {why}{note}\n"));
     }
     emit(out, &text)
 }

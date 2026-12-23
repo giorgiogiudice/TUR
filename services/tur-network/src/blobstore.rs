@@ -357,7 +357,8 @@ pub enum PinReason {
         /// The node it is kept for.
         for_peer: NodeId,
     },
-    /// The person fetched or imported it.
+    /// The person fetched or imported it. Only the person ends this, also when
+    /// the publisher withdraws the site.
     Fetched {
         /// The site.
         site: SiteId,
@@ -524,7 +525,12 @@ impl Pins {
         )
     }
 
-    fn walk_where(
+    /// Everything reachable from the pins for which `wanted` says so.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateUnreadable`].
+    pub fn walk_where(
         &self,
         store: &dyn BlobStore,
         wanted: impl Fn(&Pin) -> bool,

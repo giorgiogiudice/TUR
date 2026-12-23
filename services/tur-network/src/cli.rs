@@ -13,7 +13,7 @@
 //!   signed, and the daemon gives it to the person's other nodes.
 //! * `trust set <node> [--abilities <a,b>] [--domain <text>]`: what a trusted
 //!   node may do, and the failure domain the person knows it to be in.
-//! * `site create|publish|list|show|name|export|import|cat`: sites.
+//! * `site create|publish|list|show|name|export|import|unpin|cat`: sites.
 //! * `site key export|import`: the secret key of a site, to publish from
 //!   another computer.
 //! * `store status`, `store gc`: the stored blobs.

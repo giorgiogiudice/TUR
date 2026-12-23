@@ -564,7 +564,7 @@ fn a_publisher_that_contradicts_itself_is_reported() {
 }
 
 #[test]
-fn a_withdrawn_site_disappears_and_stays_away() {
+fn a_withdrawn_site_is_served_by_nobody_and_stays_with_its_readers() {
     let Hosted {
         mut network,
         a,
@@ -580,19 +580,23 @@ fn a_withdrawn_site_disappears_and_stays_away() {
     let envelope = SiteWithdrawal::sign(&secret(), 1, network.now()).expect("signed");
     network.command(a, Command::WithdrawSite { envelope });
     network.advance(2);
-    let withdrawn = Notice::SiteWithdrawn {
+    let withdrawn = |kept: bool| Notice::SiteWithdrawn {
         site: site(),
         seq_after: 1,
+        kept,
     };
-    for node in [a, b, c, e] {
-        assert!(network.notices(node).contains(&withdrawn));
+    for node in [a, b, c] {
+        assert!(network.notices(node).contains(&withdrawn(false)));
         assert_eq!(network.node(node).state().pins.iter().count(), 0);
         assert_eq!(blobs(&network, node), Vec::new());
     }
+    // E's person fetched it for themselves, and it is theirs.
+    assert!(network.notices(e).contains(&withdrawn(true)));
+    assert_eq!(read(&network, e, &record.root), files("version 1"));
     assert!(is_hosted(&network, d, a, &record.root));
     network.restore(a, d);
     network.advance(LONG_ENOUGH);
-    assert!(network.notices(d).contains(&withdrawn));
+    assert!(network.notices(d).contains(&withdrawn(false)));
     assert_eq!(blobs(&network, d), Vec::new());
 
     // Nobody gets it from B any more, and nobody can bring it back.
@@ -614,6 +618,59 @@ fn a_withdrawn_site_disappears_and_stays_away() {
         decode_body::<SiteReply>(&answers[0]),
         Ok(SiteReply::Unknown {})
     );
+}
+
+#[test]
+fn a_reader_keeps_a_withdrawn_copy_and_gives_it_to_nobody() {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let e = add_reader(&mut network, 5, &[a]);
+    let f = add_reader(&mut network, 6, &[e]);
+    let record = publish_on(&mut network, a, "version 1");
+    fetch(&mut network, e);
+    let id = record.root;
+    open(&mut network, e, f, 9001, Protocol::Blob);
+    let answers = say(&mut network, e, 9001, &BlobRequest::Want { id });
+    assert_eq!(answers.len(), 2);
+
+    let envelope = SiteWithdrawal::sign(&secret(), 1, network.now()).expect("signed");
+    network.command(a, Command::WithdrawSite { envelope });
+    network.advance(2);
+    let missing = |answers: &[Vec<u8>]| {
+        answers.len() == 1
+            && decode_body::<BlobReply>(&answers[0]) == Ok(BlobReply::Missing { id })
+    };
+    let answers = say(&mut network, e, 9001, &BlobRequest::Want { id });
+    assert!(missing(&answers));
+    fetch(&mut network, f);
+    network.leap(11);
+    assert!(!network.notices(f).contains(&fetched(&record)));
+
+    // The same after a restart, and a later version does not take its place.
+    network.restart(e);
+    network.advance(LONG_ENOUGH);
+    let second = publish_on(&mut network, a, "version 2");
+    assert_eq!(second.seq, 2);
+    network.leap(62);
+    open(&mut network, e, f, 9002, Protocol::Blob);
+    let answers = say(&mut network, e, 9002, &BlobRequest::Want { id });
+    assert!(missing(&answers));
+    assert_eq!(read(&network, e, &record.root), files("version 1"));
+
+    // The person can ask for the later version, or give the copy up.
+    fetch(&mut network, e);
+    network.advance(2);
+    assert_eq!(read(&network, e, &second.root), files("version 2"));
+    network.command(e, Command::UnpinSite { site: site() });
+    let unpinned = Notice::SiteUnpinned { site: site() };
+    assert_eq!(network.notices(e).last(), Some(&unpinned));
+    network.advance(1);
+    assert_eq!(blobs(&network, e), Vec::new());
+    network.command(e, Command::UnpinSite { site: site() });
+    let nothing = Notice::CommandRefused {
+        code: NetworkCode::SiteUnknown,
+    };
+    assert_eq!(network.notices(e).last(), Some(&nothing));
 }
 
 #[test]
