@@ -181,7 +181,7 @@ tur-networkd site open SITE --to ./diary --wait
 | `site reseal SITE [--directory DIR] --yes` | Other keys for everything. It is all stored again and sent again to every node |
 | `site open SITE --to DIR` | The files, readable, in a new directory that only you can enter. For one file: `tur-network site cat`, which works while the daemon runs |
 | `site read-key show SITE` | Prints the key of the epoch the site is in. **Whoever has it can read every version of that epoch for ever.** It does not open a later epoch: print it again when `site status` shows another one. Whoever loses every key has lost the site |
-| `site read-key take -` | Takes such a key from the standard input. A version for it has to be known here |
+| `site read-key take` | Takes such a key, as one line of the standard input. A version for it has to be known here |
 | `settings set sealed_keys true` | Ask for keys and keep them. `false` deletes those of the sites of others |
 | `settings set hosting_sealed VALUE` | For whom sealed sites are hosted: `nobody`, `own-nodes` (the default) or `everyone-allowed`. **Fewer than before deletes the copies of the others** |
 
@@ -190,21 +190,21 @@ tur-networkd site open SITE --to ./diary --wait
 - A node of your own with the ability `seal-keys` is given the key of every sealed site.
 - **A version is published only after its key is on the disk.** If `sealed-keys.json`
   or `sealed-sites.json` cannot be written, publishing fails and says so.
-- That a site is sealed is in `sealed-sites.json` and once more beside its secret key,
-  in `sites/SITE.sealed.json`, with its title and the directory it was published from.
-  If that file is damaged, the site is not published. If you move the key of a site by
-  hand, take this file along.
+- **That a site is sealed goes wherever its secret key goes.** The key file says it
+  (`"sealed":true`), also after `tur-network site key export` and `import`, and no
+  program signs an open version with such a key. It is also in `sealed-sites.json`, and
+  beside the key in `sites/SITE.sealed.json`, with the title and the directory the site
+  was published from. If the key file or that last file is damaged, the site is not
+  published. Without the last file `site publish` asks for a `--title`.
+- **A key file that was made before 23 December 2026 does not say it**, and none can be
+  changed. Move the key of such a site only with its package and that file.
 - `tur-network site publish`, which works while the daemon is stopped, refuses a site
-  that has that second file.
-- **The key file of a site does not say that the site is sealed.** A key that is moved
-  with `tur-network site key export` and `import`, or copied without the file beside
-  it, is the key of an open site on the other computer, and `site publish` there
-  sends the files out unsealed. Until that is changed (design, section 14): move a
-  sealed site only with its package and with `sites/SITE.sealed.json`.
-- `site unpin` deletes the read keys of a sealed site with the copy, and does not ask.
-  They come back only from the publisher's node or from a printed key.
-- Give `site read-key take` the key on the standard input (`-`). As an argument it can
-  be read by every user of the computer while the command runs.
+  that any of the three calls sealed.
+- `site unpin` deletes the read keys of a sealed site with the copy. If the copy can be
+  read here, it needs `--yes`: the keys come back only from the publisher's node or from
+  a printed key. `tur-network site unpin` gives up the copy without asking.
+- `site read-key take` reads the key from the standard input and takes no argument,
+  because every user of the computer can see the arguments of a running program.
 - The gateway answers for a sealed site exactly as for a site it has never heard of,
   so that no program on the computer learns from it that the site is here. The log
   says `gateway_refused` with `TUR-NETWORK-SEAL-009`, at most once a minute for a site.

@@ -261,7 +261,7 @@ than what was asked.
 | Hosts refuse what the format forbids | T14 to T16 | Ran |
 | Keys go only to the entitled, and wrong keys are never stored | T21 to T26 | Ran for simulated nodes. Written for daemons, with their logs, never compiled |
 | Rotation closes later content, and only that | T27 and T29; **and T28, which shows that a removed reader still reads what did not change** | Ran, with T27 changed as the design asked: the removed reader keeps the version it had |
-| A sealed site stays sealed; an epoch never goes back | T31 | Ran. **Not shown, because not written: that a sealed site whose key was moved to another node stays sealed there** (design, 14 and 16) |
+| A sealed site stays sealed; an epoch never goes back | T31 | Ran. That a sealed site whose key was moved to another node stays sealed there: written, never compiled (design, 14) |
 | A lying publisher is refused | T35 to T37; fuzzing of the four new parsers | T35 to T37 ran, T37 also with a key that comes after the broken version. Fuzzing not started |
 | The gateway serves no sealed site | T20 | A sealed site is left out of what the gateway is given, with a test of that choice. The test through a running gateway is written, never compiled |
 | Nothing is lost by a crash while publishing | T11 | Ran for the node's requests. For the daemon that publishes: written, never compiled, and only for a key file that cannot be written before the sealing |
