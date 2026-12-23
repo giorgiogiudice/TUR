@@ -1890,7 +1890,14 @@ fn the_start_of_a_recovery_is_not_valid_for_long() {
     let mut ledger = with_guard(true, 0);
     let last = ledger.at + MAX_RECOVERY_START_MS + 1;
     let signers = [&owner(3), &owner(4)];
-    let start = sign_at(&ledger.state, ledger.at, NAME, recover_for(4), last, &signers);
+    let start = sign_at(
+        &ledger.state,
+        ledger.at,
+        NAME,
+        recover_for(4),
+        last,
+        &signers,
+    );
     let start = start.verify().expect("good signatures");
     let code = ledger.apply(&start).expect_err("for too long").code;
     assert_eq!(code, NamesCode::RecoveryLasting);
@@ -1926,13 +1933,18 @@ fn an_owner_gets_rid_of_hostile_recovery_keys_while_they_recover() {
     // They are quicker than the next change by the owner.
     let late = ledger.sign(NAME, NO_RECOVERY, &[&owner(1)]);
     let second = ledger.ok(NAME, recover_for(5), &[&owner(3), &owner(5)]);
-    let code = ledger.apply(&late).expect_err("the version is another").code;
+    let code = ledger
+        .apply(&late)
+        .expect_err("the version is another")
+        .code;
     assert_eq!(code, NamesCode::OpWrongVersion);
     // Now it is the turn of the owner, and they can do nothing about it.
     let removal = ledger.sign(NAME, NO_RECOVERY, &[&owner(1)]);
     let code = ledger.refused(NAME, recover_for(6), &[&owner(3), &owner(6)]);
     assert_eq!(code, NamesCode::RecoveryPending);
-    ledger.apply(&removal).expect("it ends the recovery as well");
+    ledger
+        .apply(&removal)
+        .expect("it ends the recovery as well");
     let record = ledger.record(NAME);
     assert_eq!((&record.recovery, &record.pending_recovery), (&None, &None));
     let changes: Vec<&Change> = record.history.iter().map(|entry| &entry.change).collect();

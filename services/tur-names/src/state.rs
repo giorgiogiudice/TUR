@@ -925,10 +925,7 @@ impl State {
             // It is bound to what it is about. That there is one way to say so
             // keeps the identifier the same for everybody.
             if operation.version != 0 {
-                return refuse(
-                    NamesCode::OpMalformed,
-                    "this operation states version 0",
-                );
+                return refuse(NamesCode::OpMalformed, "this operation states version 0");
             }
             return Ok(record);
         }

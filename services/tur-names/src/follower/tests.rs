@@ -366,7 +366,7 @@ fn a_registration_is_kept_back_until_its_announcement_is_old_enough() {
     assert!(follower.tracked()[&mine.id()].is_held());
     // Whoever writes down what is held can go on with it after a restart.
     let kept: Vec<SignedOperation> = follower.held().into_iter().cloned().collect();
-    assert_eq!(kept, [mine.clone()]);
+    assert_eq!(kept, std::slice::from_ref(&mine));
     let mut follower = fresh();
     assert!(follower.held().is_empty());
     for operation in kept {

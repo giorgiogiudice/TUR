@@ -172,7 +172,11 @@ pub(crate) fn sign_at(
         .filter(|_| existing)
         .and_then(|subject| state.next_position(subject, at))
         .unwrap_or((0, 0));
-    let version = if action.states_no_version() { 0 } else { version };
+    let version = if action.states_no_version() {
+        0
+    } else {
+        version
+    };
     let operation = Operation {
         ledger: state.ledger(),
         name: subject,

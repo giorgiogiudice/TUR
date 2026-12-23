@@ -923,7 +923,10 @@ fn share_places(one: &VerifiedOperation, other: &VerifiedOperation) -> bool {
         matches!(operation.operation().action, Change::Register { .. })
     };
     (registers(one) && registers(other))
-        || one.signers().iter().any(|key| other.signers().contains(key))
+        || one
+            .signers()
+            .iter()
+            .any(|key| other.signers().contains(key))
 }
 
 impl std::fmt::Debug for Witness {
