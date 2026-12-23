@@ -10,6 +10,9 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +22,9 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::{sleep, timeout};
 use tur_names::block::GenesisBody;
 use tur_names::op::{Permission, TargetChoice, commitment};
+use tur_names::owner::write_new_owner_key;
 use tur_names::record::Change;
+use tur_names::snapshot::Snapshot;
 use tur_names::wire::{Message, PROTOCOL, encode};
 use tur_names::{
     Action, BlockId, Genesis, Name, NamesCode, OpId, Operation, OwnerKey, OwnerSecret, OwnerSpec,
@@ -31,8 +36,8 @@ use tur_networkd::config::NamesConfig;
 use tur_networkd::control::{Call, Nothing};
 use tur_networkd::control_names::{
     AddContact, AskHistory, AskOffers, AskOperation, ContactList, Decision, NameHistory, NameOnly,
-    NamesStatus, Offers, RemoveContact, Resolved, Shown, Submission, SubmitName, TrackedList,
-    states,
+    NamesStatus, Offers, RemoveContact, Resolved, Shown, SiteHere, Submission, SubmitName,
+    TrackedList, states,
 };
 use tur_networkd::log::now_ms;
 use tur_networkd::names::link::{CloseCode, GUEST_FRAME, frame};
@@ -771,4 +776,253 @@ async fn a_witness_closes_a_connection_that_floods_it() {
     .await;
     assert!(status(witness).witness.expect("a witness").running);
     endpoint.close().await;
+}
+
+/// Runs the program of the daemon against a node, as a person would.
+fn command(node: &TestNode, arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tur-networkd"))
+        .arg("--control")
+        .arg(&node.config.control)
+        .args(arguments)
+        .output()
+        .expect("it runs")
+}
+
+/// As [`command`], for one that has to succeed. Returns what it printed.
+fn printed(node: &TestNode, arguments: &[&str]) -> String {
+    let output = command(node, arguments);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{arguments:?}: {errors}");
+    String::from_utf8(output.stdout).expect("text")
+}
+
+/// Runs the command line that makes and signs operations.
+fn sign_offline(arguments: &[&str]) {
+    let (mut out, mut errors) = (Vec::new(), Vec::new());
+    let program = std::iter::once("tur-names");
+    let all = program.chain(arguments.iter().copied());
+    let status = tur_names::cli::run(all, &mut out, &mut errors);
+    let errors = String::from_utf8_lossy(&errors);
+    assert_eq!(status, 0, "{arguments:?}: {errors}");
+}
+
+fn text_of(path: &Path) -> &str {
+    path.to_str().expect("UTF-8")
+}
+
+/// Exports the state of a node, as soon as the witnesses confirm it.
+async fn export(node: &TestNode, file: &Path) {
+    let arguments = ["names", "state", "export", text_of(file)];
+    until("the state is exported", || {
+        command(node, &arguments).status.success()
+    })
+    .await;
+}
+
+/// Hands in the operation in a file and waits until it is recorded.
+async fn submit_file(node: &TestNode, file: &Path) {
+    printed(node, &["names", "submit", text_of(file)]);
+    let text = std::fs::read_to_string(file).expect("read");
+    let operation: SignedOperation = serde_json::from_str(&text).expect("an operation");
+    recorded(node, operation.id()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exported_state_is_all_the_offline_program_needs() {
+    let _place = place().await;
+    let ledger = Ledger::with(4).await;
+    let hers = ledger.follower(11).await;
+    let his = ledger.follower(12).await;
+    ledger.register(&hers, NAME, &alice()).await;
+
+    let work = Scratch::new();
+    let file = |name: &str| work.path().join(name);
+    let (her_key, his_key) = (file("alice.json"), file("bob.json"));
+    write_new_owner_key(&her_key, [101; 32]).expect("written");
+    write_new_owner_key(&his_key, [102; 32]).expect("written");
+
+    // Neither of them types an epoch, a version or an identifier.
+    let state = file("state.json");
+    export(&hers, &state).await;
+    let mode = std::fs::metadata(&state).expect("there").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let read = std::fs::read_to_string(&state).expect("read");
+    let read = Snapshot::read(&read).expect("valid");
+    assert_eq!(read.genesis, ledger.genesis);
+    assert_eq!(read.state.records().count(), 1);
+    let offer = file("offer.json");
+    let to = bob().key().to_string();
+    sign_offline(&[
+        "op",
+        "transfer-start",
+        "--name",
+        NAME,
+        "--key",
+        text_of(&her_key),
+        "--state",
+        text_of(&state),
+        "--to",
+        &to,
+        "--out",
+        text_of(&offer),
+    ]);
+    submit_file(&hers, &offer).await;
+
+    until("his node has the offer", || {
+        show(&his, NAME).offer.is_some()
+    })
+    .await;
+    // A saved state is replaced by a newer one.
+    export(&his, &state).await;
+    let answer = file("answer.json");
+    sign_offline(&[
+        "op",
+        "transfer-accept",
+        "--name",
+        NAME,
+        "--key",
+        text_of(&his_key),
+        "--state",
+        text_of(&state),
+        "--out",
+        text_of(&answer),
+    ]);
+    submit_file(&his, &answer).await;
+    all_say(&[&hers, &his], NAME, &bob(), 2).await;
+
+    // Another file is not.
+    let before = std::fs::read(&her_key).expect("read");
+    let output = command(&hers, &["names", "state", "export", text_of(&her_key)]);
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        errors.contains(NamesCode::FileUnwritable.as_str()),
+        "{errors}"
+    );
+    assert_eq!(std::fs::read(&her_key).expect("read"), before);
+
+    // A node that no witness has confirmed anything to exports only if it is
+    // told to.
+    let mut alone = TestNode::new(13, &taking_part());
+    alone.config.names = Some(ledger.config());
+    alone.start().await;
+    let old = file("old.json");
+    let output = command(&alone, &["names", "state", "export", text_of(&old)]);
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(errors.contains(ShellCode::NamesStale.as_str()), "{errors}");
+    assert!(!old.exists());
+    let arguments = ["names", "state", "export", "--even-if-stale", text_of(&old)];
+    let text = printed(&alone, &arguments);
+    assert!(text.contains("NOT CONFIRMED"), "{text}");
+    let read = std::fs::read_to_string(&old).expect("read");
+    assert_eq!(Snapshot::read(&read).expect("valid").height, 0);
+}
+
+/// Publishes the next version of the site that [`publish`] has made.
+async fn publish_again(node: &TestNode, text: &str) {
+    let source = Scratch::new();
+    std::fs::write(source.path().join("index.html"), text).expect("written");
+    node.publish("home", source.path()).await;
+    // The node deletes what it does not keep any more with its next tick,
+    // once in a second.
+    sleep(Duration::from_secs(3)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_that_shows_one_version_goes_on_showing_it() {
+    let _place = place().await;
+    let ledger = Ledger::with(4).await;
+    let mut hers = ledger.follower(11).await;
+    let reader = ledger.follower(12).await;
+    let late = ledger.follower(13).await;
+    for other in [&reader, &late] {
+        pair(&hers, other).await;
+        hers.allow(other, &[Ability::BlobFetch], None);
+    }
+    let site = publish(&hers, "<p>first").await;
+    reader.fetch(site, Some(&hers)).await;
+    ledger.register(&hers, NAME, &alice()).await;
+
+    // What is printed goes into the other program as it is.
+    let status = printed(&hers, &["site", "status", "home"]);
+    let pin = status
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pin: "))
+        .expect("a pin");
+    assert!(printed(&hers, &["site", "list"]).contains(pin));
+    let work = Scratch::new();
+    let file = |name: &str| work.path().join(name);
+    let (key, state, operation) = (file("key.json"), file("state.json"), file("target.json"));
+    write_new_owner_key(&key, [101; 32]).expect("written");
+    export(&hers, &state).await;
+    let target = site.to_string();
+    sign_offline(&[
+        "op",
+        "set-target",
+        "--name",
+        NAME,
+        "--key",
+        text_of(&key),
+        "--state",
+        text_of(&state),
+        "--target",
+        &target,
+        "--pin",
+        pin,
+        "--out",
+        text_of(&operation),
+    ]);
+    submit_file(&hers, &operation).await;
+    let nodes = [&hers, &reader, &late];
+    for node in nodes {
+        until("the node knows the version", || {
+            resolve(node, NAME).target.is_some()
+        })
+        .await;
+    }
+    let target = resolve(&hers, NAME).target.expect("a target");
+    let shown = target.pin.expect("one version");
+    assert_eq!(format!("{}:{}", shown.seq, shown.record_id), pin);
+    let here = SiteHere {
+        version: 1,
+        record: shown.record_id,
+    };
+    assert_eq!(show(&hers, NAME).site_here, Some(here));
+    assert!(printed(&hers, &["names", "show", NAME]).contains(pin));
+    assert_eq!(show(&late, NAME).site_here, None);
+
+    // The site goes on, and the name does not.
+    publish_again(&hers, "<p>second").await;
+    until("the reader has the new version", || {
+        reader.version_of(site) == Some(2)
+    })
+    .await;
+    sleep(Duration::from_secs(3)).await;
+    for node in [&hers, &reader] {
+        read_by_name(node, NAME, "<p>first").await;
+        assert_eq!(node.browse(site, "/").await.body, b"<p>second");
+        assert_eq!(show(node, NAME).site_here.map(|here| here.version), Some(2));
+    }
+
+    // Who fetches the site only now does not get the old version.
+    late.fetch(site, Some(&hers)).await;
+    let start = Instant::now();
+    loop {
+        let page = late.browse_name(NAME, "/").await;
+        let text = String::from_utf8_lossy(&page.body).into_owned();
+        if page.status == 404 && text.contains(ShellCode::NamesVersionMissing.as_str()) {
+            break;
+        }
+        assert_ne!(page.status, 200, "{text}");
+        assert!(start.elapsed() < PATIENCE, "{} {text}", page.head);
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    // Also after a restart, when the node deletes again.
+    hers.stop().await;
+    hers.start().await;
+    publish_again(&hers, "<p>third").await;
+    read_by_name(&hers, NAME, "<p>first").await;
+    assert_eq!(hers.browse(site, "/").await.body, b"<p>third");
 }
