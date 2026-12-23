@@ -15,7 +15,9 @@ Status: an experiment, not in the image. It is written without a compiler
 (ADR-0005) and built by CI only. **Proven by** `exp-network` run 51249210086 at
 commit a0d2296: green as committed, 119 tests (94 unit, 7 with whole daemons on
 loopback, 8 with the ledger of names, 1 with a relay, 9 with sites and the
-gateway). Before the ledger of names: run 51234066928 at f56ae4f, 90 tests. The simulated routers of
+gateway); and run 51252540147, 123 tests (96 unit, 10 with the ledger). What was
+written after that is named under [Names](#names) and **not yet run**. Before the
+ledger of names: run 51234066928 at f56ae4f, 90 tests. The simulated routers of
 `tests/nat`: runs 51225103517, 51227722689 and 51234890429; the last two held in
 full, the first failed one check because of a packet of the harness. All of it on
 single CI machines, never between two real computers, and the gateway never with a
@@ -100,6 +102,7 @@ Everything but `run` asks a daemon that is running. All but `watch` take
 | `names status`, `names contact add/remove/list` | how far the ledger of names is here, and where its witnesses are |
 | `names resolve NAME`, `names show NAME`, `names history NAME` | what a name shows, whose it is, and what happened to it |
 | `names submit FILE`, `names wait OPERATION`, `names tracked` | hand in a signed operation, and see what becomes of it |
+| `names witness-init --names-ledger GENESIS_FILE` | without a daemon: say that this node has never voted on the ledger, see [below](#the-first-start-of-a-witness) |
 | `names state export FILE` | write what is verified here for `tur-names op … --state` |
 | `names offers KEY` | the names that are offered to somebody |
 
@@ -168,15 +171,24 @@ disagree, 64 guests at once, a full queue, epochs of the usual length, a name th
 shows one version only, a browser, and the text commands below: the tests speak to
 the control socket and sign with the library.
 
-Written after that run and **not yet run**: exporting the state, keeping a version
-a name shows, and keeping the proofs of broken rules. Two more tests in
-`tests/names.rs` are for the first two, and use the text commands.
+Run 51252540147 added two tests, which use the text commands: exporting the state
+for the offline program, and keeping a version that a name shows. That a proof of
+broken rules is kept has unit tests only.
+
+Written after that and **not yet run**: the silence of a witness that has no record
+of its votes, and `names witness-init`. In `tests/names.rs`, a witness whose
+directory is deleted has to stay silent for 66 epochs while the other three go on,
+and then its vote has to be needed and given; and the command has to refuse
+wherever a witness has left something.
 
 A ledger says who owns which name and which site it shows. The rules are those of
 [`tur-names`](../tur-names); this daemon carries them.
 
 ```sh
-# On a computer whose node is a witness in the genesis document:
+# On a computer whose node is a witness in the genesis document, once, on a new
+# ledger and before the first start:
+tur-networkd names witness-init --names-ledger genesis.json
+# And then:
 tur-networkd run --bind 192.0.2.7:4433 --names-ledger genesis.json --names-witness
 # On any other:
 tur-networkd run --names-ledger genesis.json --names-contact NODE@192.0.2.7:4433 \
@@ -243,6 +255,53 @@ until that is recorded, and publish the next version then. A node that fetches t
 site later gets the newest version only, and its gateway answers 404 with
 `TUR-NETWORK-NAMES-012`. A version that was withdrawn is not kept and not served.
 
+### The first start of a witness
+
+A witness must not vote twice in an epoch, so it has to know what it has voted
+for. If there is no record of that on the disk, it may be new, or its directory
+was lost. The daemon cannot tell which, so it takes it for lost: the witness starts
+**silent**. It passes on, answers and says how far it is, but it neither votes nor
+proposes until
+
+1. 66 epochs have passed, which is about two minutes with epochs of two seconds;
+   and
+2. enough **other** witnesses have said after that how far they are, and it has all
+   that they have. Enough is the number that has to agree, or all others if there
+   are fewer.
+
+`names status` says so (`silent_until`, the last epoch of the window, and
+`silent_for`, which is `window` or `statements`), and the log has
+`names_witness_silent`, and `names_witness_votes` when it is over. To start the
+daemon again does not shorten it.
+
+Only a person can know that a witness is new. This command says it, once for each
+witness of a new ledger, while the daemon does not run:
+
+```sh
+tur-networkd names witness-init --names-ledger genesis.json [--state-dir DIR]
+```
+
+**Whoever runs it says: "this node has never voted on this ledger."** Nothing
+checks that. If it is false, the witness can vote twice in one epoch, and with
+others that do the same it can make two histories final. Witnesses that see two such
+votes keep them as a proof, signed by this node. If you are not sure, do not run it:
+nothing needs it, and without it the witness only begins later.
+
+It refuses with `TUR-NETWORK-NAMES-014` if a witness of this ledger has left
+anything here: votes, blocks or proofs, damaged or not. So it is also too late for it
+once the witness was started without it. As for the daemon, `--allow-root` is needed
+to run it as root.
+
+**With four witnesses, one that is gone for good and one that lost its store stop
+the ledger.** The silent one has to hear all three others, and one of them never
+speaks. Two votes are not enough, and it stays like that until the set of witnesses
+changes, **which is not built**. The same is true with up to five witnesses: each of
+the others has to be heard once.
+
+The silence does not help against an *older* copy of the directory, which looks like
+a good one; a clock that is more than 64 epochs behind after the loss; or a ledger
+with a single witness, which has nobody to ask.
+
 ### Whom you trust
 
 The witnesses are fixed, and whoever wrote the genesis document chose them. If a
@@ -283,8 +342,11 @@ of the protocol.
 
 `names/<ledger>/` in the state directory; `src/names/store.rs` describes it. A vote
 is on the disk before it is sent. If that fails, the witness stops. **Never restore
-an old copy of the directory of a witness, and never start one again with an empty
-one.** It would not know what it has signed.
+an old copy of the directory of a witness.** It would not know what it has signed
+since, and nothing here can notice that. If the directory is lost, or `votes.json` in
+it, start the witness as it is: it is [silent at first](#the-first-start-of-a-witness).
+If its blocks are damaged, the daemon does not start as a witness and says which file
+it is; then delete the directory `witness` and start again.
 
 If a witness signs two things for the same epoch, the other witnesses that see it
 keep both statements with their signatures in `evidence/`: one file for each
@@ -308,8 +370,10 @@ itself.
 - "As of" is the time by the clocks of the witnesses, and the gateway compares it
   with the clock of this computer. A clock here that is slow makes an old answer
   look fresh.
-- **A directory of a witness that was deleted is not noticed.** The witness begins
-  anew, without a warning. Only the epoch it starts in is safe.
+- An old copy of the directory of a witness is not noticed. Only the epoch it
+  starts in is safe.
+- With up to five witnesses, one that lost its store comes back only when every
+  other one is there. `names status` does not say which of them it has heard.
 - Nobody is told anything: not of an offer, a recovery, a change that waits or a
   name that expires. `names offers` and `names show` answer when they are asked.
   There is no command for all recoveries or renewals of a key.
