@@ -2174,6 +2174,18 @@ class Workflow(unittest.TestCase):
             self.assertIn(f"name: exp-dualrun-{number}-{name}", self.steps[index + 2])
         self.assertNotIn("download-artifact", self.text)
 
+    def test_the_last_step_checks_every_selected_phase(self):
+        last = self.steps[-1]
+        self.assertIn("name: Every selected phase did its work", last)
+        self.assertIn("name: exp-dualrun-experiment", self.steps[-2])            # after the last upload
+        self.assertIn("if: ${{ !cancelled() }}", last)
+        self.assertRegex(last, r"timeout-minutes: \d+")
+        self.assertIn('python3 -I "$DR_CI/outcome.py"', last)
+        self.assertNotIn("|| true", last)
+        # What it reads is still there: the clean-up step removes these three folders of $WORK, never out.
+        removed = re.search(r"sudo rm -rf (.*?) \|\|", self.step_with("name: Remove the medium and the disks")).group(1)
+        self.assertEqual(removed.split(), ['"$WORK/media"', '"$WORK/vm"', '"$WORK/store"'])
+
     def test_phase_conditions(self):
         import experiment
         for name in experiment.PHASES:

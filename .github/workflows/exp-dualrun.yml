@@ -48,10 +48,12 @@
 # The medium and the installed disk stay on the runner's temporary disk and
 # die with it: never committed, never cached, never an artifact. Artifacts
 # hold what TUR's own scripts wrote (ci/artifact-guard.py removes anything
-# else, and runs before every upload). The jobs are green when the harness
-# ran: a refusal, a failed start or a negative result is a finding in the
-# results, not a failed job. A phase step that fails is a harness failure;
-# the later phases and every upload still run.
+# else, and runs before every upload). A phase's step is green when the
+# harness ran: a refusal, a failed start or a negative result is a finding in
+# the results. A phase step that fails is a harness failure; the later phases
+# and every upload still run. The run as a whole is green only if every
+# selected phase also did its work: the last step, after the last upload,
+# fails when one is missing, was refused or did not run (ci/outcome.py).
 name: exp-dualrun
 
 on:
@@ -905,3 +907,14 @@ jobs:
           path: ${{ env.WORK }}/out/
           if-no-files-found: warn
           overwrite: true
+
+      # After the last upload, so that a red run has lost no evidence. Red when a selected phase is missing
+      # from results.json or did not do its work (ci/outcome.py; report 5.24: run 48697718409 was green with
+      # three of its eight phases unmeasured). A negative finding of a phase that ran leaves it green. $WORK
+      # and $PHASES_SELECTED can be unset (a run stopped in its first steps); that is reported too, as red.
+      - name: Every selected phase did its work
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          python3 -I "$DR_CI/outcome.py" --results "${WORK:-}/out/results.json" \
+            --selected "${PHASES_SELECTED:-}" --summary "$GITHUB_STEP_SUMMARY"

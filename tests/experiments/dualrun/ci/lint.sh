@@ -28,7 +28,7 @@ done < <(find "$here" -type f ! -name '*.pyc' ! -path '*/__pycache__/*')
 
 echo "== unit tests (the watchdog's decision, the medium comparison, the heartbeat, the targeted cleanup,"
 echo "   the phased run end to end with stand-ins for QEMU, the launcher and GitHub)"
-for t in test_ntfs test_watchdog test_heartbeat test_cleanup test_phases; do
+for t in test_ntfs test_watchdog test_heartbeat test_cleanup test_outcome test_phases; do
   python3 -B "$here/ci/$t.py"
 done
 
