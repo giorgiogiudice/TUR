@@ -28,6 +28,7 @@
 //! * [`blobstore`]: where blobs are kept, and which of them.
 //! * [`site`]: sites, their keys, signed versions, withdrawals and names.
 //! * [`package`]: a whole site in a directory, to carry on any medium.
+//! * [`exchange`]: what nodes say to each other about blobs and sites.
 //! * [`settings`]: the settings, all of which start switched off.
 //! * [`node`]: the node itself, which joins all of the above.
 //! * [`files`]: how state files are read and written.
@@ -103,6 +104,7 @@ pub mod codes;
 pub mod content;
 pub mod encoding;
 pub mod envelope;
+pub mod exchange;
 pub mod files;
 pub mod identity;
 mod keys;

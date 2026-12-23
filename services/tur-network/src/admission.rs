@@ -2,13 +2,22 @@
 
 //! The gate: who may open which protocol.
 //!
-//! | The other node | `tur/pair/1` | `tur/ping/1`, `tur/addr/1` | `tur/msg/1` |
+//! | Protocol | unknown node | trusted node | revoked node |
 //! |---|---|---|---|
-//! | unknown | while an invitation is open | no | no |
-//! | trusted | while an invitation is open | with `connect` | with `connect` and `message` |
-//! | revoked | no | no | no |
+//! | `tur/pair/1` | while an invitation is open | while an invitation is open | no |
+//! | `tur/ping/1`, `tur/addr/1`, `tur/site/1` | no | with `connect` | no |
+//! | `tur/msg/1` | no | with `connect` and `message` | no |
+//! | `tur/blob/1` | no | with `connect` and `blob-fetch` | no |
+//! | `tur/host/1` | no | with `connect` and `blob-store` | no |
 //!
 //! Every other protocol is refused to everybody.
+//!
+//! `tur/site/1` needs no more than `connect`, because a publisher that may
+//! only store here has to be able to announce a new version or a withdrawal,
+//! and both prove themselves by their signatures. What can be asked for there
+//! is answered to nodes with `blob-fetch` only; to every other node the
+//! answer is that nothing is known. Whether hosting is switched on, and how
+//! much space is left, is decided for each offer.
 //!
 //! A trusted node may pair again while an invitation is open. Without that, a
 //! pairing whose last answer was lost could never be repaired: this side
@@ -60,7 +69,11 @@ pub fn decide(
     }
     let needed = match protocol {
         Some(Protocol::Message) => Ability::Message,
-        Some(Protocol::Ping | Protocol::Address | Protocol::Pair) => Ability::Connect,
+        Some(Protocol::Blob) => Ability::BlobFetch,
+        Some(Protocol::Host) => Ability::BlobStore,
+        Some(Protocol::Ping | Protocol::Address | Protocol::Site | Protocol::Pair) => {
+            Ability::Connect
+        }
         None => return Admission::Refuse(NetworkCode::ProtocolUnknown),
     };
     if trust.allows(remote, Ability::Connect, now) && trust.allows(remote, needed, now) {
@@ -216,6 +229,7 @@ mod tests {
             abilities: abilities.to_vec(),
             added_at: NOW,
             revoked_at: None,
+            domain: None,
         };
         store.add(entry).expect("added");
         store
@@ -238,7 +252,7 @@ mod tests {
     const MISSING: Admission = Admission::Refuse(NetworkCode::AbilityMissing);
     const NO_INVITATION: Admission = Admission::Refuse(NetworkCode::InvitationNone);
 
-    // Each row below is in the order pair, msg, ping, addr.
+    // Each row below is in the order pair, msg, ping, addr, blob, site, host.
 
     #[test]
     fn the_order_of_the_rows() {
@@ -247,6 +261,9 @@ mod tests {
             Protocol::Message,
             Protocol::Ping,
             Protocol::Address,
+            Protocol::Blob,
+            Protocol::Site,
+            Protocol::Host,
         ];
         assert_eq!(Protocol::all(), order);
     }
@@ -254,29 +271,36 @@ mod tests {
     #[test]
     fn an_unknown_node_may_pair_while_an_invitation_is_open() {
         let trust = trust(&[Ability::Connect]);
-        assert_eq!(ask(2, &trust, true), [ADMIT, UNKNOWN, UNKNOWN, UNKNOWN]);
-        assert_eq!(
-            ask(2, &trust, false),
-            [NO_INVITATION, UNKNOWN, UNKNOWN, UNKNOWN]
-        );
+        let mut expected = [UNKNOWN; 7];
+        expected[0] = ADMIT;
+        assert_eq!(ask(2, &trust, true), expected);
+        expected[0] = NO_INVITATION;
+        assert_eq!(ask(2, &trust, false), expected);
     }
 
     #[test]
     fn a_trusted_node_may_do_what_its_abilities_say() {
-        let full = trust(&[Ability::Connect, Ability::Message]);
-        assert_eq!(ask(1, &full, false), [NO_INVITATION, ADMIT, ADMIT, ADMIT]);
-        assert_eq!(ask(1, &full, true), [ADMIT, ADMIT, ADMIT, ADMIT]);
+        let usual = trust(&[Ability::Connect, Ability::Message]);
+        assert_eq!(
+            ask(1, &usual, false),
+            [NO_INVITATION, ADMIT, ADMIT, ADMIT, MISSING, ADMIT, MISSING]
+        );
+        let full = trust(Ability::all());
+        assert_eq!(ask(1, &full, true), [ADMIT; 7]);
         let connect = trust(&[Ability::Connect]);
         assert_eq!(
             ask(1, &connect, false),
-            [NO_INVITATION, MISSING, ADMIT, ADMIT]
+            [NO_INVITATION, MISSING, ADMIT, ADMIT, MISSING, ADMIT, MISSING]
         );
+        let fetch = trust(&[Ability::Connect, Ability::BlobFetch]);
+        assert_eq!(ask(1, &fetch, false)[4..], [ADMIT, ADMIT, MISSING]);
+        let store = trust(&[Ability::Connect, Ability::BlobStore]);
+        assert_eq!(ask(1, &store, false)[4..], [MISSING, ADMIT, ADMIT]);
         // Everything needs connect.
-        let message = trust(&[Ability::Message]);
-        assert_eq!(
-            ask(1, &message, false),
-            [NO_INVITATION, MISSING, MISSING, MISSING]
-        );
+        let rest = trust(&[Ability::Message, Ability::BlobFetch, Ability::BlobStore]);
+        let mut expected = [MISSING; 7];
+        expected[0] = NO_INVITATION;
+        assert_eq!(ask(1, &rest, false), expected);
     }
 
     #[test]
@@ -284,7 +308,7 @@ mod tests {
         let mut trust = trust(Ability::all());
         trust.revoke(&node(1), NOW).expect("revoked");
         for open in [true, false] {
-            assert_eq!(ask(1, &trust, open), [REVOKED; 4]);
+            assert_eq!(ask(1, &trust, open), [REVOKED; 7]);
         }
         let other = decide(&node(1), "tur/other/1", &trust, true, NOW);
         assert_eq!(other, REVOKED);
