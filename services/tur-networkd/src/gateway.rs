@@ -64,11 +64,11 @@
 //!
 //! # Why no HTTP library
 //!
-//! hyper is in the dependency tree because of iroh, but only its client is
-//! compiled. Using it as a server would mean a dependency of this crate with
-//! further features, and the rules above would still have to be written on top
-//! of it: hyper accepts targets, repeated lines and host names that are
-//! refused here. What is needed is one kind of request without a body, up to
+//! hyper is in the dependency tree because of iroh, and its server part because
+//! of the relay that the tests start. Using that here would mean a dependency
+//! of this crate that the daemon does not have yet, and the rules above would
+//! still have to be written on top of it: hyper accepts targets, repeated lines
+//! and host names that are refused here. What is needed is one kind of request without a body, up to
 //! 8 KiB. That is small enough to be read in one piece (`parse`) and to be
 //! tested line by line, and everything that is not expected is refused.
 //!

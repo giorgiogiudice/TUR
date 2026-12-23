@@ -22,10 +22,10 @@
 //! [`crate::gateway`]. `StateFile` is never taken apart: it is passed to
 //! `NodeState::save` as it is, so a new kind of file needs no change; only the
 //! site book has a second way to the disk, `files::write_atomic` in
-//! [`crate::sites::save_book`]. Also used elsewhere: `wire::{Open, FrameDecoder, encode_frame, encode_body,
-//! decode_body}` in [`crate::links`], `record::AddrHint` in
-//! [`crate::address`], and `Node::{handle, state, link, stream_count, id,
-//! store, replication}` in [`crate::daemon`].
+//! [`crate::sites::save_book`]. Also used elsewhere: `wire::{Open,
+//! FrameDecoder, encode_frame, encode_body, decode_body}` in [`crate::links`],
+//! `record::AddrHint` in [`crate::address`], and `Node::{handle, state, link,
+//! stream_count, id, wrong_blobs, store, replication}` in [`crate::daemon`].
 
 use std::fs;
 use std::path::Path;

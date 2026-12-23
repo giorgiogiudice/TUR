@@ -556,8 +556,11 @@ impl Daemon {
     /// Opens or closes the network socket, so that there is one exactly when
     /// the settings say so.
     async fn apply_transport(&mut self) -> Result<(), Failure> {
-        let settings = &self.node.state().settings;
-        let wanted = settings.enabled && settings.listen;
+        // Copied, because nothing of the node may be borrowed while this waits.
+        let (wanted, relays) = {
+            let settings = &self.node.state().settings;
+            (settings.enabled && settings.listen, settings.relays.clone())
+        };
         if !wanted {
             self.bind_failure = None;
             self.next_bind = None;
@@ -567,7 +570,6 @@ impl Daemon {
         if self.transport.is_some() {
             return Ok(());
         }
-        let relays = settings.relays.clone();
         let generation = self.next_number();
         let key = self.key.clone();
         let bound =

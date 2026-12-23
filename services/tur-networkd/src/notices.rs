@@ -346,6 +346,7 @@ mod tests {
         assert_eq!(published.data["node"], peer.to_string());
         assert_eq!(published.data["code"], NetworkCode::PeerRevoked.as_str());
     }
+
     #[test]
     fn what_a_person_must_not_miss_is_published() {
         let peer = NodeId::from_bytes([1; 32]);
