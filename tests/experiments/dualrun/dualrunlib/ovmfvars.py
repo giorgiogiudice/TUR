@@ -97,6 +97,16 @@ def set_variable(data: bytearray, name: str, value: bytes, guid: uuid.UUID = GLO
     data[offset:offset + total] = head + encoded + value
 
 
+def delete_variable(data: bytearray, name: str, guid: uuid.UUID = GLOBAL) -> bool:
+    """Mark a variable deleted, as the firmware does. Returns whether there was one."""
+    found = False
+    for old in variables(data):
+        if old["valid"] and old["name"] == name and old["guid"] == guid:
+            data[old["offset"] + 2] &= VAR_DELETED
+            found = True
+    return found
+
+
 def load_option(description: str, part_number: int, part_guid: str, first_lba: int, sectors: int,
                 file_path: str = BOOTMGFW) -> bytes:
     """An EFI load option: HD(partition, GPT, GUID)/File(path)."""

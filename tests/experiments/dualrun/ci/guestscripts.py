@@ -104,6 +104,34 @@ $crash = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
 @{ boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o'); now=(Get-Date).ToUniversalTime().ToString('o'); events=$events; restarts_after_stop_error=$crash.AutoReboot; minidumps=@(Get-ChildItem C:\Windows\Minidump -File).Count; memory_dump=(Test-Path C:\Windows\MEMORY.DMP) } | ConvertTo-Json -Depth 4 -Compress
 '''
 
+# Whether this start is a resume, in a second or two (FACTS takes half a minute; the resume matrix asks this twice per
+# attempt): Windows' boot time, its clock, and the newest boot types it logged, newest record first.
+BOOT_NOW = r'''
+$ErrorActionPreference = 'SilentlyContinue'
+$types = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Boot'; Id=27} -MaxEvents 6 | ForEach-Object {
+  $m = [regex]::Match("$($_.Message)", '0x[0-9A-Fa-f]+')
+  @{ t=$_.TimeCreated.ToUniversalTime().ToString('o'); type=$m.Value.ToLower() } })
+@{ boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o'); now=(Get-Date).ToUniversalTime().ToString('o'); boot_types=$types } | ConvertTo-Json -Depth 3 -Compress
+'''
+
+# Hibernation on with a full-size file, Fast Startup OFF: every `shutdown /s`, and the power button too, is then a
+# full shutdown, so that every start of the matrix that is not a resume is a cold one.
+MATRIX_SETUP = r'''
+$power = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+"HiberbootEnabled before=" + (Get-ItemProperty $power).HiberbootEnabled
+powercfg /h on 2>&1; "exit=$LASTEXITCODE"
+powercfg /h /type full 2>&1; "exit=$LASTEXITCODE"
+Set-ItemProperty $power HiberbootEnabled 0
+"HiberbootEnabled=" + (Get-ItemProperty $power).HiberbootEnabled
+"HibernateEnabled=" + (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power').HibernateEnabled
+'''
+
+# What TUR's own agent wrote about itself (guest/agent.ps1): its starts, the serial port, why it stopped.
+AGENT_LOG = r'''
+(Get-Content C:\dualrun\agent.log -Tail 40 -ErrorAction SilentlyContinue) -join "`n"
+'''
+
+
 def end_request(command: str) -> str:
     """A request to end the start (`shutdown /s /t 0` and the like), keeping what the command printed and
     its exit code: the first line of the answer is `exit=N`, the rest is the command's own output. Run

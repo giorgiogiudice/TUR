@@ -227,6 +227,7 @@ class Heartbeat:
         self.check_run_id = check_run_id
         self.doing = "starting"
         self.screen = ""
+        self.progress = ""                      # one line kept at the head of the check run (the matrix's outcomes)
         # The earlier phases' lines (already redacted when written; redacted again, they may come from a file).
         self.history: list[str] = [self.redact(str(line)) for line in list(history or [])][-CARRY_LINES:]
         self.alarm = ""                         # the newest kernel line that names a cause, since this phase began
@@ -458,7 +459,8 @@ class Heartbeat:
             return
         output = {"title": (("KERNEL: " + self.alarm[:60] + " | ") if self.alarm else "") + self.history[-1][:200],
                   "summary": "Latest first line is the title. Written by ci/heartbeat.py; times are UTC.\n\n"
-                             + f"Host: {self.redact(self.host)}\n\n```text\n"
+                             + f"Host: {self.redact(self.host)}\n\n"
+                             + (f"{self.redact(self.progress)[:600]}\n\n" if self.progress else "") + "```text\n"
                              + "\n".join(self.history[-SUMMARY_LINES:]) + "\n```\n"}
         self.api_calls += 1
         try:
