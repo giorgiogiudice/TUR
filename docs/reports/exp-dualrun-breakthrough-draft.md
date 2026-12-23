@@ -4,18 +4,19 @@
 A proposal for the owner, not part of the site. **The owner decides whether
 it goes on the page at all.** Nothing below is published until then.
 
-What the result is: in four CI runs (48592965021, 48619184277,
-48649937193 and 48674813843, 10 and 11 December 2026), a Windows 11
+What the result is: in five CI runs (48592965021, 48619184277,
+48649937193, 48674813843 and 48697718409, 10 and 11 December 2026), a Windows 11
 installed on one virtual machine configuration (standing in for a PC) was
 started from the same disk as TUR's guest, through TUR's view of the disk
 with TUR's own partition hidden, and then started by itself again: sixteen
-round trips in all, fifteen of them the plan registered before measuring
-(run three times), with no repair in either direction and with Windows'
+round trips in all, in the first four runs, fifteen of them the plan
+registered before measuring (run three times), with no repair in either direction and with Windows'
 own checks clean. The check-list refused a real Fast Startup shutdown and
 a real hibernation. The third run found a risk: Windows moved TUR's own
 boot entry from first to third in the virtual PC's firmware. The fourth
 tested a remedy, which held for five round trips, and found a new open
-point.
+point. The fifth, meant to explain that point, made no round trip and
+answered only half its question.
 
 What it is not: **a virtual-machine result** (both "PC" and guest are
 QEMU/KVM virtual machines on a CI runner; nothing was run on a real
@@ -25,14 +26,15 @@ grace, in every start), so it says nothing about activation; a Windows
 **not new as an idea**: starting an installed Windows from its real disk
 in a virtual machine has been done for years (VMware Fusion and Parallels
 with Boot Camp partitions, VirtualBox's raw disks, physical disks given to
-QEMU/KVM). What is new is narrower: the safety checks around it, measured.
+QEMU/KVM). What TUR adds is narrower: the safety checks around it,
+measured. No claim is made that those are new either.
 
 Placement, if the owner wants it: a dated section like "Re-hosting", after
 it and before "5. A system that heals itself", with no row in the table at
 the top (it is not one of the five bets; it serves "Every application, one
 desktop"). Every number is from runs 48592965021, 48619184277,
-48649937193 and 48674813843 and [the report](exp-dualrun-1.md), sections
-"Prior art", 5.12 to 5.22.
+48649937193, 48674813843 and 48697718409 and
+[the report](exp-dualrun-1.md), sections "Prior art", 5.12 to 5.25.
 
 ---
 
@@ -73,15 +75,18 @@ on a CI server:
   "PC"; drive letters and labels the same on both sides; TUR's partition
   byte for byte unchanged after every session; Windows wrote nothing
   outside its own partitions in any session where that was counted. In the
-  third and fourth runs the screen was also read about every five seconds
+  third, fourth and fifth runs the screen was also read about every five seconds
   from the beginning of every start: no sample showed a repair or recovery
   screen.
 - **The boot partition, checked after every start**: Windows changes the
   same three boot files on every start, guest or not, and nothing else.
 - **The check-list said no when it must.** After a real Fast Startup
   shutdown and after a real hibernation it refused, by two independent
-  signs (the hibernation in three runs, the Fast Startup shutdown in the
-  two runs where Windows completed one). Started anyway on a throw-away layer,
+  signs (the hibernation in four runs, the Fast Startup shutdown in the
+  three runs where Windows completed one). In the fifth run it also said no
+  once when it should not have: Windows had shut down cleanly after a failed
+  resume, and the check did not know the mark Windows leaves then. That is
+  corrected, and the correction has not yet been run against Windows. Started anyway on a throw-away layer,
   Windows discarded its saved session, which is exactly what the refusal
   prevents; because the layer was thrown away, Windows then resumed its
   saved session by itself as if nothing had happened.
@@ -111,9 +116,16 @@ virtual PC going through that stand-in entry, Windows' Fast Startup
 shutdown never finished, and Windows resumed from hibernation but then
 stalled. In the two earlier runs, where the PC started through Windows'
 own entry, both worked. But the fourth run also ran on a different kind
-of server processor, so the entry and the server cannot be told apart
-yet; the next run is designed to separate them. Until then the remedy is
-not recommended.
+of server processor, so the entry and the server could not be told apart.
+
+The fifth run was designed to separate them and did so only in part. On the
+earlier kind of processor, with the stand-in entry first, the Fast Startup
+shutdown and the start after it worked, but the resume from hibernation
+stalled again. The other half, the same steps with Windows' own entry first,
+did not run, because of the wrong refusal described above. So resuming from
+hibernation has failed in both runs with the stand-in entry first and worked
+in both runs with Windows' own; that is too few to name a cause. The run
+will be repeated. Until then the remedy is not recommended.
 
 **Limits, plainly.**
 
@@ -127,8 +139,8 @@ not recommended.
 - Without the remedy, starting Windows inside TUR changed which system the
   virtual PC started by default; with it, it did not, once, in virtual
   machines.
-- The Fast Startup and hibernation failures of the fourth run are not
-  explained (see above).
+- The Fast Startup failure of the fourth run and the hibernation failures
+  of the fourth and fifth are not explained (see above).
 - After a resume from hibernation in the third run, Windows was locked and
   refused to shut down when asked, and it did not obey the power button
   either; it had to be powered off. No guest session had touched the disk
@@ -140,7 +152,7 @@ not recommended.
 - Not in TUR's image, and not offered to anyone, before the legal review
   and before it has passed on real hardware.
 
-**Next.** Separate the cause of the Fast Startup and hibernation failures,
-then test the remedy with an entry that does not point at Windows' own
+**Next.** Repeat the run that separates the cause of the Fast Startup and
+hibernation failures, then test the remedy with an entry that does not point at Windows' own
 file, then injected faults, keeping and undoing protected sessions, and
 the owner's own PC.
