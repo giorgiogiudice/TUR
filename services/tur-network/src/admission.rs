@@ -290,7 +290,15 @@ mod tests {
         let connect = trust(&[Ability::Connect]);
         assert_eq!(
             ask(1, &connect, false),
-            [NO_INVITATION, MISSING, ADMIT, ADMIT, MISSING, ADMIT, MISSING]
+            [
+                NO_INVITATION,
+                MISSING,
+                ADMIT,
+                ADMIT,
+                MISSING,
+                ADMIT,
+                MISSING
+            ]
         );
         let fetch = trust(&[Ability::Connect, Ability::BlobFetch]);
         assert_eq!(ask(1, &fetch, false)[4..], [ADMIT, ADMIT, MISSING]);

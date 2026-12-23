@@ -203,12 +203,7 @@ impl Node {
         })
     }
 
-    fn count_verified(
-        &self,
-        status: &ReplicationStatus,
-        root: Option<ContentId>,
-        now: u64,
-    ) -> u8 {
+    fn count_verified(&self, status: &ReplicationStatus, root: Option<ContentId>, now: u64) -> u8 {
         root.map_or(0, |root| status.verified(&root, now, &self.domains()))
     }
 
@@ -593,9 +588,8 @@ impl Node {
             let Some(line) = self.work.lines.get(&peer) else {
                 continue;
             };
-            let late = |since_ms: u64, patience_ms: u64| {
-                now_ms.saturating_sub(since_ms) >= patience_ms
-            };
+            let late =
+                |since_ms: u64, patience_ms: u64| now_ms.saturating_sub(since_ms) >= patience_ms;
             let no_blob =
                 !line.blob_waiting.is_empty() && late(line.blob_since_ms, BLOB_PATIENCE_MS);
             let no_copy = line
@@ -880,12 +874,8 @@ impl Node {
     /// Everybody who is to hear of a new version or a withdrawal: the hosts
     /// of the site, and the nodes that have asked for it.
     fn audience(&self, site: &SiteId, except: Option<NodeId>) -> BTreeSet<NodeId> {
-        let mut nodes: BTreeSet<NodeId> = self
-            .work
-            .interested
-            .get(site)
-            .cloned()
-            .unwrap_or_default();
+        let mut nodes: BTreeSet<NodeId> =
+            self.work.interested.get(site).cloned().unwrap_or_default();
         if let Some(status) = self.state.replication.get(site) {
             nodes.extend(status.hosts().map(|(node, _)| *node));
         }
@@ -1106,7 +1096,12 @@ impl Node {
         if !confirmed {
             return;
         }
-        let Some(target) = self.work.fetches.remove(&key).and_then(|fetch| fetch.target) else {
+        let Some(target) = self
+            .work
+            .fetches
+            .remove(&key)
+            .and_then(|fetch| fetch.target)
+        else {
             return;
         };
         let now = now_ms / 1000;
@@ -1555,9 +1550,9 @@ impl Node {
             .state
             .pins
             .iter()
-            .filter(|pin| {
-                matches!(&pin.reason, PinReason::Hosted { for_peer, .. } if for_peer == peer)
-            })
+            .filter(
+                |pin| matches!(&pin.reason, PinReason::Hosted { for_peer, .. } if for_peer == peer),
+            )
             .count();
         let room = self.room(&(site, Purpose::Host(*peer)), peer)?;
         if bytes > room || (present.is_none() && count >= MAX_SITES_PER_PEER) {

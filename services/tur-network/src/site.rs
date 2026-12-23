@@ -1019,10 +1019,7 @@ mod tests {
         // A part of it is a chain as well, but one with a gap is not.
         assert!(verify_chain(&chain[1..3], NOW).is_ok());
         let gap = [chain[0].clone(), chain[2].clone()];
-        assert_eq!(
-            code(verify_chain(&gap, NOW)),
-            NetworkCode::SiteChainBroken
-        );
+        assert_eq!(code(verify_chain(&gap, NOW)), NetworkCode::SiteChainBroken);
         // Another first version, and the rest does not fit.
         let other = sign_version(&site_secret(1), None, root("other"), "", NOW);
         let forged = [other.expect("signed").0, chain[1].clone()];

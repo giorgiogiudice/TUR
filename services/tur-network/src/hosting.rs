@@ -167,12 +167,7 @@ impl ReplicationStatus {
 
     /// The number of verified copies of this version. `domains` has the
     /// failure domains the person has noted.
-    pub fn verified(
-        &self,
-        root: &ContentId,
-        now: u64,
-        domains: &BTreeMap<NodeId, String>,
-    ) -> u8 {
+    pub fn verified(&self, root: &ContentId, now: u64, domains: &BTreeMap<NodeId, String>) -> u8 {
         let places: BTreeSet<Place> = self
             .hosts
             .iter()
@@ -611,7 +606,10 @@ mod tests {
         let home = BTreeMap::from([(node(1), "home".to_owned()), (node(2), "home".to_owned())]);
         assert_eq!(offers(&status(2), NOW, &all, &home), [node(1), node(3)]);
         // Nobody else is left: a second copy in the same place.
-        assert_eq!(offers(&status(3), NOW, &all, &home), [node(1), node(3), node(2)]);
+        assert_eq!(
+            offers(&status(3), NOW, &all, &home),
+            [node(1), node(3), node(2)]
+        );
         assert_eq!(offers(&status(1), NOW, &all, &home), [node(1)]);
 
         // One that is asked already, and one that refused.
@@ -635,7 +633,10 @@ mod tests {
         status.stored(node(1), root(), NOW);
         assert_eq!(offers(&status, NOW, &all, &none), Vec::new());
         // One that has not been seen for a day is not relied on.
-        assert_eq!(offers(&status, NOW + AUDIT_FRESH, &all[1..], &none), [node(2)]);
+        assert_eq!(
+            offers(&status, NOW + AUDIT_FRESH, &all[1..], &none),
+            [node(2)]
+        );
 
         assert!(!status.failed(&node(1), false, NOW));
         assert!(!status.failed(&node(1), false, NOW));
@@ -687,8 +688,7 @@ mod tests {
     #[test]
     fn a_challenge_is_drawn_from_everything() {
         let site = site_secret(1).site_id();
-        let blobs: BTreeSet<ContentId> =
-            (0u8..50).map(|number| ContentId::of(&[number])).collect();
+        let blobs: BTreeSet<ContentId> = (0u8..50).map(|number| ContentId::of(&[number])).collect();
         let draw = |random: u8, host: u8| {
             draw_challenge(&[random; 32], &site, &node(host), &blobs).expect("drawn")
         };

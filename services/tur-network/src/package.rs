@@ -22,8 +22,7 @@ use crate::blobstore::{BlobStore, DirStore, Pin, PinReason, Pins, Walk};
 use crate::codes::{NetworkCode, NetworkError};
 use crate::envelope::Envelope;
 use crate::files::{
-    check_header, create_private_directory, from_document, read_optional, to_document,
-    write_atomic,
+    check_header, create_private_directory, from_document, read_optional, to_document, write_atomic,
 };
 use crate::site::{SiteBook, SiteId, SiteRecord, verify_chain};
 
@@ -288,10 +287,7 @@ mod tests {
             &site_secret(2).site_id(),
             &scratch.path().join("b"),
         );
-        assert_eq!(
-            unknown.expect_err("refused").code,
-            NetworkCode::SiteUnknown
-        );
+        assert_eq!(unknown.expect_err("refused").code, NetworkCode::SiteUnknown);
     }
 
     #[test]
@@ -332,7 +328,10 @@ mod tests {
         let mut newer = book.clone();
         let mut pins = Pins::default();
         let result = import(scratch.path(), &mut target, &mut newer, &mut pins, NOW);
-        assert_eq!(result.expect_err("refused").code, NetworkCode::SiteRecordOld);
+        assert_eq!(
+            result.expect_err("refused").code,
+            NetworkCode::SiteRecordOld
+        );
         assert_eq!(newer, book);
     }
 }

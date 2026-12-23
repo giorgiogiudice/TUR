@@ -419,7 +419,9 @@ impl Walk {
 
     fn add(&mut self, store: &dyn BlobStore, root: &ContentId) -> Result<(), NetworkError> {
         self.ids.insert(*root);
-        let tree = store.get(root)?.map(|bytes| TreeManifest::from_bytes(&bytes));
+        let tree = store
+            .get(root)?
+            .map(|bytes| TreeManifest::from_bytes(&bytes));
         let Some(Ok(tree)) = tree else {
             self.unreadable.insert(*root);
             return Ok(());
@@ -427,7 +429,9 @@ impl Walk {
         let files: BTreeSet<ContentId> = tree.entries.iter().map(|entry| entry.file).collect();
         for file in files {
             self.ids.insert(file);
-            let manifest = store.get(&file)?.map(|bytes| FileManifest::from_bytes(&bytes));
+            let manifest = store
+                .get(&file)?
+                .map(|bytes| FileManifest::from_bytes(&bytes));
             match manifest {
                 Some(Ok(manifest)) => self.ids.extend(manifest.chunks),
                 _ => {
@@ -514,9 +518,10 @@ impl Pins {
     ///
     /// [`NetworkCode::StateUnreadable`].
     pub fn walk_hosted(&self, store: &dyn BlobStore, peer: &NodeId) -> Result<Walk, NetworkError> {
-        self.walk_where(store, |pin| {
-            matches!(pin.reason, PinReason::Hosted { for_peer, .. } if for_peer == *peer)
-        })
+        self.walk_where(
+            store,
+            |pin| matches!(pin.reason, PinReason::Hosted { for_peer, .. } if for_peer == *peer),
+        )
     }
 
     fn walk_where(

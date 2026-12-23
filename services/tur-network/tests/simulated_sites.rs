@@ -46,7 +46,9 @@ fn files(text: &str) -> Files {
         .map(|index| ((index / CHUNK_SIZE) ^ (index % 253)) as u8)
         .collect();
     large[..text.len()].copy_from_slice(text.as_bytes());
-    let two: Vec<u8> = (0..2 * CHUNK_SIZE).map(|index| (index / 1024) as u8).collect();
+    let two: Vec<u8> = (0..2 * CHUNK_SIZE)
+        .map(|index| (index / 1024) as u8)
+        .collect();
     vec![
         ("empty.txt".to_owned(), Vec::new()),
         ("large.bin".to_owned(), large),
@@ -548,10 +550,7 @@ fn a_publisher_that_contradicts_itself_is_reported() {
     assert_eq!(other.seq, record.seq);
     open(&mut network, b, a, 9001, Protocol::Site);
     let announce = SiteRequest::Announce { record: envelope };
-    assert_eq!(
-        say(&mut network, b, 9001, &announce),
-        Vec::<Vec<u8>>::new()
-    );
+    assert_eq!(say(&mut network, b, 9001, &announce), Vec::<Vec<u8>>::new());
     let notice = Notice::Equivocation {
         site: site(),
         seq: 1,
@@ -626,7 +625,10 @@ fn a_node_gives_out_only_what_its_pins_reach() {
     network.pair(a, Role::Peer, c, Role::Peer);
     let stranger = network.add(4, true);
     let record = publish_on(&mut network, a, "x");
-    let private = network.store(a).put(b"not part of any site").expect("stored");
+    let private = network
+        .store(a)
+        .put(b"not part of any site")
+        .expect("stored");
 
     open(&mut network, a, b, 9001, Protocol::Blob);
     let answers = say(&mut network, a, 9001, &BlobRequest::Want { id: private });

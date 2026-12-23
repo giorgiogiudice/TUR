@@ -308,10 +308,7 @@ fn a_site_is_published_carried_and_read_elsewhere() {
     assert_eq!(text(&first, "title"), "Our bees");
     assert_eq!(scratch.ok(&["site", "cat", "bees", "img/bee.txt"]), "bzz");
     assert_eq!(scratch.ok(&["site", "cat", "bees", "empty.txt"]), "");
-    scratch.refused(
-        &["site", "cat", "bees", "../sites"],
-        "TUR-NETWORK-SITE-018",
-    );
+    scratch.refused(&["site", "cat", "bees", "../sites"], "TUR-NETWORK-SITE-018");
 
     std::fs::write(pages.join("index.html"), "<h1>More bees</h1>\n").expect("written");
     let second = scratch.json(&publish);
