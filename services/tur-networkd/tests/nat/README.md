@@ -53,8 +53,13 @@ logs again:
   over TCP, without data, and 66 UDP packets that ask for the own address. So
   no message went through the relay.
 
-The harness measures all of this itself since then, and P5b is new. **No run
-has shown yet that the changed harness works.**
+The harness measures all of this itself since then, and P5b was new after that
+run. Run 51227722689 (commit `6309266`) had that harness and was green: every
+phase of that time ran, and every assertion held.
+
+**Since then the harness has changed again**: pairing has the step in which a
+person compares the digits, and P2b and P9 are new. No run has shown yet that
+these parts work.
 
 ## Run it
 
@@ -67,7 +72,7 @@ By hand: workflow `exp-network`, scope `nat`. The results are in the artifact
 | `relay.rs` | the relay, `tur-test-relay`, built only with the feature `nat-test` |
 
 The daemon is built without any feature, so it is the program people get. The
-harness uses only its commands (`invite`, `join`, `send`, `status`, …). The
+harness uses only its commands (`invite`, `join`, `confirm`, `site`, …). The
 relay has a certificate of its own, which the daemon is given with `--relay-ca`;
 the check of certificates is never off.
 
@@ -110,13 +115,24 @@ whether it did.
 | P0 | the network is built | the routers behave as in the table; nobody has another way out |
 | P1 | relay and four daemons start | each has the relay, and learned its outside address from it |
 | P2 | n1 and n2 pair | 3 messages each way, sent at once, arrive exactly once |
+| P2b | n4 uses a ticket of n1, and n1 rejects it | both are told; nobody trusts the other; the same ticket does not work again; no connection stays |
 | P3 | direct path, three times | within 30 s both sides report it; 20 messages each way go from router to router in the capture |
 | P4 | the relay is killed | 20 messages each way over more than 30 s arrive, on the same connection; from the relay's address come only refusals of the kernel, and no data goes to it over TCP |
 | P5 | n1 and n3 pair | messages arrive exactly once; both sides report the path the capture shows |
 | P5b | n1 and n4 pair as nodes of one person | n4 gets no peer and no address record but n1's; it refuses to send n2 a message; no packet goes between their routers |
+| P9 | n1 publishes a site of about 2 MiB; n2 fetches it over the direct path and n3 through the relay | the gateway of each serves every file with the right bytes, and nothing under another name; in the capture the site went from router to router for n2 and through the relay for n3; no stream was given up |
 | P6 | n2 is killed and started again | the 3 messages sent meanwhile arrive exactly once, in order |
 | P7 | r2 gets another address | nothing; it is measured whether and when messages arrive again |
 | P8 | silence | every packet has two ends in the test, or comes from one and cannot leave the link; no router saw a packet for elsewhere; no message of the whole run is lost or repeated |
+
+**Every pairing** does what two people do: the driver reads the six digits on
+both computers, compares them, checks that nobody is trusted yet, and then
+confirms on the one that invited.
+
+P9 runs before P6, because n1 and n2 have a direct path then. The browser is
+`http.client` of Python inside the namespace of the node. It sends the name of
+the site in `Host`, so no name is looked up. If n3 had a direct path, the
+capture is expected to show that, as in P5.
 
 For the second and third time in P3, n1 and n2 start with new keys and new state
 directories. The routers are not reset. In P5 a relayed path is the prediction,
@@ -155,6 +171,8 @@ again after every step, so it is there even if the run is cut off.
   it: while it was killed, while it was stopped, and after it was started again.
 - `way_by_capture` is `direct` or `relayed` if the bytes on the bridge can only
   be explained that way, and `mixed` otherwise.
+- `n2` and `n3` in P9 have the seconds from the command to the end of the fetch,
+  and the bytes that programs sent each way meanwhile.
 - `traffic` has the packets and bytes for each pair of addresses. `class` is
   `node-relay`, `router-router`, `harness` (the probes, and ARP),
   `link-local, cannot be routed` (from a test address to 224.0.0.0/24 or a

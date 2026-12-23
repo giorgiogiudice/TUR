@@ -26,9 +26,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import http.client
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -70,6 +72,10 @@ ROUTER_KIND = {
     "randomising": "source NAT with `masquerade random`: a new random port for each destination "
                    "(\"symmetric\"); filters like the others",
 }
+
+# Where the gateway of each daemon listens, in the namespace of its node.
+GATEWAY_PORT = 8088
+SITE_BYTES = 2 * 1024 * 1024
 
 CAPTURE_PACKETS = 150_000
 SNAP = 96
@@ -277,6 +283,22 @@ def tcp_answers(namespace: str, address: str, port: int) -> bool:
         except OSError:
             return False
         return True
+
+
+def browse(namespace: str, host: str, path: str) -> tuple[int, dict, bytes]:
+    """What a browser in the namespace gets from the gateway there."""
+    connection = http.client.HTTPConnection("127.0.0.1", GATEWAY_PORT, timeout=20)
+    try:
+        with entered(namespace):
+            connection.connect()
+        connection.request("GET", path, headers={"Host": host})
+        answer = connection.getresponse()
+        return answer.status, dict(answer.getheaders()), answer.read()
+    except (OSError, http.client.HTTPException) as error:
+        # Also an answer that ends too early. A result, not a fault of the test.
+        return 0, {}, f"{type(error).__name__}: {error}".encode()
+    finally:
+        connection.close()
 
 
 # ----- The capture ---------------------------------------------------------
@@ -606,7 +628,8 @@ class Node(Program):
     def start(self) -> float:
         began = time.time()
         self.launch(self.binary, "run", "--state-dir", str(self.state), "--control", str(self.control),
-                    "--label", self.name, "--allow-root", "--relay-ca", str(self.lab.relay.certificate))
+                    "--label", self.name, "--allow-root", "--relay-ca", str(self.lab.relay.certificate),
+                    "--gateway", f"127.0.0.1:{GATEWAY_PORT}")
 
         def answers():
             if not self.alive():
@@ -637,6 +660,15 @@ class Node(Program):
             if peer["node"] == other.id:
                 return peer
         return {}
+
+    def trusts(self, other: Node) -> bool:
+        return any(entry["node"] == other.id and entry["revoked_at"] is None
+                   for entry in self.ask("peers")["peers"])
+
+    def waiting(self, other: Node) -> dict:
+        """The pairing with the other node that waits for a person."""
+        return next((entry for entry in self.ask("pairings")["pairings"]
+                     if entry["node"] == other.id), {})
 
     def path(self, other: Node) -> str:
         peer = self.peer(other)
@@ -829,13 +861,35 @@ class Lab:
         poll(seconds, lambda: all(known()[:2]))
         return known()
 
-    def pair(self, inviter: Node, joiner: Node, role: str = "peer") -> float:
-        """Pairs two nodes. The driver carries the ticket, as two people would.
-        Returns when it was used."""
+    def show_codes(self, inviter: Node, joiner: Node, role: str) -> tuple[str, float]:
+        """The driver carries a ticket from one node to the other, as two people
+        would, and waits until both show six digits. Returns the ticket, and
+        when it was used."""
         ticket = inviter.ask("invite", "--role", role)["ticket"]
         used = time.time()
         joiner.ask("join", "-", "--role", role, text=ticket)
-        del ticket
+        codes = []
+
+        def shown():
+            codes[:] = [inviter.waiting(joiner).get("short_code"), joiner.waiting(inviter).get("short_code")]
+            return all(codes)
+
+        if not self.check(f"{inviter.name} and {joiner.name} show a code within 30 s", poll(30, shown, 0.05),
+                          {"seconds": round(time.time() - used, 1)}):
+            raise NotRun("the two nodes did not get as far as the codes")
+        if not self.check("both show the same code", codes[0] == codes[1]):
+            inviter.ask("reject", joiner.id)
+            raise NotRun("the codes differ, so a person would not confirm")
+        self.check("nobody is trusted before a person confirmed it",
+                   not inviter.trusts(joiner) and not joiner.trusts(inviter))
+        return ticket, used
+
+    def pair(self, inviter: Node, joiner: Node, role: str = "peer") -> float:
+        """Pairs two nodes: the codes are read on both sides and compared, and
+        the inviter confirms. Returns when the ticket was used."""
+        _, used = self.show_codes(inviter, joiner, role)
+        inviter.ask("confirm", joiner.id)
+        confirmed = time.time()
 
         def paired():
             sides = inviter.peer(joiner), joiner.peer(inviter)
@@ -843,13 +897,9 @@ class Lab:
 
         done = poll(30, paired, 0.05)
         self.check(f"{inviter.name} and {joiner.name} are paired and connected within 30 s", done,
-                   {"seconds": round(time.time() - used, 1)})
+                   {"seconds": round(time.time() - confirmed, 1)})
         if not done:
             raise NotRun("the two nodes did not pair")
-        codes = [next((entry["short_code"] for entry in one.ask("peers")["peers"]
-                       if entry["node"] == other.id), None)
-                 for one, other in ((inviter, joiner), (joiner, inviter))]
-        self.check("both show the same code", codes[0] is not None and codes[0] == codes[1])
         return used
 
     def send(self, sender: Node, receiver: Node, size: int = 40) -> Sent:
@@ -1080,7 +1130,7 @@ def p0(lab: Lab) -> None:
               and frozenset((outside_address(1), RELAY)) in seen)
 
 
-# ----- P1 to P8 ------------------------------------------------------------
+# ----- P1 to P9 ------------------------------------------------------------
 
 
 def p1(lab: Lab) -> None:
@@ -1117,6 +1167,36 @@ def p2(lab: Lab) -> None:
     lab.first_messages(one, other)
     # The daemon looks once a second, so this can be out of date.
     lab.measure("path_by_status", [one.path(other), other.path(one)])
+
+
+def rejected(lab: Lab) -> None:
+    """n1's person says that the digits are not the right ones. n1 is replaced
+    in P3, so the invitation that is left open here goes with it."""
+    one, fourth = lab.nodes.get(1), lab.nodes.get(4)
+    if not (one and fourth and one.alive() and fourth.alive()):
+        raise NotRun("n1 and n4 do not run")
+    start = time.time()
+
+    def failures(node: Node, other: Node) -> list[str]:
+        return [line["code"] for line in node.about(other, start) if line["event"] == "pairing_failed"]
+
+    ticket, _ = lab.show_codes(one, fourth, "peer")
+    one.ask("reject", fourth.id)
+    told = poll(20, lambda: failures(one, fourth) and failures(fourth, one), 0.2)
+    lab.check("both sides were told that the pairing failed", told)
+    lab.check("no pairing waits any more", not one.waiting(fourth) and not fourth.waiting(one))
+    lab.check("nobody trusts the other", not one.trusts(fourth) and not fourth.trusts(one))
+    # While another invitation is open, a stranger is told that its ticket is
+    # of no use. Otherwise it is only turned away, and tries until that expires.
+    one.ask("invite", "--role", "peer")
+    fourth.ask("join", "-", "--role", "peer", text=ticket)
+    del ticket
+    again = poll(40, lambda: len(failures(fourth, one)) >= 2, 0.2)
+    lab.check("the same ticket is of no use again", again, failures(fourth, one))
+    lab.check("still nobody trusts the other, and no pairing waits",
+              not (one.trusts(fourth) or fourth.trusts(one) or one.waiting(fourth) or fourth.waiting(one)))
+    lab.check("the connection is closed", poll(20, lambda: not one.peer(fourth) and not fourth.peer(one)))
+    lab.measure("codes_of_the_failures", {"n1": failures(one, fourth), "n4": failures(fourth, one)})
 
 
 def direct_timing(lab: Lab, one: Node, other: Node, since: float) -> dict:
@@ -1307,6 +1387,73 @@ def own_nodes(lab: Lab) -> None:
                              "it without a line in its log")
 
 
+def p9(lab: Lab) -> None:
+    """n1 publishes a site. n2 fetches it over a direct path and n3 through the
+    relay, and a browser at each of them reads it."""
+    one, other = lab.need_pair()
+    third = lab.nodes.get(3)
+    if not (third and third.alive() and one.peer(third).get("link") == "connected"):
+        raise NotRun("n1 and n3 are not connected")
+    files = {"index.html": b"<h1>across routers</h1>",
+             "notes/index.html": b"<p>a page in a directory",
+             "picture.png": random.Random(9).randbytes(SITE_BYTES)}
+    source = lab.work / "site"
+    for name, data in files.items():
+        place = source / name
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(data)
+    size = sum(map(len, files.values()))
+    site = one.ask("site", "create", "routers", "--title", "Across routers")["site"]
+    published = one.ask("site", "publish", str(source), "--site", "routers", "--wait")
+    lab.check("n1 published the site", published["state"] == "done" and published["version"] == 1, published)
+    host = f"{site}.localhost:{GATEWAY_PORT}"
+    lab.check("n1's gateway serves it", browse(node_ns(1), host, "/")[2] == files["index.html"])
+    lab.measure("site", {"files": len(files), "bytes": size})
+    for reader in other, third:
+        name = reader.name
+        status = browse(node_ns(reader.number), host, "/")[0]
+        lab.check(f"{name}'s gateway has nothing of the site before", status == 404, status)
+        one.ask("peer", "set", reader.id, "--abilities", "connect,message,blob-fetch")
+        way = [one.path(reader), reader.path(one)]
+        start = time.time()
+        fetch = reader.ask("site", "fetch", site, "--from", one.id)["id"]
+
+        def ended():
+            found = next((entry for entry in reader.ask("operations")["operations"] if entry["id"] == fetch), {})
+            return found if found.get("state") != "running" else None
+
+        found = poll(60, ended, 0.1) or {"state": "still running"}
+        end = time.time()
+        # What the last packets of it are still on their way.
+        time.sleep(1)
+        direct, relayed = sent_ways(lab.capture.between(start, end + 1),
+                                    {outside_address(1), outside_address(reader.number)})
+        result = {"state": found["state"], "code": found.get("code"), "seconds": round(end - start, 2),
+                  "payload_between_routers": direct, "payload_with_relay": relayed,
+                  "way_by_capture": way_of(direct, relayed, size), "path_by_status_before": way,
+                  "path_by_status_after": [one.path(reader), reader.path(one)]}
+        lab.measure(name, result)
+        if not lab.check(f"{name} fetched the site within 60 s", found["state"] == "done", result):
+            continue
+        # As in P5: that n3 is relayed is a prediction. If its path were direct,
+        # that would be the finding, and the capture would have to say so too.
+        expected = "direct" if reader is other or way == ["direct", "direct"] else "relayed"
+        lab.check(f"the site went to {name} the way that is expected ({expected})",
+                  result["way_by_capture"] == expected, result)
+        wrong = []
+        for path, data in [("/", files["index.html"]), ("/notes/", files["notes/index.html"]),
+                           *((f"/{file}", data) for file, data in files.items())]:
+            status, headers, body = browse(node_ns(reader.number), host, path)
+            if (status, body) != (200, data) or headers.get("X-Content-Type-Options") != "nosniff":
+                wrong.append({"path": path, "status": status, "bytes": len(body)})
+        lab.check(f"{name}'s gateway serves every file with the right bytes", not wrong, wrong)
+        status, _, body = browse(node_ns(reader.number), f"example.com:{GATEWAY_PORT}", "/")
+        lab.check(f"{name}'s gateway serves nothing under another name", status == 421 and
+                  files["index.html"] not in body, status)
+    slow = {node.name: node.status()["slow_streams"] for node in (one, other, third)}
+    lab.check("no stream was given up because of the amount", not any(slow.values()), slow)
+
+
 def p6(lab: Lab) -> None:
     one, other = lab.need_pair()
     other.end(signal.SIGKILL)
@@ -1389,15 +1536,19 @@ def p8(lab: Lab) -> None:
 
 # ----- Phases --------------------------------------------------------------
 
+# In the order they run. P9 is before P6 because n1 and n2 have a direct path
+# then, and before P7 because r2 has another address after that.
 # Name, what it is, its limit in seconds, and what it does.
 PHASES = [
     ("P0", "the network", 90, p0),
     ("P1", "start", 120, p1),
     ("P2", "pair n1 and n2", 70, p2),
+    ("P2b", "a pairing that is rejected", 130, rejected),
     ("P3", "direct path, three times", 270, p3),
     ("P4", "loss of the relay", 170, p4),
     ("P5", "a router that randomises ports", 130, p5),
     ("P5b", "own nodes", 110, own_nodes),
+    ("P9", "a site across routers", 170, p9),
     ("P6", "restart of a node", 270, p6),
     ("P7", "another address outside (optional)", 270, p7),
     ("P8", "silence", 60, p8),
@@ -1499,7 +1650,7 @@ def summary(results: dict) -> str:
         "P4": ["all_nodes_back_at_the_relay_after_seconds"], "P5": ["predicted", "as_predicted"],
         "P6": ["seconds_to_connection", "seconds_to_the_last_message", "path_afterwards"],
         "P7": ["seconds_until_messages_arrive_both_ways", "seconds_until_direct_again", "path_afterwards"],
-        "P5b": ["path_between_n1_and_n4"], "P8": ["packets", "capture", "link_local"],
+        "P2b": ["codes_of_the_failures"], "P5b": ["path_between_n1_and_n4"], "P9": ["site", "n2", "n3"], "P8": ["packets", "capture", "link_local"],
     }
     lines = ["| Phase | Status | Outcome | Numbers |", "|---|---|---|---|"]
     details = []
@@ -1637,6 +1788,9 @@ def self_test() -> int:
     assert redact('{"ticket": "tur-pair:abc.DEF-_1", "x": 1}') == '{"ticket": "tur-pair:REDACTED", "x": 1}'
     assert "masquerade random" in ruleset(3) and "random" not in ruleset(1)
     assert ruleset(1).count("{") == ruleset(1).count("}")
+    names = [name for name, *_ in PHASES]
+    assert names[-1] == "P8" and len(set(names)) == len(names)
+    assert names.index("P5") < names.index("P9") < names.index("P6") < names.index("P7")
 
     def record(name: str, status: str, outcome: str | None, held: bool = True) -> dict:
         return {"phase": name, "title": "", "status": status, "outcome": outcome, "measurements": {},
