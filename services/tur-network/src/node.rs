@@ -27,6 +27,16 @@
 //!   streams are not reported one by one.
 //! * It sends an [`Event::Tick`] about once a second. Everything that waits,
 //!   waits for a tick.
+//! * It carries out all actions of one event before it reports the next one.
+//!   Blobs that are not needed any more are deleted at a later tick, and rely
+//!   on the new pins being on the disk by then.
+//! * It reports no further frame of a stream while much of what was to be sent
+//!   on that stream is still waiting. A short question for a blob has an
+//!   answer of up to 1 MiB, and only the shell knows how fast it leaves.
+//!
+//! The one thing the node reads and writes itself is its [`BlobStore`], which
+//! it is given when it is made. A store in memory makes it as free of input
+//! and output as the rest.
 //!
 //! # My nodes tell each other where my peers are
 //!
@@ -40,7 +50,13 @@
 //!
 //! The node makes no connection and sends nothing. A connection or stream it
 //! is told of is closed, and a request is answered with
-//! [`Notice::CommandRefused`]. Revoking a peer works all the same.
+//! [`Notice::CommandRefused`]. What concerns this computer alone works all the
+//! same: revoking a peer, changing what it may do, and the hosting settings.
+//!
+//! # Sites
+//!
+//! What the node does about sites is in the private module `sites`, next to
+//! this one.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,9 +65,12 @@ use serde::Serialize;
 
 use crate::admission::{Admission, RateLimiter, decide};
 use crate::backoff::{Backoff, LinkState, PathKind, PeerLink};
+use crate::blobstore::{BlobStore, Pins};
 use crate::codes::{NetworkCode, NetworkError};
+use crate::content::ContentId;
 use crate::envelope::Envelope;
 use crate::files::{read_optional, write_atomic};
+use crate::hosting::Replication;
 use crate::identity::{NodeId, NodeSecret};
 use crate::message::{Ack, Inbox, Message, Outbox, RESEND_BACKOFF};
 use crate::pairing::{
@@ -59,8 +78,11 @@ use crate::pairing::{
 };
 use crate::record::{Ability, AddrHint, AddressBook, AddressRecord, validate_hints};
 use crate::settings::Settings;
+use crate::site::{SiteBook, SiteId};
 use crate::trust::{Role, TrustStore, clean_label};
 use crate::wire::{OPEN_VERSION, OpenReply, Ping, Protocol, decode_body, encode_body};
+
+mod sites;
 
 /// The waits between attempts to connect to one peer.
 pub const CONNECT_BACKOFF: Backoff = Backoff {
@@ -94,6 +116,12 @@ string_enum! {
         Outbox => "outbox.json",
         /// The identifiers of the messages that were delivered.
         Inbox => "inbox.json",
+        /// The records of sites, and the names given to them.
+        Sites => "sites.json",
+        /// Which sites are kept, and why.
+        Pins => "pins.json",
+        /// The copies of this computer's sites on other nodes.
+        Replication => "replication.json",
     }
 }
 
@@ -112,6 +140,12 @@ pub struct NodeState {
     pub outbox: Outbox,
     /// Which messages were delivered.
     pub inbox: Inbox,
+    /// The records of sites, and the names given to them.
+    pub sites: SiteBook,
+    /// Which sites are kept, and why.
+    pub pins: Pins,
+    /// The copies of this computer's sites on other nodes.
+    pub replication: Replication,
 }
 
 impl NodeState {
@@ -128,6 +162,9 @@ impl NodeState {
             StateFile::AddressBook => self.address_book.to_json(),
             StateFile::Outbox => self.outbox.to_json(),
             StateFile::Inbox => self.inbox.to_json(),
+            StateFile::Sites => self.sites.to_json(),
+            StateFile::Pins => self.pins.to_json(),
+            StateFile::Replication => self.replication.to_json(),
         }
     }
 
@@ -146,6 +183,9 @@ impl NodeState {
             StateFile::AddressBook => self.address_book = AddressBook::from_json(text, now)?,
             StateFile::Outbox => self.outbox = Outbox::from_json(text)?,
             StateFile::Inbox => self.inbox = Inbox::from_json(text)?,
+            StateFile::Sites => self.sites = SiteBook::from_json(text)?,
+            StateFile::Pins => self.pins = Pins::from_json(text)?,
+            StateFile::Replication => self.replication = Replication::from_json(text)?,
         }
         Ok(())
     }
@@ -191,6 +231,10 @@ pub enum Event {
         /// A random number, new for every tick. The waits between attempts
         /// are drawn from it.
         jitter: u64,
+        /// 32 bytes from the random generator of the operating system, new for
+        /// every tick. Hosts are asked for proofs that depend on them, so a
+        /// host must not be able to guess them.
+        random: [u8; 32],
     },
     /// The person or an application of this computer asks for something.
     Command(Command),
@@ -296,6 +340,59 @@ pub enum Command {
         /// The addresses.
         hints: Vec<AddrHint>,
     },
+    /// Change what a trusted node may do, and its failure domain
+    /// ([`crate::trust::TrustEntry::domain`]). A node that may no longer store
+    /// here loses what is kept for it.
+    SetPeer {
+        /// The node.
+        peer: NodeId,
+        /// Everything it may do from now on.
+        abilities: Vec<Ability>,
+        /// The failure domain, or none.
+        domain: Option<String>,
+    },
+    /// A version of a site of this computer was published
+    /// ([`crate::site::publish`]) and everything of it is in the store. It is
+    /// announced, and copied as often as was asked for.
+    PublishedSite {
+        /// The signed record.
+        envelope: Envelope,
+    },
+    /// Ask for copies of a published site on other nodes. A node is asked only
+    /// if it may fetch from this one (`blob-fetch`), because that is how it
+    /// gets the site. Answered with [`Notice::HostingChanged`].
+    SetReplication {
+        /// The site.
+        site: SiteId,
+        /// How many copies, not counting the one here.
+        copies: u8,
+    },
+    /// Fetch a site and keep it up to date. Answered with
+    /// [`Notice::SiteFetched`] or [`Notice::SiteFetchFailed`]. Not remembered
+    /// across a restart until it is complete.
+    FetchSite {
+        /// The site.
+        site: SiteId,
+        /// The node to ask. None asks every connected node.
+        from: Option<NodeId>,
+    },
+    /// Withdraw versions of a site ([`crate::site::SiteWithdrawal`]). They are
+    /// not served or kept here any more, and every node known to have them is
+    /// asked to do the same.
+    WithdrawSite {
+        /// The signed withdrawal.
+        envelope: Envelope,
+    },
+    /// Change whether sites are kept for others, and how much. Switching it
+    /// off deletes what is kept; a lower limit only refuses what is new.
+    SetHosting {
+        /// Whether anything is kept for others.
+        enabled: bool,
+        /// The most bytes for all other nodes together.
+        quota_bytes: u64,
+        /// The most bytes for one other node.
+        per_peer_bytes: u64,
+    },
 }
 
 /// Something the shell is to do.
@@ -397,6 +494,71 @@ pub enum Notice {
         /// The node.
         peer: NodeId,
     },
+    /// A site the person asked for is here, complete and verified.
+    SiteFetched {
+        /// The site.
+        site: SiteId,
+        /// The number of the version.
+        seq: u64,
+        /// Its tree manifest.
+        root: ContentId,
+    },
+    /// A later version of a site that was fetched has taken its place.
+    SiteUpdated {
+        /// The site.
+        site: SiteId,
+        /// The number of the version.
+        seq: u64,
+        /// Its tree manifest.
+        root: ContentId,
+    },
+    /// A site, or a later version of it, could not be fetched.
+    SiteFetchFailed {
+        /// The site.
+        site: SiteId,
+        /// Why.
+        code: NetworkCode,
+    },
+    /// This node keeps a version of a site for another node now.
+    SiteHosted {
+        /// The site.
+        site: SiteId,
+        /// The number of the version.
+        seq: u64,
+        /// The node it is kept for.
+        for_peer: NodeId,
+    },
+    /// The publisher has withdrawn versions of a site that was kept here.
+    SiteWithdrawn {
+        /// The site.
+        site: SiteId,
+        /// The last number that is withdrawn.
+        seq_after: u64,
+    },
+    /// The number of verified copies of a published site has changed:
+    /// "3 asked, 2 verified". The copy of this computer is not counted.
+    HostingChanged {
+        /// The site.
+        site: SiteId,
+        /// How many copies were asked for.
+        asked: u8,
+        /// How many hosts have proved lately that they have it, those in one
+        /// failure domain counted as one ([`crate::hosting`]).
+        verified: u8,
+    },
+    /// The key of a site has signed two different versions with one number.
+    /// The one that came first is kept.
+    Equivocation {
+        /// The site.
+        site: SiteId,
+        /// The number.
+        seq: u64,
+    },
+    /// The store of this computer failed or is damaged.
+    StoreFailed {
+        /// Why.
+        code: NetworkCode,
+    },
 }
 
 /// The connection to one node and what is still to be done on it.
@@ -442,12 +604,20 @@ pub struct Node {
     own_hints: Option<Vec<AddrHint>>,
     own_record: Option<(AddressRecord, Envelope)>,
     jitter: u64,
+    store: Box<dyn BlobStore>,
+    work: sites::Work,
 }
 
 impl Node {
     /// A node with this key and state. `label` is the name it gives itself
-    /// when it pairs.
-    pub fn new(secret: NodeSecret, label: &str, state: NodeState) -> Node {
+    /// when it pairs, and `store` holds the blobs that the pins in the state
+    /// are about.
+    pub fn new(
+        secret: NodeSecret,
+        label: &str,
+        state: NodeState,
+        store: Box<dyn BlobStore>,
+    ) -> Node {
         Node {
             secret,
             label: clean_label(label),
@@ -461,6 +631,8 @@ impl Node {
             own_hints: None,
             own_record: None,
             jitter: 0,
+            store,
+            work: sites::Work::default(),
         }
     }
 
@@ -506,14 +678,32 @@ impl Node {
                 Command::SetEnabled(false) => {}
                 Command::RevokePeer { peer } => self.revoke(peer, now_ms, out),
                 Command::SetAddresses { hints } => self.set_addresses(hints, now_ms, out),
+                Command::SetPeer {
+                    peer,
+                    abilities,
+                    domain,
+                } => {
+                    if let Err(error) = self.change_peer(peer, abilities, domain, now_ms, out) {
+                        refuse_command(error.code, out);
+                    }
+                }
+                Command::SetHosting {
+                    enabled,
+                    quota_bytes,
+                    per_peer_bytes,
+                } => self.set_hosting(enabled, quota_bytes, per_peer_bytes, now_ms, out),
                 Command::CreateInvitation { .. }
                 | Command::Join { .. }
-                | Command::SendMessage { .. } => refuse_command(NetworkCode::NodeDisabled, out),
+                | Command::SendMessage { .. }
+                | Command::PublishedSite { .. }
+                | Command::SetReplication { .. }
+                | Command::FetchSite { .. }
+                | Command::WithdrawSite { .. } => refuse_command(NetworkCode::NodeDisabled, out),
             },
+            Event::Tick { .. } => self.delete_garbage(out),
             Event::Connected { peer, .. } => out.push(Action::CloseConnection { peer }),
             Event::StreamOpened { stream, .. } => out.push(Action::CloseStream { stream }),
-            Event::Tick { .. }
-            | Event::ConnectFailed { .. }
+            Event::ConnectFailed { .. }
             | Event::Disconnected { .. }
             | Event::OpenFailed { .. }
             | Event::Frame { .. }
@@ -523,7 +713,7 @@ impl Node {
 
     fn handle_enabled(&mut self, event: Event, now_ms: u64, out: &mut Vec<Action>) {
         match event {
-            Event::Tick { jitter } => self.tick(jitter, now_ms, out),
+            Event::Tick { jitter, random } => self.tick(jitter, &random, now_ms, out),
             Event::Command(command) => self.command(command, now_ms, out),
             Event::Connected { peer, path } => self.connected(peer, path, now_ms, out),
             Event::ConnectFailed { peer } => {
@@ -547,8 +737,9 @@ impl Node {
                 }
             }
             Event::OpenFailed { token } => {
-                if let Some((peer, _)) = self.opening.remove(&token) {
+                if let Some((peer, protocol)) = self.opening.remove(&token) {
                     self.wait_to_reopen(&peer, now_ms);
+                    self.line_broken(&peer, protocol, now_ms);
                 }
             }
             Event::Frame { stream, body } => self.frame(stream, &body, now_ms, out),
@@ -557,6 +748,7 @@ impl Node {
                     && entry.ours
                 {
                     self.wait_to_reopen(&entry.remote, now_ms);
+                    self.line_broken(&entry.remote, entry.protocol, now_ms);
                 }
             }
         }
@@ -593,11 +785,30 @@ impl Node {
             }
             Command::SetEnabled(true) => Ok(()),
             Command::SetEnabled(false) => {
-                self.switch_off(out);
+                self.switch_off(now_ms, out);
                 Ok(())
             }
             Command::SetAddresses { hints } => {
                 self.set_addresses(hints, now_ms, out);
+                Ok(())
+            }
+            Command::SetPeer {
+                peer,
+                abilities,
+                domain,
+            } => self.change_peer(peer, abilities, domain, now_ms, out),
+            Command::PublishedSite { envelope } => self.published_site(&envelope, now_ms, out),
+            Command::SetReplication { site, copies } => {
+                self.set_replication(site, copies, now_ms, out)
+            }
+            Command::FetchSite { site, from } => self.fetch_site(site, from, now_ms, out),
+            Command::WithdrawSite { envelope } => self.withdraw_site(&envelope, now_ms, out),
+            Command::SetHosting {
+                enabled,
+                quota_bytes,
+                per_peer_bytes,
+            } => {
+                self.set_hosting(enabled, quota_bytes, per_peer_bytes, now_ms, out);
                 Ok(())
             }
         };
@@ -702,9 +913,10 @@ impl Node {
             return;
         }
         // First of all nothing more goes to it or comes from it.
-        self.close_peer(peer, out);
+        self.close_peer(peer, now_ms, out);
         self.joins.remove(&peer);
         out.push(Action::Persist(StateFile::Trust));
+        self.forget_node(&peer, now_ms, out);
         if self.state.outbox.remove_peer(&peer) {
             out.push(Action::Persist(StateFile::Outbox));
         }
@@ -720,12 +932,13 @@ impl Node {
         self.renew_own_record(now_ms);
     }
 
-    fn switch_off(&mut self, out: &mut Vec<Action>) {
+    fn switch_off(&mut self, now_ms: u64, out: &mut Vec<Action>) {
         let peers: Vec<NodeId> = self.sessions.keys().copied().collect();
         for peer in peers {
-            self.close_peer(peer, out);
+            self.close_peer(peer, now_ms, out);
         }
         self.joins.clear();
+        self.stop_fetching();
         self.state.settings.enabled = false;
         out.push(Action::Persist(StateFile::Settings));
     }
@@ -750,7 +963,7 @@ impl Node {
 
     // ----- Time ---------------------------------------------------------
 
-    fn tick(&mut self, jitter: u64, now_ms: u64, out: &mut Vec<Action>) {
+    fn tick(&mut self, jitter: u64, random: &[u8; 32], now_ms: u64, out: &mut Vec<Action>) {
         self.jitter = jitter;
         let now = now_ms / 1000;
         if self.state.address_book.prune(now) {
@@ -761,7 +974,8 @@ impl Node {
         }
         self.renew_own_record(now_ms);
         self.expire_joins(now, out);
-        self.close_unwanted(now, out);
+        self.close_unwanted(now_ms, out);
+        self.sites_tick(random, now_ms, out);
         for peer in self.wanted_peers(now) {
             self.connect_if_due(peer, now_ms, out);
             self.pump(peer, now_ms, out);
@@ -834,7 +1048,8 @@ impl Node {
 
     /// Closes connections that have lost their reason, such as that of an
     /// unknown node after the last invitation was used.
-    fn close_unwanted(&mut self, now: u64, out: &mut Vec<Action>) {
+    fn close_unwanted(&mut self, now_ms: u64, out: &mut Vec<Action>) {
+        let now = now_ms / 1000;
         let unwanted: Vec<NodeId> = self
             .sessions
             .keys()
@@ -842,7 +1057,7 @@ impl Node {
             .filter(|peer| self.check_connection(peer, now).is_err())
             .collect();
         for peer in unwanted {
-            self.close_peer(peer, out);
+            self.close_peer(peer, now_ms, out);
         }
     }
 
@@ -912,21 +1127,26 @@ impl Node {
         if let Err(code) = self.check_connection(&peer, now_ms / 1000) {
             // There is a connection now, whether or not one was known.
             self.sessions.insert(peer, Session::default());
-            self.close_peer(peer, out);
+            self.close_peer(peer, now_ms, out);
             out.push(Action::Notify(Notice::Refused { peer, code }));
             return;
         }
         let session = self.sessions.entry(peer).or_default();
-        if !session.link.is_connected() {
+        let is_new = !session.link.is_connected();
+        if is_new {
             session.addresses_sent = false;
             session.reopen_ms = 0;
         }
         session.link.connected(path);
+        if is_new {
+            self.line_opened(peer);
+        }
         self.pump(peer, now_ms, out);
     }
 
     fn disconnected(&mut self, peer: NodeId, now_ms: u64) {
         self.forget_streams(&peer);
+        self.line_closed(&peer, now_ms);
         let wanted = self.joins.contains_key(&peer) || self.state.trust.active(&peer).is_some();
         if !wanted {
             self.sessions.remove(&peer);
@@ -940,7 +1160,7 @@ impl Node {
 
     /// Closes everything there is with a node: each stream, then the
     /// connection or the attempt to make one.
-    fn close_peer(&mut self, peer: NodeId, out: &mut Vec<Action>) {
+    fn close_peer(&mut self, peer: NodeId, now_ms: u64, out: &mut Vec<Action>) {
         let streams: Vec<u64> = self
             .streams
             .iter()
@@ -951,6 +1171,7 @@ impl Node {
             out.push(Action::CloseStream { stream });
         }
         self.forget_streams(&peer);
+        self.line_closed(&peer, now_ms);
         if self.sessions.remove(&peer).is_some() {
             out.push(Action::CloseConnection { peer });
         }
@@ -989,12 +1210,13 @@ impl Node {
             }
         }
         if self.state.outbox.waiting(&peer) > 0 {
-            if let Some(stream) = self.running_message_stream(&peer) {
+            if let Some(stream) = self.running_stream(&peer, Protocol::Message) {
                 self.send_due_messages(peer, stream, now_ms, out);
             } else if may_open {
                 self.open_once(peer, Protocol::Message, out);
             }
         }
+        self.pump_sites(peer, now_ms, out);
     }
 
     /// Asks for a stream of this protocol, unless this node has one or has
@@ -1128,6 +1350,18 @@ impl Node {
                 self.address_record(peer, body, now_ms, out)
             }
             (Phase::Running, Protocol::Ping, false) => answer_ping(stream, body, out),
+            (Phase::Running, Protocol::Blob, true) => self.blob_reply(peer, body, now_ms, out),
+            (Phase::Running, Protocol::Blob, false) => {
+                self.blob_request(stream, peer, body, now_ms, out)
+            }
+            (Phase::Running, Protocol::Site, true) => self.site_reply(peer, body, now_ms, out),
+            (Phase::Running, Protocol::Site, false) => {
+                self.site_request(stream, peer, body, now_ms, out)
+            }
+            (Phase::Running, Protocol::Host, true) => self.host_reply(peer, body, now_ms, out),
+            (Phase::Running, Protocol::Host, false) => {
+                self.host_request(stream, peer, body, now_ms, out)
+            }
             (Phase::Running, Protocol::Address | Protocol::Ping, true) => Err(NetworkError::new(
                 NetworkCode::FrameInvalid,
                 "nothing is expected on this stream",
@@ -1142,6 +1376,7 @@ impl Node {
             }));
             if entry.ours {
                 self.wait_to_reopen(&peer, now_ms);
+                self.line_broken(&peer, entry.protocol, now_ms);
             }
         }
     }
@@ -1168,6 +1403,10 @@ impl Node {
                 self.end_join(stream, peer, NetworkCode::PairRefused, now_ms, out);
                 return Ok(());
             }
+            if entry.protocol == Protocol::Host {
+                // It hosts nothing for this node, and is not asked again soon.
+                self.offer_ended(&peer, now_ms, out);
+            }
             return Err(NetworkError::new(
                 NetworkCode::PeerRefused,
                 format!("node {peer} refused {}", entry.protocol),
@@ -1185,6 +1424,9 @@ impl Node {
             Protocol::Message => {
                 self.state.outbox.restart(&peer);
                 self.send_due_messages(peer, stream, now_ms, out);
+            }
+            Protocol::Blob | Protocol::Site | Protocol::Host => {
+                self.pump_sites(peer, now_ms, out);
             }
             Protocol::Ping => {}
         }
@@ -1289,7 +1531,7 @@ impl Node {
         self.joins.remove(&peer);
         self.finish_stream(stream, out);
         if self.check_connection(&peer, now_ms / 1000).is_err() {
-            self.close_peer(peer, out);
+            self.close_peer(peer, now_ms, out);
         }
         out.push(Action::Notify(Notice::PairingFailed { peer, code }));
     }
@@ -1402,13 +1644,15 @@ impl Node {
 
     // ----- Messages -----------------------------------------------------
 
-    fn running_message_stream(&self, peer: &NodeId) -> Option<u64> {
+    /// The stream of this protocol that this node opened and the other one
+    /// accepted.
+    fn running_stream(&self, peer: &NodeId, protocol: Protocol) -> Option<u64> {
         self.streams
             .iter()
             .find(|(_, entry)| {
                 entry.ours
                     && entry.remote == *peer
-                    && entry.protocol == Protocol::Message
+                    && entry.protocol == protocol
                     && entry.phase == Phase::Running
             })
             .map(|(stream, _)| *stream)
@@ -1502,6 +1746,7 @@ fn send<T: Serialize>(stream: u64, value: &T, out: &mut Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blobstore::MemoryStore;
     use crate::testing::{Scratch, secret};
     use crate::trust::TrustEntry;
 
@@ -1523,10 +1768,11 @@ mod tests {
                 abilities: vec![Ability::Connect, Ability::Message],
                 added_at: 0,
                 revoked_at: None,
+                domain: None,
             };
             state.trust.add(entry).expect("added");
         }
-        Node::new(secret(1), "one", state)
+        Node::new(secret(1), "one", state, Box::new(MemoryStore::new()))
     }
 
     fn connect(node: &mut Node, number: u8) -> Vec<Action> {
