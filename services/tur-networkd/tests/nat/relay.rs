@@ -41,7 +41,10 @@ const KEY_FILE: &str = "relay-key.pem";
 
 /// The command line.
 #[derive(Debug, Parser)]
-#[command(name = "tur-test-relay", about = "A relay for tests. It admits every node.")]
+#[command(
+    name = "tur-test-relay",
+    about = "A relay for tests. It admits every node."
+)]
 struct Cli {
     /// What to do.
     #[command(subcommand)]
