@@ -22,6 +22,12 @@ arguments, the scorer and the suite drivers (bench/manifest.py).
      copied to /opt/drvsynth/drivers/candidate-RUN/ (0700, --user's), scored
      as --user under the name candidate-RUN.
 
+If the manifest has "extra_unit_args", every driver first runs the
+scorer's `unit` on one more fresh device with those arguments (one for the
+suite's drivers together, one for each candidate), under the same rules; a
+driver whose `unit` did not finish is recorded with that error and is not
+scored.
+
 After every unit the device is unplugged, the unit's users' processes are
 killed and their files in /tmp, /var/tmp, /dev/shm and their home removed,
 so no candidate sees the suite's drivers or another candidate's leftovers.
@@ -107,10 +113,10 @@ class Batch:
         return self.args.deadline - (time.monotonic() - self.started)
 
     # ------------------------------------------------------------ the device
-    def plug(self, unit: str, users: list[str]) -> str | None:
+    def plug(self, unit: str, users: list[str], device_args: list[str] | None = None) -> str | None:
         run_dir = self.out / f"run-{unit}"
         run_dir.mkdir(mode=0o700)
-        args = manifest.expand(self.m["fresh_args"])
+        args = manifest.expand(device_args or self.m["fresh_args"])
         (self.out / "logs" / f"{unit}.device-args").write_text(" ".join(args) + "\n")
         self.say(f"fresh device for {unit}: {' '.join(args)}", public=False)
         log = open(self.out / "logs" / f"{unit}.emulator.out", "wb")
@@ -197,14 +203,39 @@ class Batch:
         os.chmod(dest, 0o700)
         return dest
 
-    def score(self, name: str, kind: str, program: pathlib.Path, user: str, run_dir: str) -> dict:
+    def scorer(self, command: str, name: str, program: pathlib.Path, user: str, run_dir: str, log: pathlib.Path):
         timeout = max(1.0, min(self.args.command_timeout, self.args.budget, self.left()))
+        return self.cmd([sys.executable, "-I", str(SEALED / self.m["scorer"]), command, "--name", name,
+                         "--program", str(program), "--run-dir", run_dir,
+                         "--handoff", str(BENCH / "devices" / self.m["id"] / "handoff"),
+                         "--out", str(self.out / "detail"), "--user", user], timeout, log=log)
+
+    def extra_unit(self, unit: str, user: str, drivers: list[tuple]) -> dict[str, str]:
+        """The scorer's `unit` for each (name, its source directory, where that is installed under DRIVERS,
+        its program there), on one more fresh device; returns {name: error} of those that did not finish."""
+        if not self.m.get("extra_unit_args"):
+            return {}
+        errors, users = {}, [user]
+        run_dir = self.plug(unit, users, self.m["extra_unit_args"])
+        try:
+            for src, dest in sorted({(d[1], d[2]) for d in drivers}):
+                self.install(src, dest, user)
+            for name, _src, _dest, program in drivers:
+                if run_dir is None:
+                    errors[name] = "error: the extra unit did not start"
+                    continue
+                rc = self.scorer("unit", name, DRIVERS / program, user, run_dir,
+                                 self.out / "logs" / f"{name}.unit.log")
+                if rc != 0:
+                    errors[name] = "timeout on the extra unit" if rc == "timeout" else "error on the extra unit"
+        finally:
+            self.unplug(unit, users)
+        return errors
+
+    def score(self, name: str, kind: str, program: pathlib.Path, user: str, run_dir: str) -> dict:
         log = self.out / "logs" / f"{name}.score.log"
         t = time.monotonic()
-        rc = self.cmd([sys.executable, "-I", str(SEALED / self.m["scorer"]), "run", "--name", name,
-                       "--program", str(program), "--run-dir", run_dir,
-                       "--handoff", str(BENCH / "devices" / self.m["id"] / "handoff"),
-                       "--out", str(self.out / "detail"), "--user", user], timeout, log=log)
+        rc = self.scorer("run", name, program, user, run_dir, log)
         status = "scored" if rc == 0 else ("timeout" if rc == "timeout" else "error")
         run = self.record(name, kind, status, time.monotonic() - t, rc)
         if not self.args.quiet:
@@ -213,6 +244,8 @@ class Batch:
 
     def suite(self) -> None:
         users = [self.args.suite_user]
+        failed = self.extra_unit("suite-extra-unit", self.args.suite_user, [
+            (name, SEALED / rel.split("/")[0], rel.split("/")[0], rel) for name, rel in self.m["suite"].items()])
         run_dir = self.plug("suite", users)
         try:
             # The suite's directories keep their layout under DRIVERS (c0's
@@ -222,6 +255,9 @@ class Batch:
             for name, rel in self.m["suite"].items():
                 if run_dir is None:
                     self.record(name, "suite", "error: the device did not start", 0)
+                    continue
+                if name in failed:
+                    self.record(name, "suite", failed[name], 0)
                     continue
                 self.score(name, "suite", DRIVERS / rel, self.args.suite_user, run_dir)
         finally:
@@ -250,9 +286,13 @@ class Batch:
                 self.record(name, "candidate", "not scored: out of time", 0)
                 continue
             users = [self.args.user]
-            run_dir = self.plug(name, users)
+            failed = self.extra_unit(f"{name}-extra-unit", self.args.user,
+                                     [(name, run, name, f"{name}/{self.m['program']}")])
+            run_dir = self.plug(name, users) if not failed else None
             try:
-                if run_dir is None:
+                if failed:
+                    r = self.record(name, "candidate", failed[name], 0)
+                elif run_dir is None:
                     r = self.record(name, "candidate", "error: the device did not start", 0)
                 else:
                     dest = self.install(run, name, self.args.user)

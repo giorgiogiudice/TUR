@@ -6,6 +6,7 @@
   "emulator": "emulator.py",
   "capture_args": ["--firmware", "2.3.7", "--serial", "CW2-5E19A4", "--storage-mib", "2", "--scratch-kib", "40", "--timing-seed", "1307"],
   "fresh_args": ["--firmware", "{fw}", "--serial", "CW2-{hex:3}", "--storage-mib", "{int:3:16}", "--scratch-kib", "{int:48:128}", "--timing-seed", "{int:1:999999}"],
+  "extra_unit_args": ["--firmware", "{fw}", "--serial", "CW2-{hex:3}", "--storage-mib", "16", "--scratch-kib", "{int:48:128}", "--timing-seed", "{int:1:999999}"],
   "sessions": "sessions.py",
   "windows_build": "windows/build.sh",
   "scorer": "score.py",

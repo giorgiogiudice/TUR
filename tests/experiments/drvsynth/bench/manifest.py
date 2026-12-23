@@ -18,12 +18,18 @@ nothing in it is sealed (it is public even for a sealed device).
   fresh_args           ARGS for each scoring's fresh device; placeholders
                        {fw} (a firmware version A.B.C, A 4-9), {hex:N} (N
                        random bytes, upper-case hex), {int:LO:HI}
+  extra_unit_args      optional: ARGS (with the same placeholders) of one more
+                       fresh device per scoring, on which the scorer's
+                       `unit` runs before `run` (a unit whose properties
+                       fresh_args draws only sometimes)
   sessions             the session script (bench/sessions.py, bench/steps.py)
   windows_build        `windows_build OUTPUT_DIR RUNTIME_DIR` builds the
                        Windows driver package and program into OUTPUT_DIR
   scorer               `scorer run --program P --name N --run-dir DIR
                        --handoff DIR --out DIR --user U` writes
                        OUT/score-N.json ("passed", "total", "features");
+                       with extra_unit_args, `scorer unit` takes the same
+                       options and leaves in OUT what `run` adds;
                        `scorer validate --out DIR` exits 0 when the suite
                        tells the reference and wrong drivers apart
   features             the number of scored features
@@ -93,6 +99,8 @@ def load(device: str, bench: pathlib.Path = BENCH) -> dict:
         _relative(m.get(key), key)
     _args(m.get("capture_args"), "capture_args")
     _args(m.get("fresh_args"), "fresh_args")
+    if "extra_unit_args" in m and not _args(m["extra_unit_args"], "extra_unit_args"):
+        raise ManifestError("extra_unit_args: leave it out rather than empty")
     if not isinstance(m.get("features"), int) or m["features"] < 1:
         raise ManifestError("features: must be a positive number")
     suite = m.get("suite")

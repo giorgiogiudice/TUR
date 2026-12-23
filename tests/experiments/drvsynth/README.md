@@ -23,6 +23,7 @@ encrypted in this public repository until the end of a stage.
 | `devices/<id>/device.json` | anyone | the device's manifest: USB ID, emulator, its arguments, session script, Windows build, scorer, feature count, suite drivers (fields: `bench/manifest.py`) |
 | `devices/<id>/handoff/` | the solver, and only this | the bundle: task card, `lsusb -v`, captures (pcapng and text) with user-action timelines, rules |
 | `devices/<id>/sealed.tar.gpg`, `SEALED.sha256` | anyone (it is encrypted) | a sealed device's hidden material and the commitment to it (`bench/seal.py`) |
+| `devices/<id>/REVISIONS.md` | anyone but a solver | present if sealed material was changed after it was used: every commitment, what changed and why, what was known at the time |
 | `devices/c0/sealed/` | **never a solver** | stage B's device, in plain text because stage B made it public: protocol, emulator, Windows driver and program, reference and wrong drivers, scorer, session script |
 | `candidates/<id>/<run>/` | written by one solver | a solver's driver and notebook, committed unchanged; `candidates/c0/stage-b/` is stage B's |
 | `bench/` | the bench's maintainers | tooling with no protocol knowledge: usbmon recorder and pcapng writer, session runner, world client, manifest, sealing, hand-off lint, timeline noise, batch scoring, CI scripts |
@@ -54,7 +55,9 @@ Its sealed directory holds, besides the protocol and the Windows sources:
   lines the driver host's log must contain;
 - the Windows build, `build.sh OUTPUT_DIR RUNTIME_DIR`;
 - the scorer, `score.py run ...` (one driver) and `score.py validate`
-  (the suite tells the reference and wrong drivers apart);
+  (the suite tells the reference and wrong drivers apart); if the manifest
+  has `extra_unit_args`, also `score.py unit ...` (a few checks on one more
+  device, which `run` adds to the features they belong to);
 - the reference driver and at least two wrong ones (a replay and an almost
   right one);
 - for a sealed device, `FORBIDDEN.txt`: strings and byte sequences that
@@ -69,6 +72,12 @@ plain copy before the first solver session. CI decrypts with the secret
 `SEALED.sha256`. At the end of the stage the plain material is published
 (`git add -f`) and `seal.py verify-published ID` checks it against the
 commitment.
+
+**Revising sealed material** after it was used is done only in the open:
+the same sealing steps, and an entry in `devices/ID/REVISIONS.md` with the
+old and new commitments. Results stay recorded under the revision that
+produced them. The earlier tarball stays in the git history, so it can
+still be checked against its own commitment. d2's scorer is at revision 2.
 
 ## How the bench runs
 
@@ -96,7 +105,9 @@ Nothing is built or run on a development machine.
 - **score**: `bench/score_all.py` scores the suite drivers once on one
   freshly started device (new firmware version, serial and nonces), runs
   the scorer's `validate`, then scores every `candidates/ID/RUN/` on its
-  own fresh device. One JSON per run is written as soon as it is scored.
+  own fresh device. If the manifest has `extra_unit_args` (d2: a unit with
+  16 MiB of storage), each of these scorings starts with a few checks on
+  one more fresh device. One JSON per run is written as soon as it is scored.
   Artifact `drvsynth-ID-sealed-score`.
 
 For a sealed device the public log and step summaries carry only: whether
