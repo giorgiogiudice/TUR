@@ -226,7 +226,14 @@ everything again. It takes nothing back that was read.
 | `hosting_sealed` | `own-nodes` | for whom sealed sites are hosted: `nobody`, `own-nodes` or `everyone-allowed` |
 
 The commands here show, print, export and import a sealed site. Creating, publishing
-and sharing one takes a running node.
+and sharing one takes a program around the node that asks it to, and **none is
+written yet**: the daemon has no command for sealed sites, so today only the tests
+make one.
+
+**A fault that is known.** A reader that has no key for a newer version fetches it
+all the same, and gives up the version it could read. The design says that it must
+keep that one until the newer one opens
+([design](../../docs/architecture/tur-network-private-data.md), 7.2 and 16).
 
 | Code | Meaning |
 |---|---|

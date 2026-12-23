@@ -1,13 +1,28 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # TUR Network: private data, and a person above their nodes
 
-> **Status, 23 December 2026: a design. Nothing in this document is built.** No
-> line of code encrypts stored content, no key above a node exists, and no test
-> named below has run. The decision is proposed in
-> [ADR-0032](../adr/0032-tur-network-private-data.md) and not accepted. The code
-> this design has to fit is `services/tur-network/` and `services/tur-networkd/`
-> at commit `51c1c4e` of branch `feat/tur-networkd`; where a sentence says
-> **built**, it names the file.
+> **Status, 23 December 2026: stage 1 is written, and it has never been compiled or
+> run. Nothing here protects anybody yet.** The code of stage 1 was written without
+> a compiler, and no test named below has run. Stages 2 to 4 are a design on paper:
+> no key above a node exists.
+>
+> The decision is recorded in
+> [ADR-0032](../adr/0032-tur-network-private-data.md): **accepted for stage 1 on
+> 23 December 2026**, with the owner's answers to questions 1, 2, 3, 6 and 12
+> (section 19); **stages 2 to 4 remain proposed.** Stage 1 is an experiment. It holds
+> test data only, until a cryptographer has read sections 5 and 6.
+>
+> The code this design had to fit is `services/tur-network/` and
+> `services/tur-networkd/` at commit `51c1c4e` of branch `feat/tur-networkd`; where
+> a sentence says **built**, it means that code and names the file. Stage 1 was
+> written on top of it, in `src/seal.rs`, `src/sealed.rs`, `src/sealkeys.rs` and
+> `src/node/sites/sealed.rs` of the core. So far it is the core and its tests: **no
+> command of the daemon or of the command line creates, publishes or shares a sealed
+> site** (7.7). The author of this design read that code against it on the same day.
+> The reading changed this document in section 6 (the exact bytes of the JSON texts;
+> stricter lists, roots and records; the key file; the grant), in 7.1, 7.2, 7.4, 7.6
+> and 7.7, and in sections 8, 12, 13, 14 and 16. Where the code still differs from
+> this document, section 16 lists it under "Stage 1 as written".
 
 - The layer this sits on: [tur-network.md](tur-network.md), sections 4.14 to 4.17
 - Threats so far: [threat model](tur-network-threat-model.md)
@@ -22,11 +37,14 @@ Labels in this document:
 
 | Label | Meaning |
 |---|---|
-| **built** | In committed code today. The file is named. This design relies on it and does not change it unless it says so |
+| **built** | In committed code before this design, compiled and tested in CI. The file is named. This design relies on it and does not change it unless it says so |
+| **written** | In committed code of stage 1 that has not been compiled or run. It protects nobody today, and it may not do what its text says |
 | **designed** | Decided here, on paper only. It protects nobody today |
 | **unknown** | Not measured, not checked, or not decided by anybody |
 
-Every section below is **designed** unless a sentence carries another label.
+Every section below is **designed** unless a sentence carries another label. For
+stage 1, "designed" now mostly means **written**: section 16 says which parts are
+and which are not.
 
 Words: a computer that takes part is a **node**; another node is a **peer**; a
 person's other computers are their **own nodes**. A **host** keeps a site for
@@ -55,7 +73,8 @@ is built today. A **sealed site** is the subject of this document.
    assembly itself is not a published, analysed scheme** (section 5.4). Nobody
    outside has reviewed it. It should be reviewed before anybody keeps data here
    that exists nowhere else.
-6. **Nothing here is new, and nothing here is built.**
+6. **Nothing here is new, and nothing here has run.** Stage 1 is written and was
+   never compiled. The rest is paper.
 
 ## 1. What it is, and what it is not
 
@@ -499,6 +518,35 @@ tur-network.md section 4). A content identifier is written as today, `b` and 53
 characters. Keys and salts are lowercase hexadecimal. Nothing has been released, so
 the existing formats that change here change without a new version number.
 
+**The bytes of a JSON text.** The manifest, the head's text, the lists and the root
+are hashed or encrypted, so the bytes that a writer produces are part of the format.
+Equal content has to give equal bytes, or equal manifest chunks would not be one
+blob, and a second implementation could not reproduce the first. The first version
+of this document did not say what the bytes are, and the two implementations of
+stage 1 agreed only because their libraries happen to write alike. The rule, for the
+four texts of 6.2 to 6.5:
+
+| | A writer writes |
+|---|---|
+| Encoding | UTF-8, without a byte order mark |
+| Spacing | No space, tab or line end anywhere outside a string, and none after the text. The examples below are broken into lines for the page only |
+| Properties | Every property that its section shows, in the order shown, and no other. None is optional: `wraps` is written as `null`, an empty file has `"chunks":[]` |
+| Numbers | Whole numbers from 0, in decimal digits, with no sign, no leading zero, no fraction and no exponent |
+| Strings | `"` is written `\"` and `\` is written `\\`. Every other character is written as itself, also outside ASCII. `/` is not escaped and nothing is written as `\u…`. Control characters cannot occur: no path, title or media type may hold one |
+| Letters | Identifiers and hexadecimal digits in lower case |
+
+That is what `serde_json` writes for a structure with its fields in that order, and
+what Python writes with `json.dumps(value, separators=(",", ":"), ensure_ascii=False)`.
+The vectors of T8 hold a path and a title outside ASCII, and a title with `"` and
+`\`.
+
+**A reader does not depend on that form.** It takes the bytes it was given, parses
+them, and never writes them again to compare. It refuses an unknown property, a
+missing one, one that is there twice, and a value of the wrong type. Another order
+or spacing from another writer would be read; it would only give other identifiers.
+The state files of 6.7 and the messages of 6.8 are not hashed, and are written as
+every state file and message is today.
+
 ### 6.1 Sealed chunk
 
 A piece `d` of a file or of the manifest, 1 to 262,144 bytes.
@@ -513,10 +561,10 @@ associated data that of 5.4. The identifier of the chunk is the content identifi
 these bytes, so it is a hash of ciphertext. A hash of plaintext is never stored
 outside a sealed blob and never sent.
 
-To open: compare the bytes with the identifier (**built**); decrypt with the key from
-the manifest; check that the plaintext has the length the manifest implies after
-padding, and that every byte after the true length is zero. Any failure refuses the
-chunk (`TUR-NETWORK-SEAL-003`).
+To open: compare the bytes with the identifier (**built**); check that the blob has
+the length the manifest implies after padding; decrypt with the key from the
+manifest; check that every byte after the true length is zero. Any failure refuses
+the chunk (`TUR-NETWORK-SEAL-003`).
 
 ### 6.2 Sealed manifest
 
@@ -531,8 +579,9 @@ The plaintext is one JSON text:
 
 | Rule | |
 |---|---|
-| Order | Files sorted by path, byte by byte; no path twice (as `TreeManifest`, **built**) |
+| Order | Files sorted by the UTF-8 bytes of the path; no path twice (as `TreeManifest`, **built**) |
 | Paths | The rules of `validate_path` (**built**, `src/content.rs`) |
+| Media type | Chosen from the end of the path as for an open site (`media_type_for`, **built**, `src/content.rs`); a reader refuses one that is not of the form of a media type |
 | Limits | At most 4,096 files; a file at most 1 GiB; all files at most 16 GiB; the text at most 16 MiB |
 | Chunks | A file of `size` bytes has exactly `ceil(size / 262144)` chunks; an empty file has none |
 | Membership | Every chunk named here is in the lists of the version (6.4), with the length `pad_len(n) + 16` for its piece of `n` bytes |
@@ -581,9 +630,10 @@ parse; check the rules. A reader does not recompute `salt`.
 | Rule | |
 |---|---|
 | Content | Every sealed chunk of the version, of files and of the manifest alike, with its length in bytes. Nothing else is said about it |
-| Order | By identifier, the 33 bytes compared as bytes, strictly rising within a list and from the last entry of one list to the first of the next |
-| Size | At most 8,192 entries; every list but the last has exactly 8,192 |
-| Lengths | Each is `p + 16` where 4,096 ≤ `p` ≤ 262,144 and `pad_len(p)` = `p` (`TUR-NETWORK-SEAL-005` otherwise) |
+| Order | By identifier, the 33 bytes compared as bytes, strictly rising within a list and from the last entry of one list to the first of the next. A node checks this in whatever order the lists reach it |
+| Size | At least 1 entry and at most 8,192; every list but the last has exactly 8,192. No list is empty: a version with no file still has its manifest chunk |
+| Lengths | Each is `p + 16` where 4,096 ≤ `p` ≤ 262,144 and `pad_len(p)` = `p`. A length that the padding cannot give is `TUR-NETWORK-SEAL-005` |
+| The blob | Has the length the list says. A length that the padding can give and that the blob does not have is `TUR-NETWORK-SEAL-004`: the list and the blob contradict each other |
 | Unreferenced | A blob that no manifest names is allowed, and readers ignore it |
 
 Sorting by identifier removes the order of files and of chunks within a file. An
@@ -599,7 +649,7 @@ entry is 66 bytes, so a full list is about 0.52 MiB, below the limit for a blob.
 |---|---|
 | `head` | The sealed head; its length is 16,384 |
 | `lists` | 1 to 16 lists, in order |
-| `wraps` | `null` in stages 1 and 2. From stage 3 the identifier of the wraps (6.10) |
+| `wraps` | `null` in stages 1 and 2, and it has to be there: a root without it, or with anything else in it, is refused by the code of stage 1. From stage 3 the identifier of the wraps (6.10) |
 
 The identifier of the root is the `root` of the site record. So the signature of the
 site covers every byte of a sealed version, as it covers an open one.
@@ -616,10 +666,15 @@ site:
 
 | Rule | Checked by | Code |
 |---|---|---|
-| If `sealed` is there, `title` is empty and `epoch` is 1 or more | everybody who opens the record | `-SEAL-004` |
-| A record is sealed if and only if the record before it is | everybody who holds the one before; the publisher's own tool always | `-SEAL-006` |
-| `epoch` is not lower than in the record before | the same | `-SEAL-006` |
-| Equal `epoch` means equal `commit`; a higher `epoch` means another `commit` | the same | `-SEAL-006` |
+| An open site has no `sealed` property. `"sealed":null` is refused | everybody who opens the record | as any record that does not parse |
+| If `sealed` is there, `v` is 1, `title` is empty, `epoch` is 1 or more and `commit` is 64 hexadecimal digits | everybody who opens the record | `-SEAL-004` |
+| A record is sealed if and only if every other record of the site is | everybody, against **every record of the site that it holds**, earlier or later, also across numbers it never saw; the publisher's own tool always | `-SEAL-006` |
+| `epoch` is not lower than in any earlier record, and not higher than in any later one | the same | `-SEAL-006` |
+| Equal `epoch` means equal `commit`; another `epoch` means another `commit` | the same | `-SEAL-006` |
+
+An unknown property inside `sealed` makes the record fail as any record with an
+unknown property does, with the code of the record and not `-SEAL-004`: the strict
+parser refuses it before any rule of this section is asked.
 
 **A site is sealed from its first version or never.** An open site was readable by
 its hosts; sealing it later would suggest a protection that its old versions never
@@ -638,20 +693,42 @@ higher `epoch`. It says: from this version on, a reader needs the key that fits 
 | File | Content | Secret | Stage |
 |---|---|---|---|
 | `sealed-keys.json` | `{"schema_version":1,"kind":"tur-network-sealed-keys","keys":[{"site":"s…","epoch":2,"key":"<64 hex>","from":"<node id>" or null,"at":1800000000}]}`. At most 4,096 keys. Mode 0600, and refused if its group or others have any access, as the node key is (**built** rule, `src/keys.rs`) | **yes** | 1 |
-| `sealed-sites.json` | For each sealed site this node publishes: `{"site":"s…","gen":"<32 hex>","epoch":2,"rotate":false,"readers":[{"node":"<node id>","since":1800000000}]}` | private | 1 |
+| `sealed-sites.json` | `{"schema_version":1,"kind":"tur-network-sealed-sites","sites":[…]}`, and for each sealed site this node publishes: `{"site":"s…","gen":"<32 hex>","epoch":2,"rotate":false,"readers":[{"node":"<node id>","since":1800000000}]}`. `epoch` is that of the version published last, and 0 before the first. At most 256 readers | private | 1 |
 | `person.json` | The person this node belongs to, and that person's records | no | 2 |
 | `people.json` | Records of other persons a site is shared with | private | 2 |
 | `node-enc-key.json` | The node's X25519 private key | **yes** | 3 |
 
-**A key enters `sealed-keys.json` only after it matched the `commit` of a valid signed
-record of that site and epoch.** The file never holds a key that was merely claimed.
-A key leaves it when no version that this node keeps uses its epoch any more. That is
-the only deletion by "destroying the key" that one node can do alone.
+**A key that came from anywhere else enters `sealed-keys.json` only after it matched
+the `commit` of a valid signed record of that site and epoch.** The file never holds
+a key that was merely claimed.
+
+There is one exception, and the first version of this document contradicted itself
+about it. **A publisher's node stores the key it has just made for its own next
+epoch before any record of that epoch exists** (7.1): the record cannot be signed
+before the key is safe on the disk. That key was made on this node from its own
+random bytes, so nothing about it can be false. It is given to nobody until a record
+of its epoch is signed and held, because a grant needs such a record (6.8).
+
+A key leaves the file when no version that this node keeps uses its epoch any more.
+That is the only deletion by "destroying the key" that one node can do alone. In
+detail, as **written** (`prune_keys`, `src/node/sites/sealed.rs`): whenever the kept
+versions of a site change, the node deletes the keys of that site for epochs that no
+kept version uses, if they are lower than the highest epoch in use. A key for a
+later epoch stays, because it may have come before its version. On the publisher's
+node the keys of the epoch published last and of the next one stay. If the record of
+a kept version is missing, nothing is deleted. With `sealed_keys` switched off, every
+key is deleted but those of sites that this node publishes.
+
+`sealed-sites.json` is the only place that says that a site which has no version yet
+is sealed. If it is lost before the first version, nothing on this node knows it, and
+the files could be published as an open site. The program that publishes has to
+close that gap (7.1). After the first version the signed records say it (6.6).
 
 ### 6.8 The key grant: `tur/key/1`
 
 A protocol of its own, opened by a trusted node with `connect`. The node that opened
-the stream sends `have` and `want`; the other answers each `want`, in order.
+the stream sends `have` and `want`; the other answers each `want`, in order. An
+answer that is not for the oldest open question ends the stream.
 
 ```json
 {"type":"have","site":"s…","epoch":2}
@@ -662,10 +739,10 @@ the stream sends `have` and `want`; the other answers each `want`, in order.
 
 | Message | Meaning |
 |---|---|
-| `have` | "You may ask me for this key." Sent only to a node that is entitled: when a share is made, when an epoch starts, and at each new connection. No answer |
+| `have` | "You may ask me for this key." Sent only to a node that is entitled, and only when there is a key to give: when a share is made, when an epoch starts, when the node gains `seal-keys`, and at each new connection. No answer |
 | `want` | "Give me this key." |
-| `grant` | The read key, and a signed site record of that site with that epoch, so that the key can be checked with nothing else at hand |
-| `none` | Not given. The reason is never told, as with every refusal (**built** rule) |
+| `grant` | The read key, and a signed site record of that site with that epoch, so that the key can be checked with nothing else at hand. It is the newest record of that epoch that is not withdrawn |
+| `none` | Not given. The reason is never told, as with every refusal (**built** rule). "You are not entitled" and "I have no such key" are the same answer |
 
 **A grant is not signed, and a key is never put in an envelope.** An envelope is a
 statement that anybody may show to anybody (tur-network.md 10.4, item 37); a key in
@@ -675,11 +752,24 @@ one in the record that the site signed.
 
 Who is given a key, in stage 1. All of these have to hold on the node that is asked:
 
-1. It holds the site's signing key. **In stage 1 only the publisher's node gives
-   keys**; every other node answers `none`.
+1. It publishes the site: it has an entry for it in `sealed-sites.json`. The core
+   never holds a site's signing key (the program around it does, **built**), so the
+   entry stands for "holds the signing key". **In stage 1 only the publisher's node
+   gives keys**; every other node answers `none`.
 2. The asking node is trusted and not revoked.
 3. Either it has the role `own-node` and the new ability `seal-keys`, or it is in
-   the `readers` of that site and asks for the current epoch.
+   the `readers` of that site and asks for the epoch of the version published last.
+4. The node holds a record of that epoch that is not withdrawn, and the key for it.
+   **The key of an epoch whose versions are all withdrawn is given to nobody.**
+
+A node that fails 2 cannot open the stream at all (**built**, `src/admission.rs`).
+If 1 or 3 fails, the person of the node that was asked is told
+(`TUR-NETWORK-SEAL-007`). If only 4 fails, there is nothing to tell: the asker is
+entitled and the key is not here, for example after the key file was lost. The asker
+sees `none` in both cases.
+
+A reader that is revoked is taken out of the `readers`, and a new epoch becomes due
+(8.2). The ability `seal-keys` means nothing on a node of another person.
 
 `seal-keys` is an ability like the four that exist (**built**, `src/record.rs`).
 Pairing does not give it. The person adds it by hand, for an own node that is meant
@@ -691,13 +781,24 @@ and a node with it off holds no read key and ignores `have`. With it on:
 - after `have` from an own node, it asks at once;
 - after `have` from a peer, it tells its person that a sealed site is offered, and
   asks only when the person fetches that site;
-- when it holds a record whose epoch it has no key for, it asks the nodes that sent
-  `have` for that site, when they connect and once an hour.
+- when it keeps or fetches a version whose epoch it has no key for, or waits for the
+  key of a newer one (7.2), it asks the nodes that sent `have` for that site, when
+  they connect and once an hour.
+
+A node ignores `have` for a site that it publishes itself, and `have` with epoch 0.
+It remembers at most 1,024 offers from one node.
 
 The receiver opens the record as any site record, checks that it is of that site and
-epoch, computes `commit` and compares. If it does not fit, nothing is stored, the
+epoch, computes `commit` and compares. If it holds a record of that epoch already,
+the key has to fit that one too. If it does not fit, nothing is stored, the
 stream is closed, and the person is told (`TUR-NETWORK-SEAL-002`). `have` and `want`
 count against the budget for questions about sites (**built**, `src/budget.rs`).
+
+**The record that comes with a grant proves the key and nothing more.** It is not
+put into the node's book of sites: the book takes a record only together with all of
+its content (**built** rule), and a key stream must not be a second way to move it.
+If the node was waiting for exactly this key (7.2), it then treats the record as it
+treats any record that a node tells it of.
 
 Stage 2 changes who is entitled and what a grant carries (8.4). It is a new protocol
 name, `tur/key/2`, as the rule for versions says.
@@ -840,15 +941,18 @@ node is ever told one of them.
 | Code | Condition |
 |---|---|
 | `-SEAL-001` | No read key for this site and epoch |
-| `-SEAL-002` | A key that was given or typed does not fit the signed record |
-| `-SEAL-003` | A sealed blob does not open: wrong tag, wrong length, or padding that is not zero |
-| `-SEAL-004` | A root, list, head, manifest or record's `sealed` part is not of the form described |
-| `-SEAL-005` | A sealed chunk has a length that the padding rule cannot give |
-| `-SEAL-006` | A sealed site would become open or the reverse; or an epoch went back |
-| `-SEAL-007` | A node asked for a key it is not entitled to |
-| `-SEAL-008` | A sealed site was offered for hosting and this node does not host sealed sites for that node |
-| `-SEAL-009` | The gateway was asked for a sealed site |
-| `-SEAL-010` | The key file cannot be read, or others can read it |
+| `-SEAL-002` | A key that was given or typed does not fit the signed record; the record that came with it is of another site or epoch; a typed key has a typing error, or no record of its site and epoch is held |
+| `-SEAL-003` | A sealed blob with the right identifier does not open: wrong tag, a length other than its piece needs, or padding that is not zero. The fault is the publisher's |
+| `-SEAL-004` | A root, list, head, manifest or record's `sealed` part is not of the form described, or two of them contradict each other: a chunk that no list names, a blob whose length is not the one its list says, a head for another site, version or epoch. Also: content sealed under another generation than the site has now is not signed (7.1) |
+| `-SEAL-005` | A list names a length that the padding rule cannot give |
+| `-SEAL-006` | A sealed site would become open or the reverse; an epoch went back; two keys for one epoch |
+| `-SEAL-007` | A node asked for a key it is not entitled to. Told to the person of the node that was asked, never to the asker |
+| `-SEAL-008` | A sealed site was offered for hosting and this node does not host sealed sites for that node. Told to the host's person; the offering node gets the one refusal a host ever sends (7.4) |
+| `-SEAL-009` | The gateway was asked for a sealed site. Assigned; nothing writes it yet (7.6) |
+| `-SEAL-010` | The key file cannot be read, or others can read it, or it is full |
+
+A value that the strict parser refuses before any of these rules is asked (an unknown
+property, `"sealed":null`) fails with the code of the thing it is in, as before.
 
 ## 7. How the existing parts work on a sealed site
 
@@ -859,21 +963,50 @@ On the publisher's node, by the command that publishes today, with one more word
 given the files, the time, and 48 random bytes that it uses only if a new read key or
 generation is due.
 
-1. For each file, in the order of the paths: read pieces of 262,144 bytes. Pad, seal
-   and store each. Remember its identifier, length and key. Never more than one
-   chunk is in memory (**built** behaviour of `TreeBuilder::add_file`).
-2. Write the manifest. Cut, seal and store it.
-3. Sort all identifiers, drop repetitions, write and store the lists.
-4. Take the number after the last record. If `rotate` is set, or there is no read key
-   yet: take the next epoch, make a key from the random bytes, and **write it to
-   `sealed-keys.json` before anything else happens**.
-5. Write the head; compute `salt` and `K_head`; seal and store it.
-6. Write and store the root.
-7. Sign the record, with an empty title and the `sealed` part.
-8. Pin the version as published. Clear `rotate`.
+The core's node does not hold the site's signing key and does not read files; the
+program around it does both (**built** division). So publishing is a conversation
+between the two, and this is the order as **written**:
+
+1. **Prepare.** The program asks the node to prepare the next version, with 48 fresh
+   random bytes. If `rotate` is set, or there is no usable key for the site, the
+   node makes the key of the next epoch and has it **written to `sealed-keys.json`
+   before anything else happens**. If the site's entry was lost, it makes a new one
+   with a new generation and no readers. Otherwise the random bytes are dropped.
+2. **Seal.** With the site's seed and the generation of the entry: for each file, in
+   the order of the paths, read pieces of 262,144 bytes; pad, seal and store each;
+   remember its identifier, length and key. Never more than one chunk is in memory
+   (**built** behaviour of `TreeBuilder::add_file`). Write the manifest; cut, seal
+   and store it. Sort all identifiers, drop repetitions, write and store the lists.
+3. **Prepare again.** Sealing can take long, and a reader may have been removed or a
+   re-seal asked for meanwhile. The second call makes a key if one became due.
+4. **Sign.** Take the number after the last record and the newest key of the site.
+   Write the head with the title; compute `salt` and `K_head`; seal and store it.
+   Write and store the root. Sign the record, with an empty title and the `sealed`
+   part. **Content that was sealed under another generation than the entry has now
+   is not signed** (`-SEAL-004`): a re-seal was asked for while it was being sealed,
+   and the program starts again at 2.
+5. **Publish.** Give the record to the node. It checks that the site is one of its
+   sealed sites and that it holds the key that fits the record, pins the version as
+   published, sets `epoch`, clears `rotate`, and tells the entitled nodes that are
+   connected.
 
 A version whose key is lost can be read by nobody, the publisher included. That is
-why step 4 comes before step 7.
+why the key is written in step 1 and the record is signed in step 4. **The program
+must not go on to step 4 if the key file could not be written.** The node asks for
+the file to be written and cannot see whether that worked; the program can.
+
+Two more duties of the program, because the core cannot do them (both **designed**,
+neither written, since no program publishes sealed sites yet):
+
+- It records that a site is sealed in its own entry for the site, beside the
+  directory and the title, when the site is created. It refuses to publish as open a
+  site that either its own entry or `sealed-sites.json` calls sealed. Without this,
+  losing `sealed-sites.json` before the first version would let one command send the
+  plaintext to every host (6.7).
+- It says so when a site key is exported or imported (14).
+
+The title that a person gives a sealed site is in the head, sealed. The program's own
+entry holds it in the clear on the publisher's node, as that node holds the files.
 
 ### 7.2 Copies on other nodes
 
@@ -890,6 +1023,26 @@ whether its root is sealed; nothing guesses from the bytes.
 **A reader fetches exactly as a host does.** It needs no key to fetch, and it stores
 ciphertext. So a node can hold a complete sealed site and read nothing of it. That is
 the normal state of a host and a possible state of a reader whose key has not come.
+
+**A node never gives up a version it can read for one it cannot.** A node keeps one
+version of a site that its person fetched, and a newer one takes its place (**built**
+for open sites). For a sealed site that is safe only if the newer one opens:
+
+| The node | A newer version arrives | |
+|---|---|---|
+| keeps no version of the site, or one it has no key for | It is fetched and kept, with or without a key | Nothing readable is lost |
+| can read what it keeps, and holds the key of the newer epoch | It is fetched and opened: the head and the manifest are decrypted and checked against the lists. If that works, it takes the place of the old one. If not, the old one stays and the person is told (12). A file chunk that does not open is found only when the file is read | **written** |
+| can read what it keeps, and holds no key for the newer epoch | **The old version stays.** The node notes that a newer one exists, tells its person once, and asks for the key (6.8). When the key comes, the row above applies | **designed; the code as written does the opposite** |
+
+The last row is the answer to a fault that the reading of the code found. As written,
+the node fetches the newer version, drops the one it could read, and deletes the old
+key with it. A reader who was away during a rotation then reads nothing until the
+publisher's node is reachable, and nothing ever again if it is gone; and if the key
+comes later and the version turns out not to open, the version before it is gone
+already. A reader that was removed loses its copy in the same way, which honest
+software may do and which the person did not ask for: a person who wants a copy gone
+withdraws or asks, and this design never promised that a key can be taken away.
+Section 16 says what has to change in the code.
 
 Because whole versions are fetched and reading is local, **a host does not learn which
 file a reader opens, or when.** It learns that the reader follows the site.
@@ -909,7 +1062,16 @@ A host cannot look at what it keeps for a sealed site. So hosting it is a separa
 decision: a setting `hosting_sealed`, with the values `nobody`, `own-nodes` and
 `everyone-allowed` (every node that has `blob-store`). It starts at `own-nodes` when
 hosting is switched on. An offer that it excludes is refused with the one code a host
-ever sends (`TUR-NETWORK-HOST-003`). Question 6 asks whether that default is right.
+ever sends (`TUR-NETWORK-HOST-003`); the host's own person is told why
+(`TUR-NETWORK-SEAL-008`). Question 6 asked whether that default is right, and the
+owner's answer is that it is.
+
+**Narrowing the setting deletes.** When `hosting_sealed` is changed so that it
+excludes a node, the sealed sites kept for that node are given up at once and their
+blobs are collected, exactly as when hosting is switched off or the node loses
+`blob-store` (**built** rule, extended as **written**). The publisher learns it at
+its next audit. A person who narrows the setting by mistake has destroyed copies that
+others relied on, so the command that changes it has to say so first (**designed**).
 
 ### 7.5 Withdrawal, deletion and packages
 
@@ -934,7 +1096,11 @@ files leave the protection there.
 ### 7.6 The gateway
 
 **The gateway does not serve sealed sites** (404, as for a site that is not there;
-`TUR-NETWORK-SEAL-009` in the log). Every user and every program of the computer can
+`TUR-NETWORK-SEAL-009` in the log). As **written**: a sealed site is left out of what
+the daemon hands to the gateway (`browsable`, `services/tur-networkd/src/sites.rs`),
+by the mark on the pin and by the record, on a node with the key as on one without.
+The line in the log and the test through a running gateway (T20) are not written.
+Every user and every program of the computer can
 read what the gateway serves (**built** limit, tur-network.md 5.5). Serving a sealed
 site there would hand the plaintext to exactly the neighbours it was sealed against.
 It can be served once the gateway knows who asks, which is open question 10 of
@@ -944,6 +1110,16 @@ tur-network.md, option (b). That is a condition, not a stage of this design.
 
 In outline; the daemon's `control.rs` would be the reference, as today.
 
+**None of the commands of stage 1 in this table is written.** As written, the core's
+node takes eight requests from the program around it (`SealedCommand`, `src/node.rs`):
+create, prepare, share, unshare, rotate, re-seal, take a printed key, and set the two
+settings. The daemon passes none of them on, and it has no path that seals files and
+signs a sealed record. The command line of the core can show a sealed site that is
+here, print one file of it (`site show`, `site cat`), and export and import its
+package. It refuses to publish as open a site that `sealed-sites.json` or a held
+record calls sealed. It cannot make, publish or share one, print a read key or take
+one. So today only the tests can make, share or rotate a sealed site.
+
 | Command | What it does | Stage |
 |---|---|---|
 | `site create --sealed` | A sealed site. It cannot be changed afterwards | 1 |
@@ -951,7 +1127,7 @@ In outline; the daemon's `control.rs` would be the reference, as today.
 | `site rotate SITE`, `site reseal SITE` | A new epoch at once, with a new version of the same content; a new generation, which stores and sends everything again | 1 |
 | `site open SITE --to DIRECTORY`, `site cat` | Plain files out of a sealed site | 1 |
 | `site read-key show SITE`, `site read-key take TEXT` | 6.9 | 1 |
-| `settings set sealed_keys`, `hosting_sealed`; `trust set NODE --abilities …,seal-keys` | The three switches. All start off, or at their narrowest | 1 |
+| `settings set sealed_keys`, `hosting_sealed`; `trust set NODE --abilities …,seal-keys` | Two settings and one ability. `sealed_keys` and the ability start off; `hosting_sealed` starts at `own-nodes` | 1 |
 | `person create`, `person show`, `person join`, `person enrol`, `person revoke` | Section 9 | 2 |
 | `site share SITE --with-person PERSON` | A share with every node of a person | 2 |
 | `person recover` | Section 9.4 | 3 |
@@ -983,6 +1159,9 @@ stateDiagram-v2
 The node that is asked keeps no state for a request. It decides each `want` on what
 its trust list and its `readers` say at that moment.
 
+`Held` ends only when the version is no longer kept. While a newer version waits for
+its key (7.2), the older one is kept, so its key is too.
+
 ### 8.2 Removing a reader, and rotation
 
 One machine for each sealed site, on its publisher's node.
@@ -998,6 +1177,10 @@ stateDiagram-v2
 
 - In `Due` the removed node is answered `none` at once. Nodes that are still entitled
   are still given the old key: they may need it for the version that is there.
+- A reader that is revoked is removed from the `readers` of every site, as if the
+  person had removed it, and each of those sites becomes `Due`. An own node that
+  loses `seal-keys`, or stops being an own node, makes every sealed site `Due`.
+  `Due` is written to `sealed-sites.json` at once, so a restart does not forget it.
 - **Nothing new exists between `Due` and the next version**, so waiting for the next
   version loses nothing. `site rotate` publishes one at once for a person who wants
   the hosts to see the new epoch now.
@@ -1319,14 +1502,15 @@ goes on serving it ciphertext until its own person changes that.
 | A second attempt at the same version number has other content | Another salt, another head key (5.4). Nothing repeats | Nothing |
 | A reader loses `sealed-keys.json` | It holds ciphertext and asks again | Nothing, if a source is reachable |
 | The publisher loses `sealed-keys.json` | It cannot open its own site from the store. It still has the files and the site key, so the next version gets a new epoch and every reader asks again | Publish again |
-| The publisher loses `sealed-sites.json` | The readers and the generation are gone. Nobody is given a key until readers are named again. The next version is a re-seal | Name the readers again |
+| The publisher loses `sealed-sites.json` | The readers and the generation are gone. No node is given a key (6.8, rule 1) until the next version is prepared, which makes a new entry. The next version is a re-seal under a new epoch, without readers. An own node with `seal-keys` that asks meanwhile is answered `none`, and the publisher's person is told that a key was refused | Publish again; name the readers again |
+| The publisher loses `sealed-sites.json` before the first version | Nothing on the node says that the site is sealed (6.7) | The program's own entry for the site has to say it (7.1). Until that is written: create the site again |
 | The site key is lost, a read key is not | The site can be read and never changed (**built** limit) | A new site |
-| A reader is away while the epoch changes | It sees the record, lacks the key, asks when a source is connected | Nothing |
+| A reader is away while the epoch changes | It sees the record, lacks the key, **keeps the version it can read** (7.2), and asks when a source is connected. Stage 1: the only source is the publisher's node | Nothing, if the publisher's node comes back. If not: the printed key of the new epoch |
 | The publisher's node is gone for good | Stage 1: readers that hold the key go on reading what hosts have; nobody new can be given it, except by the printed key. Stage 2: any listed node that holds it gives it. Stage 3: the wraps are with the site | Stage 1: keep a printed key |
 | A host sends wrong bytes | Refused by the identifier (**built**) | Nothing |
 | A blob is damaged on a reader's disk | It counts as absent (**built**) and is fetched again | Nothing |
 | A chunk has the right identifier and does not open | The publisher wrote a wrong key, or the publisher's node is faulty. That file cannot be read. The person is told (`-SEAL-003`) | Tell the publisher |
-| A new version's head or manifest does not open | The reader keeps showing the version before it, and says that a newer one is there and broken | Tell the publisher |
+| A new version's head or manifest does not open | The reader keeps showing the version before it, and says that a newer one is there and broken. It does not fetch that version again; the next one is taken as usual. **This holds only if the key was there before the version was kept** (7.2) | Tell the publisher |
 | A key that was given does not fit | Not stored; the stream is closed; the person is told | Ask the publisher; distrust the source |
 | A record's epoch is lower than one held | The record is refused (`-SEAL-006`) | Nothing |
 | The paper key is lost, nodes remain (stage 2) | Everything works. No node can be added or removed for good, and a freeze cannot be ended | A new person, while the nodes still exist |
@@ -1335,10 +1519,33 @@ goes on serving it ciphertext until its own person changes that.
 
 ## 13. What the implementation has to test
 
-Nothing below exists. The names are the test names. Each stage is finished when its
-tests run in CI with the rest, and not before. The core's tests need no network, as
-today; the end-to-end ones run in the three-daemon harness that exists (**built**,
+The names are the test names. Each stage is finished when its tests run in CI with
+the rest, and not before. The core's tests need no network, as today; the end-to-end
+ones run in the three-daemon harness that exists (**built**,
 `services/tur-networkd/tests/`).
+
+**As of 23 December 2026 every test of 13.1 to 13.4 but T20 is written under the name
+given here, and none has run.** Where each is, and where it is less than this section
+asks:
+
+| Tests | Where | Less than asked |
+|---|---|---|
+| T1 to T6, T10 | `src/seal.rs` | |
+| T7 to T9, T24, T35, T36; T14 and T15 for the lists | `src/sealed.rs` | T8 has no vector for a site with more than one list |
+| T14, T16 | `src/fetch.rs` | |
+| T11, T34 | `src/sealkeys.rs` | T11 shows the order of the node's requests. Nothing shows that the program around the node stops when the key file cannot be written (7.1) |
+| T17 | `src/package.rs` | |
+| T31 | `src/site.rs` | |
+| T12, T13, T18, T19, T21 to T23, T25 to T30, T32, T33, T37 | `tests/simulated_sealed.rs`: nodes of the core that exchange the real frames, with no daemon, no socket and no log | **T12 is not three daemons. T13 and T26 search the frames, state files, stores and debug forms of simulated nodes, not what a daemon sends, stores and logs.** They cannot be more until the daemon has commands for sealed sites (7.7) |
+| T20 | not written | A test beside it shows that a sealed pin is not handed to the gateway. Nothing runs a gateway |
+| Fuzzing, the benchmark | not written | A test in `src/sealed.rs` feeds changed bytes to the four parsers; it is no fuzz target |
+
+Four of the written tests do not yet test the rule of 7.2, because the code does not
+keep it: T27 asserts that the removed reader has lost the first version, which is
+the fault and not the design; T32 passes whichever of the key and the version comes
+first, and has no case in which the publisher never returns; T37 gives the reader
+the key before the broken version, and not after; and no test has a reader whose
+publisher is gone after a rotation. They change with the code (16).
 
 ### 13.1 Stage 1: sealing
 
@@ -1351,7 +1558,7 @@ today; the end-to-end ones run in the three-daemon harness that exists (**built*
 | T5 | `the_same_chunk_seals_to_the_same_blob_and_a_changed_one_does_not` | Deduplication, and its limit |
 | T6 | `a_chunk_of_another_site_with_the_same_plaintext_has_another_identifier` | Nothing is equal across sites |
 | T7 | `a_reseal_changes_every_identifier` | The generation |
-| T8 | `sealing_vectors_match_the_independent_reference` | A second implementation, in Python with the `cryptography` package, written from this document alone, gives the same bytes for a fixed seed, generation and file set |
+| T8 | `sealing_vectors_match_the_independent_reference` | A second implementation, in Python, written from this document alone, gives the same bytes for a fixed seed, generation and file set. As **written** it uses the standard library only, with ChaCha20, Poly1305 and the Ed25519 public key written out from their RFCs and checked against the RFCs' vectors: nothing to install, and nothing borrowed from a library that the first implementation could share a fault with. `tests/vectors/sealing_reference.py` prints `tests/vectors/sealing.json` |
 | T9 | `a_sealed_site_reads_back_byte_for_byte` | With empty files, files of 1 byte, of exactly one chunk, of one chunk and one byte, and a manifest of more than one chunk |
 | T10 | `a_second_attempt_at_one_version_number_never_reuses_a_head_key` | The salt of the head |
 | T11 | `a_crash_between_storing_the_key_and_signing_loses_nothing` | The order of 7.1 |
@@ -1360,7 +1567,7 @@ today; the end-to-end ones run in the three-daemon harness that exists (**built*
 
 | | Test | Shows |
 |---|---|---|
-| T12 | `a_host_stores_and_audits_a_sealed_site_without_a_key` | End to end, three daemons, the host with `sealed_keys` off |
+| T12 | `a_host_stores_and_audits_a_sealed_site_without_a_key` | End to end, three daemons, the host with `sealed_keys` off. As **written**: three hosts on the simulated network |
 | T13 | `nothing_a_host_is_given_contains_a_path_a_title_or_a_plaintext_hash` | Every byte sent to the host and stored by it is searched for the paths, the title, pieces of the files, and the SHA-256 of every plaintext chunk and file |
 | T14 | `sealed_sizes_that_no_padding_gives_are_refused_by_a_host` | `-SEAL-005` |
 | T15 | `a_list_that_is_not_sorted_or_names_a_blob_twice_is_refused` | 6.4 |
@@ -1380,12 +1587,12 @@ today; the end-to-end ones run in the three-daemon harness that exists (**built*
 | T24 | `a_wrong_key_is_refused_by_the_commitment_before_anything_is_decrypted` | No decryption is attempted |
 | T25 | `a_node_with_sealed_keys_off_never_asks_and_never_stores` | The blind node |
 | T26 | `a_key_never_appears_in_an_envelope_a_log_or_an_error` | Searched in everything the daemons wrote and sent |
-| T27 | `an_unshared_reader_cannot_read_what_is_published_afterwards` | Rotation. The removed node has the new ciphertext and its old keys |
+| T27 | `an_unshared_reader_cannot_read_what_is_published_afterwards` | Rotation. The removed node has its old keys and is refused the new one. It still reads the version it had (7.2) |
 | T28 | `an_unshared_reader_still_reads_what_did_not_change` | **The limit, as a test.** If this one ever fails, the document is wrong, and somebody should find out why |
 | T29 | `after_a_reseal_an_unshared_reader_reads_nothing_of_the_new_version` | 8.3 |
 | T30 | `a_revoked_own_node_is_not_given_the_next_epoch` | 8.2 |
 | T31 | `an_epoch_never_goes_back` and `a_sealed_site_never_becomes_open` | `-SEAL-006`, both directions |
-| T32 | `a_reader_away_during_a_rotation_reads_again_after_it_reconnects` | 12 |
+| T32 | `a_reader_away_during_a_rotation_reads_again_after_it_reconnects` | 12. Also: while the key is missing, and if the publisher never returns, it reads the version it had |
 | T33 | `a_printed_read_key_opens_the_site_and_a_mistyped_one_is_refused` | 6.9 |
 | T34 | `the_key_file_is_refused_when_others_can_read_it` | `-SEAL-010` |
 
@@ -1395,7 +1602,7 @@ today; the end-to-end ones run in the three-daemon harness that exists (**built*
 |---|---|---|
 | T35 | `a_publisher_that_lies_in_the_manifest_is_refused` | A chunk that is not in the lists; a size that does not fit the chunks; a path that leaves the site; a path twice; padding that is not zero; a key that does not open |
 | T36 | `a_head_for_another_site_version_or_epoch_is_refused` | 6.3 |
-| T37 | `a_head_that_does_not_open_leaves_the_previous_version_readable` | 12 |
+| T37 | `a_head_that_does_not_open_leaves_the_previous_version_readable` | 12, whether the key was there before the broken version or came after it |
 
 Fuzzing, with the targets that exist as the model: the parsers of the root, the list,
 the head's plaintext and the manifest; from stage 2 the person's record; from stage 3
@@ -1447,6 +1654,18 @@ For the code: `SiteRecord` gains an optional property, and the pin gains a mark.
 are read from old files as "open". No file that exists today has to be rewritten, and
 a node that runs the old code refuses a sealed record as malformed, which is the safe
 direction. Nothing was released, so no node in the world runs the old code.
+
+**Moving a sealed site to another publishing node.** A site key can be exported and
+imported (**built**, `site key export`). The key file does not say whether its site
+is sealed, and a node that has the key and no record of the site cannot know it. Such
+a node would also sign version 1 a second time, which is wrong for an open site too
+(**built** limit). For a sealed site the damage is worse: the files could go out in
+the clear under the site's name to any host that has not seen the sealed records.
+Until the key file carries the mark (**designed**, with the program's duty in 7.1),
+the rule for people is: **move a sealed site only together with its package** (7.5),
+so that the records come with the key. With the records, the signing code refuses an
+open version (6.6). Then prepare a version there: the new node makes its own entry,
+a new generation and a new epoch, and the readers are named again.
 
 ## 15. Performance: estimates, not measurements
 
@@ -1535,7 +1754,7 @@ The smallest part that is useful and safe on its own.
 |---|---|
 | Contains | Sections 5, 6.1 to 6.9, 7, 8.1 to 8.3, 11 (with nodes), 13.1 to 13.4 |
 | New dependency | None. `ring`, which the core has, gives every primitive |
-| Changes to code that exists | `SiteRecord`; the pin; the walk and the download; one ability; three settings; one protocol; the control commands. No change to `tur/host/1`, `tur/blob/1`, `tur/site/1` or the audit |
+| Changes to code that exists | `SiteRecord`; the pin; the walk and the download; one ability; two settings; one protocol; the control commands. No change to `tur/host/1`, `tur/blob/1`, `tur/site/1` or the audit |
 | Useful for | A person who wants copies of private files on other people's nodes, and to read them on their own nodes and on those of a few people they name |
 | Not in it | The person. Recovery after every node is lost, except by printed keys. A reader that never meets the publisher. Any protection of the key file |
 | Safe on its own because | A host has no key and is sent none. Every limit of stage 1 is a limit of availability or convenience, not of confidentiality against hosts. The exception is stated in 9.3: a stolen own node can still revoke the others first, as today |
@@ -1544,7 +1763,11 @@ The smallest part that is useful and safe on its own.
 
 - **The independent reference (T8) cannot be made to agree** from this document
   alone. Then the document is ambiguous, and the formats are fixed on paper before
-  any more code.
+  any more code. *23 December 2026: the reference was written from this document and
+  its vectors were reproduced by a third program written from this document by its
+  author, with a library for the primitives. All three had to assume how JSON is
+  written, which the document did not say; section 6 says it now. Whether the Rust
+  code gives the same bytes is not known until it runs.*
 - **A review finds a fault in the chunk construction** (5.4). Turn to random chunk
   keys, kept by the publisher in a local table from plaintext hash to key. Formats,
   hosts and readers do not change; only the publisher's derivation does. This is why
@@ -1556,6 +1779,34 @@ The smallest part that is useful and safe on its own.
 - **The owner decides that hosts must be able to inspect what they hold.** Then
   sealed sites stay with own nodes only (`hosting_sealed` fixed at `own-nodes`), which
   is still a use.
+
+#### Stage 1 as written, 23 December 2026
+
+Written, not compiled, not run: the sealing and the formats (`src/seal.rs`,
+`src/sealed.rs`); the key file, the publisher's entries and the printed key
+(`src/sealkeys.rs`); `tur/key/1`, the grants and the rotation
+(`src/node/sites/sealed.rs`); the record's `sealed` part and its rules
+(`src/site.rs`); the walk, the download, packages and hosting for sealed versions;
+the codes; the tests of 13 as listed there; the reference and its vectors.
+
+Not written: every command of 7.7, and with them the daemon's path that seals files
+and signs; the program's duties of 7.1; the log line and the test of 7.6; the fuzz
+targets; the benchmark; any test with daemons.
+
+Where the code as written differs from this document, the code has to change:
+
+| | This document | The code as written | What has to change |
+|---|---|---|---|
+| 1 | A node never gives up a version it can read for one it cannot (7.2) | A newer version whose key is missing is fetched and takes the place of the readable one; the old key is then deleted (`complete` and `keep` in `src/node/sites.rs`, `check_opens` and `prune_keys` in `src/node/sites/sealed.rs`) | Before a fetch for the person's own copy is aimed at a sealed record: if the kept version opens with a key that is held and no key is held for the record's epoch, do not fetch. Remember the record for the site, tell the person once, count its epoch among those to ask for, and accept a printed key against it. When the key is stored, treat the remembered record as one that a node has just told of. Forget it when the site is unpinned or withdrawn. T27, T32 and T37 change as 13 says |
+| 2 | The program does not sign if the key file could not be written; it records that a site is sealed in a second place (7.1) | No program publishes sealed sites | With the commands of 7.7 |
+| 3 | `TUR-NETWORK-SEAL-009` in the log, and T20 (7.6) | The sealed site is left out silently | With the commands of 7.7 |
+
+Not differences, and still to be known by whoever reads the code: a key that fits
+the record shown replaces another key held for the same site and epoch, which only a
+publisher that signed two keys for one epoch can cause; the frame that carries a
+grant shows the key in its debug form, so no program may print frames; the document
+of the key file is cleared from memory by the function that saves it and by no other
+caller.
 
 ### Stage 2: the person
 
@@ -2017,6 +2268,10 @@ exists nowhere else. (b) Ship as an experiment and seek review later. **Recommen
 
 - Whether the construction of 5.4 is sound. It was argued, not proved, and not
   reviewed.
+- **Whether the code of stage 1 compiles, and whether it does what this document
+  says.** It was written without a compiler and read by the author of this document,
+  who ran the Python reference and nothing else. A reading finds what a reader thinks
+  of. The tests of section 13 have found nothing yet, because they have not run.
 - Every figure in section 15.
 - What the new crates bring into the core's tree.
 - Whether people can live with a paper key.
