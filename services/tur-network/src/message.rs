@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 
-//! Messages, and how each one is delivered exactly once.
+//! Messages, and how far each one is delivered once and only once.
 //!
 //! The sender keeps a message in its [`Outbox`] and sends it again until the
 //! receiver acknowledges it. The receiver remembers the identifiers it has
@@ -8,8 +8,31 @@
 //! time only, and acknowledges it every time, because the first
 //! acknowledgement may have been lost.
 //!
-//! Both are written to the disk whenever they change, so a restart loses
-//! nothing that is waiting and repeats nothing that was delivered.
+//! Both are written to the disk whenever they change, so an orderly restart
+//! loses nothing that is waiting and repeats nothing that was delivered.
+//!
+//! # What is promised
+//!
+//! A message is delivered once to the application as long as
+//!
+//! * the sender does not send it again after the receiver has accepted
+//!   [`DEFAULT_REMEMBERED`] (4096) later messages, those of all senders
+//!   together. The inbox remembers that many pairs of sender and identifier,
+//!   and then forgets the one it has known longest. A message that comes again
+//!   after that is delivered again. An honest sender comes to that only if its
+//!   acknowledgement is lost and it is away while others send that many;
+//! * the receiver does not stop in the moment between the delivery and the
+//!   writing of the inbox. Then the sender has no acknowledgement and sends
+//!   the message again, and it is delivered a second time. That is chosen: in
+//!   the other order a message could be lost.
+//!
+//! In both cases the second delivery has the **same identifier** and sender as
+//! the first, because the sender writes its outbox, with the identifiers, to
+//! the disk before it sends anything. An application for which a repeated
+//! message matters can drop it by these two.
+//!
+//! A message is lost only if the sender revokes the receiver or loses its
+//! outbox, or the application loses what it was given.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -28,7 +51,8 @@ pub const MAX_BODY: usize = 16 * 1024;
 /// How many messages wait for one peer at most, unless said otherwise.
 pub const DEFAULT_QUEUE: usize = 256;
 
-/// How many identifiers an inbox remembers, unless said otherwise.
+/// How many identifiers an inbox remembers, of all senders together, unless
+/// said otherwise. A message is recognised as delivered for that long.
 pub const DEFAULT_REMEMBERED: usize = 4096;
 
 /// How long to wait for an acknowledgement before sending again.
@@ -291,7 +315,7 @@ struct InboxFile {
     seen: Vec<Seen>,
 }
 
-/// Which messages have been delivered already.
+/// Which messages have been delivered already, as far back as it remembers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inbox {
     limit: usize,
@@ -551,6 +575,25 @@ mod tests {
         delivered.sort_unstable();
         let expected: Vec<String> = (1..=5).map(|number| message(number).id).collect();
         assert_eq!(delivered, expected);
+    }
+
+    /// The receiver stops after a delivery and before its inbox is on the disk.
+    #[test]
+    fn a_message_repeated_after_a_crash_has_the_same_identifier() {
+        let mut outbox = Outbox::default();
+        outbox.enqueue(message(1)).expect("queued");
+        let mut inbox = Inbox::default();
+        let on_disk = inbox.to_json().expect("written");
+        let first = due(&mut outbox, NOW_MS);
+        assert!(inbox.accept(&first[0]));
+
+        // Both sides start again from what they had written.
+        let mut inbox = Inbox::from_json(&on_disk).expect("read");
+        let mut outbox = Outbox::from_json(&outbox.to_json().expect("written")).expect("read");
+        let second = due(&mut outbox, NOW_MS);
+        assert_eq!(second, first);
+        assert!(inbox.accept(&second[0]));
+        assert!(!inbox.accept(&second[0]));
     }
 
     #[test]

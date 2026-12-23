@@ -70,6 +70,16 @@
 //! refused, a blob is said to be missing, and a stream with questions about
 //! sites is closed. The person is told once in each window.
 //!
+//! # A crash in the middle of a delivery
+//!
+//! For a new message the node says [`Action::Deliver`], then
+//! [`Action::Persist`] for the inbox, and then sends the acknowledgement. If
+//! the shell stops after the first and before the second is on the disk, the
+//! application has the message and the inbox does not know it. The other node
+//! has no acknowledgement and sends the message again, and it is delivered a
+//! second time, with the same [`Message::id`] and [`Message::from`]. A shell
+//! that keeps messages should drop one it has already.
+//!
 //! # While participation is switched off
 //!
 //! The node makes no connection and sends nothing. A connection or stream it
@@ -504,9 +514,10 @@ pub enum Action {
     /// Write one part of the state to the disk ([`Node::state`],
     /// [`NodeState::save`]).
     Persist(StateFile),
-    /// Hand a message to the application. Each message is delivered once. It
-    /// comes before the [`Action::Persist`] that remembers it, so a crash
-    /// between the two repeats a message rather than losing it.
+    /// Hand a message to the application. It is delivered once as long as the
+    /// inbox remembers it ([`crate::message`] says how long that is). It comes
+    /// before the [`Action::Persist`] that remembers it, so a crash between the
+    /// two repeats a message, with the same identifier, rather than losing it.
     Deliver(Message),
     /// Tell the person, or the log.
     Notify(Notice),
