@@ -150,7 +150,8 @@ use crate::op::{
 };
 use crate::owner::{OwnerKey, OwnerSpec};
 use crate::record::{
-    Admin, Change, Guarded, GuardedChange, HistoryEntry, Life, Mode, NameRecord, PendingRecovery, Transfer,
+    Admin, Change, Guarded, GuardedChange, HistoryEntry, Life, Mode, NameRecord, PendingRecovery,
+    Transfer,
 };
 
 /// The most administrators of one name.

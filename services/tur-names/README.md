@@ -259,6 +259,9 @@ for recovery keys and owners. Nothing sends a message by itself.
   recent final block from somebody you trust.
 - **No price.** The daily limit for a key stops nobody who makes more keys. A
   person can register thousands of names, and fill the queues of the witnesses.
+- **Names that begin anew.** Links and bookmarks to a name that expired lead to
+  whoever registers it next. Look at the epoch and the history of a name that you
+  have trusted before.
 - **Growth.** The history is never cut, and every follower keeps and replays
   all of it.
 - **Everything is public**, for ever: names, keys, targets and who got a name
@@ -301,7 +304,9 @@ limits for each connection and each key are part of it.
 - Unit tests beside each module: every rule and every refusal with its code.
 - `tests/demonstration.rs`: the demonstration of the owner's brief, step by
   step, with both names, and its variants.
-- `tests/names.rs`: names below names, several keys, recovery, front-running.
+- `tests/names.rs`: names below names, several keys, recovery, the guard, and
+  front-running: a client that shows a name too early loses it, a follower does
+  not. Lifetimes are tested beside the rules, because the simulation is short.
 - `tests/consensus.rs`: three hundred schedules with late and lost messages,
   partitions, crashes and one dishonest witness, checked for contradictions,
   and the bounds for speed and silence in a calm network.
