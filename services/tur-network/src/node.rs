@@ -1414,13 +1414,7 @@ impl Node {
             .map(|(stream, _)| *stream)
     }
 
-    fn send_due_messages(
-        &mut self,
-        peer: NodeId,
-        stream: u64,
-        now_ms: u64,
-        out: &mut Vec<Action>,
-    ) {
+    fn send_due_messages(&mut self, peer: NodeId, stream: u64, now_ms: u64, out: &mut Vec<Action>) {
         let jitter = self.next_jitter();
         let messages = self
             .state

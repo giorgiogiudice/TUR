@@ -197,9 +197,7 @@ impl Outbox {
             for entry in queue.iter_mut().filter(|entry| entry.next_ms <= now_ms) {
                 let delay = backoff.delay_ms(entry.attempts, jitter);
                 entry.attempts = entry.attempts.saturating_add(1);
-                entry.next_ms = now_ms
-                    .saturating_add(backoff.base_ms)
-                    .saturating_add(delay);
+                entry.next_ms = now_ms.saturating_add(backoff.base_ms).saturating_add(delay);
                 messages.push(entry.message.clone());
             }
         }
@@ -471,10 +469,7 @@ mod tests {
             waits.push(wait);
             now_ms += wait;
         }
-        assert_eq!(
-            waits,
-            vec![10_000, 15_000, 25_000, 45_000, 65_000, 65_000]
-        );
+        assert_eq!(waits, vec![10_000, 15_000, 25_000, 45_000, 65_000, 65_000]);
     }
 
     #[test]

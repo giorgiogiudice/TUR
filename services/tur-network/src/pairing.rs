@@ -304,9 +304,7 @@ struct OpenInvitation {
 
 impl OpenInvitation {
     fn is_open(&self, now: u64) -> bool {
-        !self.used
-            && self.failed_attempts < MAX_ATTEMPTS
-            && now < self.invitation.expires_at
+        !self.used && self.failed_attempts < MAX_ATTEMPTS && now < self.invitation.expires_at
     }
 
     /// Why it is not open. Only asked of one that is not.
@@ -959,8 +957,7 @@ mod tests {
         let encoded = &text[TICKET_PREFIX.len()..];
         let json = base32_decode(encoded).expect("base32");
         let json = String::from_utf8(json).expect("text");
-        let encode =
-            |json: &str| format!("{TICKET_PREFIX}{}", base32_encode(json.as_bytes()));
+        let encode = |json: &str| format!("{TICKET_PREFIX}{}", base32_encode(json.as_bytes()));
         assert_eq!(encode(&json), text);
         let secret_text = "09".repeat(16);
         assert!(json.contains(&secret_text));

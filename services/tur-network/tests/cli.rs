@@ -161,7 +161,9 @@ fn an_invitation_gives_a_ticket_once() {
     assert!(!shown.contains(secret));
 
     // A second invitation is kept beside the first.
-    let own = ["invite", "create", "--role", "own-node", "--label", "laptop"];
+    let own = [
+        "invite", "create", "--role", "own-node", "--label", "laptop",
+    ];
     let printed = scratch.ok(&own);
     assert!(printed.starts_with("tur-pair:"), "{printed}");
     let stored = std::fs::read_to_string(&file).expect("read");

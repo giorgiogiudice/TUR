@@ -131,8 +131,12 @@ pub fn to_document<T: Serialize>(document: &T) -> Result<String, NetworkError> {
 /// [`NetworkCode::StateInvalid`]. The detail says where the text is wrong and
 /// does not quote it, because some documents hold secrets.
 pub fn from_document<T: DeserializeOwned>(text: &str) -> Result<T, NetworkError> {
-    serde_json::from_str(text)
-        .map_err(|error| invalid(&format!("not a document of the expected form{}", place(&error))))
+    serde_json::from_str(text).map_err(|error| {
+        invalid(&format!(
+            "not a document of the expected form{}",
+            place(&error)
+        ))
+    })
 }
 
 /// Checks the version and the kind every state document begins with.
@@ -167,11 +171,7 @@ mod tests {
     use crate::testing::Scratch;
 
     fn mode(path: &Path) -> u32 {
-        fs::metadata(path)
-            .expect("it exists")
-            .permissions()
-            .mode()
-            & 0o777
+        fs::metadata(path).expect("it exists").permissions().mode() & 0o777
     }
 
     #[test]

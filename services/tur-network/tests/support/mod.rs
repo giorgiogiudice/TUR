@@ -237,12 +237,16 @@ impl Network {
     }
 
     fn short_code(&self, id: NodeId, other: NodeId) -> String {
-        let found = self.notices(id).iter().rev().find_map(|notice| match notice {
-            Notice::Paired {
-                peer, short_code, ..
-            } if *peer == other => Some(short_code.clone()),
-            _ => None,
-        });
+        let found = self
+            .notices(id)
+            .iter()
+            .rev()
+            .find_map(|notice| match notice {
+                Notice::Paired {
+                    peer, short_code, ..
+                } if *peer == other => Some(short_code.clone()),
+                _ => None,
+            });
         found.expect("the nodes are paired")
     }
 

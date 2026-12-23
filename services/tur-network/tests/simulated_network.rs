@@ -69,7 +69,9 @@ fn refusals(notices: &[Notice], peer: NodeId, code: NetworkCode) -> usize {
 }
 
 fn numbered(count: usize) -> Vec<String> {
-    (1..=count).map(|number| format!("message {number}")).collect()
+    (1..=count)
+        .map(|number| format!("message {number}"))
+        .collect()
 }
 
 #[test]

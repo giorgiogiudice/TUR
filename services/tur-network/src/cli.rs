@@ -347,9 +347,7 @@ fn dispatch(cli: &Cli, out: &mut dyn Write) -> Result<(), Failure> {
             let path = state_directory(cli)?.join(StateFile::Settings.as_str());
             match command {
                 SettingsCommand::Show => settings_show(&path, json, out),
-                SettingsCommand::Set { name, value } => {
-                    settings_set(&path, name, value, json, out)
-                }
+                SettingsCommand::Set { name, value } => settings_set(&path, name, value, json, out),
             }
         }
     }

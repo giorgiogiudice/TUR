@@ -343,7 +343,8 @@ impl AddressBook {
     /// Drops every expired record. Returns whether there was one.
     pub fn prune(&mut self, now: u64) -> bool {
         let before = self.entries.len();
-        self.entries.retain(|_, entry| now < entry.record.expires_at);
+        self.entries
+            .retain(|_, entry| now < entry.record.expires_at);
         self.entries.len() != before
     }
 
@@ -447,7 +448,11 @@ mod tests {
         for wrong in ["", "relay.example", "https://", "://x", "https://a b"] {
             assert!(relay(wrong).validate().is_err(), "{wrong}");
         }
-        assert!(relay(&format!("https://{}", "a".repeat(600))).validate().is_err());
+        assert!(
+            relay(&format!("https://{}", "a".repeat(600)))
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]
