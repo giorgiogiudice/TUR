@@ -27,12 +27,13 @@
 //!
 //! # A version that can be read is not given up for one that cannot
 //!
-//! While the version the person fetched opens with a key that is here, a newer
-//! one whose key is missing is not fetched. It is remembered, the person is told
-//! once, and its key is asked for. When the key comes, the version is fetched,
-//! and it takes the place of the other one only if it opens. What is remembered
-//! is not written to the disk: after a restart the first node that is asked for
-//! the newest version tells of it again, and the person hears of it again.
+//! While the version the person fetched opens with a key that is here, or would
+//! if no blob of it were missing or damaged, a newer one whose key is missing is
+//! not fetched. It is remembered, the person is told once, and its key is asked
+//! for. When the key comes, the version is fetched, and it takes the place of
+//! the other one only if it opens. What is remembered is not written to the
+//! disk: after a restart the first node that is asked for the newest version
+//! tells of it again, and the person hears of it again.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -369,9 +370,22 @@ impl Node {
         }
     }
 
+    /// Whether the person fetched a version of a sealed site that they can read
+    /// with a key that is here, or could if no blob of it were missing or
+    /// damaged. If they give up their copy, the key goes with it. False for an
+    /// open site, and for a copy that is only hosted.
+    pub fn reads_kept(&self, site: &SiteId) -> bool {
+        let pin = self.state.pins.get(&PinReason::Fetched { site: *site });
+        let kept = pin.and_then(|pin| self.state.sites.version(site, &pin.root));
+        kept.is_some_and(|kept| {
+            let key = self.state.sealed_keys.for_record(kept);
+            key.is_some_and(|key| SealedVersion::is_worth_keeping(&*self.store, kept, key))
+        })
+    }
+
     /// Whether the person would lose what they can read if this version took the
-    /// place of the one that is kept: there is no key for it, and the other one
-    /// opens.
+    /// place of the one that is kept: there is no key for it, and there is a
+    /// good one for the other ([`Node::reads_kept`]).
     pub(super) fn must_wait(&self, record: &SiteRecord) -> bool {
         let site = record.site;
         let keys = &self.state.sealed_keys;
@@ -380,14 +394,7 @@ impl Node {
             return false;
         }
         let pin = self.state.pins.get(&PinReason::Fetched { site });
-        let Some(pin) = pin.filter(|pin| pin.root != record.root) else {
-            return false;
-        };
-        let kept = self.state.sites.version(&site, &pin.root);
-        kept.is_some_and(|kept| {
-            let key = keys.for_record(kept);
-            key.is_some_and(|key| SealedVersion::open(&*self.store, kept, key).is_ok())
-        })
+        pin.is_some_and(|pin| pin.root != record.root) && self.reads_kept(&site)
     }
 
     /// Remembers a version until its key comes, unless a later one is

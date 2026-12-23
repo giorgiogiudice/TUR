@@ -595,6 +595,25 @@ impl SealedVersion {
         })
     }
 
+    /// Whether giving up a version would take something from who holds its key.
+    /// It would if the version opens, and also if its head, its lists or its
+    /// manifest are missing or damaged or cannot be read now: then the key is
+    /// as good as before, and what is missing can be fetched again. It would not
+    /// if everything is here and does not open.
+    pub(crate) fn is_worth_keeping(
+        store: &dyn BlobStore,
+        record: &SiteRecord,
+        key: &ReadKey,
+    ) -> bool {
+        match SealedVersion::open(store, record, key) {
+            Ok(_) => true,
+            Err(error) => matches!(
+                error.code,
+                NetworkCode::BlobMissing | NetworkCode::StateUnreadable
+            ),
+        }
+    }
+
     /// The title.
     pub fn title(&self) -> &str {
         &self.title

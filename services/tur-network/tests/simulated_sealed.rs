@@ -1177,6 +1177,64 @@ fn a_node_that_could_never_read_a_site_takes_every_new_version() {
     assert_eq!(read(&network, reader), whole(SECOND));
 }
 
+/// Finding out that a blob of the kept version is gone is no reason to give up
+/// its key: the blob can be fetched again, and the key perhaps not.
+#[test]
+fn a_kept_version_with_a_damaged_blob_is_not_given_up_for_one_without_a_key() {
+    let (network, a, _) = shared();
+    let state = network.node(a).state();
+    let (record, _) = state.sites.newest(&site()).expect("a version");
+    // The root, the lists, the head, the manifest and the files.
+    let every = parts(&network, a, record);
+    assert!(every.len() >= 5);
+    let root = record.root;
+    let mut unreadable = 0;
+    for id in &every {
+        let (mut network, a, reader) = shared();
+        assert!(network.node(reader).reads_kept(&site()));
+        network.store(reader).lock().damage(id);
+        if read(&network, reader) == Err(NetworkCode::BlobMissing) {
+            unreadable += 1;
+        }
+        unshare(&mut network, a, reader);
+        assert_eq!(publish(&mut network, a, SECOND).seq, 2);
+        network.advance(3);
+        assert_eq!(told(&network, reader, &missing(2, 2)), 1);
+        let pins = &network.node(reader).state().pins;
+        assert!(pins.holds(&site(), &root), "{id} was damaged");
+        assert!(has_key(&network, reader, 1));
+        // With the key of the newer one there is no reason to wait.
+        let key = printed(&network, a);
+        take(&mut network, reader, key);
+        network.advance(3);
+        assert_eq!(read(&network, reader), whole(SECOND));
+        assert!(!has_key(&network, reader, 1));
+    }
+    assert_eq!(unreadable, every.len());
+}
+
+/// But one that is here as a whole and does not open is worth nothing.
+#[test]
+fn a_kept_version_that_does_not_open_is_replaced_by_one_without_a_key() {
+    let (mut network, a) = publisher();
+    let reader = add_reader(&mut network, a, 2, Role::Peer);
+    publish_broken(&mut network, a, FIRST);
+    // Without a key nobody can tell.
+    fetch(&mut network, reader);
+    assert_eq!(told(&network, reader, &missing(1, 1)), 1);
+    let key = printed(&network, a);
+    take(&mut network, reader, key);
+    assert!(has_key(&network, reader, 1));
+    assert_eq!(told(&network, reader, &unreadable(1)), 1);
+    assert!(!network.node(reader).reads_kept(&site()));
+    sealed(&mut network, a, SealedCommand::Rotate { site: site() });
+    let second = publish(&mut network, a, SECOND);
+    assert_eq!(epoch(&second), 2);
+    network.advance(3);
+    let pins = &network.node(reader).state().pins;
+    assert!(pins.holds(&site(), &second.root));
+}
+
 #[test]
 fn a_site_that_was_given_up_leaves_no_key() {
     let (mut network, _, reader) = shared();

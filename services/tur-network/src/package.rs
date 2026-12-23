@@ -227,8 +227,10 @@ pub fn import(
 /// not take the place of one that can be read here unless it can be read too.
 ///
 /// A version can be read if its head and its manifest open with a key that is
-/// here. If the person keeps none of the site, or none that can be read, every
-/// version is taken: a node that only stores a sealed site never has a key.
+/// here. The one that is kept counts as readable also if a blob of it is missing
+/// or damaged, because its key is still good. If the person keeps none of the
+/// site, or none that can be read, every version is taken: a node that only
+/// stores a sealed site never has a key.
 ///
 /// # Errors
 ///
@@ -251,7 +253,7 @@ pub fn check_readable(
     };
     let readable = keys
         .for_record(kept)
-        .is_some_and(|key| SealedVersion::open(store, kept, key).is_ok());
+        .is_some_and(|key| SealedVersion::is_worth_keeping(store, kept, key));
     if !readable {
         return Ok(());
     }
