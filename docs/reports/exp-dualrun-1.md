@@ -1,6 +1,14 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # exp-dualrun-1 — the person's own Windows, started inside TUR from its real partitions (experiment)
 
+> **Update (23 December 2026, last): the resume matrix, 51242775389 on
+> `f164c57`** (section 5.29), on an AMD EPYC 9V74: sixteen
+> hibernate-and-resume attempts, the entry order alternating. One of six counted
+> resumes failed with TUR's stand-in entry first, none of seven with Windows':
+> **undetermined** by the rules fixed before it. The two stalls of the run were
+> not in the firmware but in Windows' kernel. New: six of twelve resumed
+> Windows crashed (stop error 0x3B) at the shutdown that followed.
+>
 > **Update (23 December 2026, later): the repeat of the separating run,
 > 51222898415 on `4842a4c`** (section 5.26), on a third kind of host (Intel
 > Xeon Platinum 8573C). With TUR's stand-in entry first **the resume from
@@ -4639,6 +4647,300 @@ The remedy is in `ci/fetch-windows.sh`: a transfer that stops is resumed from th
 at most five times, and the hash check against the accepted medium still decides whether the file is used.
 This was a weakness of every earlier run too; none had met it.
 
+### 5.29 The resume matrix as it happened (run 51242775389, 23 December 2026)
+
+Commit `f164c57`, selection and inputs of 5.27 (sixteen attempts, TUR's entry
+first in the first, history `fast-startup`). Job 04:00 to 05:57 UTC, the matrix
+88.0 minutes of it. Host: AMD EPYC 9V74, 4 processors, kernel
+7.0.0-1020-azure, QEMU 8.2.2; a fifth host type for this experiment and the
+second AMD one on which a hibernation was tried. No steal, at least 8.5 GiB of memory
+available, no alarming kernel line. Read from the artifact
+`exp-dualrun-experiment` as untrusted data. Inference is marked. The run was green.
+
+**In short.** By the rules fixed before the run: **undetermined**. One of six
+counted resumes failed with TUR's entry first, none of seven with Windows'
+(one-sided p = 0.46). Reading the attempts one by one shows three things that
+the table does not:
+
+- **The two stalls were not in the firmware.** The screen showed the firmware's
+  picture, but all virtual processors were halted inside Windows' kernel.
+- **The two attempts "not done" were resumes.** Windows logged 0x2 and ran; what
+  failed was the test agent's serial line.
+- **Six of the twelve resumed Windows crashed** at the shutdown that followed
+  (stop error 0x3B). The harness wrote "resumed" and nothing else.
+
+**The table.** `matrix.md`, `matrix.json` and the session files agree on every
+order, outcome, boot type and time; no attempt was miscounted by the rules.
+The last two columns are not in it; they come from Windows' own log, read in a
+later start.
+
+| # | First entry | Start from Fast Startup | Outcome by the rules | Windows logged 0x2 | The shutdown after it |
+|---|---|---|---|---|---|
+| 1 | TUR's | 0x1 | resumed | yes | 29.1 s |
+| 2 | Windows' | 0x1 | resumed | yes | **stop error 0x3B**, restarted; 86.4 s |
+| 3 | TUR's | 0x1 | resumed | yes | 29.4 s |
+| 4 | Windows' | 0x1 | resumed | yes | **stop error 0x3B**, restarted; 83.7 s |
+| 5 | TUR's | 0x1 | resumed | yes | 29.4 s |
+| 6 | Windows' | 0x1 | resumed | yes | **stop error 0x3B**, restarted; 100.5 s |
+| 7 | TUR's | 0x1 | resumed | yes | **stop error 0x3B**, restarted; 84.5 s |
+| 8 | Windows' | 0x1 | not done | **yes** | not asked (no agent); power cut |
+| 9 | TUR's | 0x1 | **stalled** | no | power cut |
+| 10 | Windows' | 0x1 | resumed | yes | **stop error 0x3B**, restarted; 82.5 s |
+| 11 | TUR's | 0x1 | not done | **yes** | not asked (no agent); power cut |
+| 12 | Windows' | 0x1 | resumed | yes | **stop error 0x3B**, restarted; 79.5 s |
+| 13 | TUR's | 0x1 | resumed | yes | 13.0 s |
+| 14 | Windows' | 0x1 | resumed | yes | 13.5 s |
+| 15 | TUR's | **stalled** | Fast Startup resume failed | – | power cut |
+| 16 | Windows' | 0x1 | resumed | yes | 30.4 s |
+
+"Seconds to the agent" in `matrix.md` (40.7 to 42.3) **does not measure the resume**:
+the harness first asks a resumed agent 40 s after QEMU's start. The same holds
+for the 40.7 and 41.7 s of earlier runs. In attempts 8 and 11 Windows logged its
+0x2 about 7 s after QEMU's start.
+
+**The reading by 5.27's rules**
+
+| | Resumed | Not resumed | Fast Startup failed | Not done |
+|---|---|---|---|---|
+| TUR's entry first | 5 | 1 | 1 | 1 |
+| Windows' entry first | 7 | 0 | 0 | 1 |
+
+6 and 7 counted attempts are enough (six of each). One-sided p = 0.4615:
+**undetermined**. The rules stand as written, so 8 and 11 stay out. Counting them
+as resumes, as Windows' log would have it, gives 1 of 7 against 0 of 8,
+p = 0.467: the same.
+
+**Attempts 9 and 15: where they stopped**
+
+The screen of both is the firmware's: `BdsDxe: loading Boot00D0 "Fedora"`,
+`BdsDxe: starting Boot00D0 "Fedora"`, both naming
+`\EFI\Microsoft\Boot\bootmgfw.efi`, the TianoCore logo, and below it one
+frame of a round spinner. It did not change from 8.8 s (attempt 9) and 8.3 s
+(15) until the power cut. The firmware had chosen TUR's stand-in entry, as
+asked. The evidence against "stalled in the firmware":
+
+| | Attempt 9 (resume from hibernation) | Attempt 15 (start from Fast Startup) |
+|---|---|---|
+| All three virtual processors, both samples | `fffff802beca950f`, halted | `fffff802840a950f`, halted |
+| Their state | 64-bit, privilege level 0, interrupts enabled, not in system management mode, page tables at `1ae000` | the same |
+| QEMU's processor use | 21.3 s by 8.8 s (good resumes: 20.1 to 22.6 s by then), then 0.002 of one processor | 12.7 s by 62 s, then 0.003 |
+| Hibernation file afterwards | `WAKE`, resume element **still set** | not recorded by the harness |
+| Boot type in Windows' log | **none** for this power-on | **none** |
+| A key press; the power button for 90 s | no effect, no processor use | the same |
+
+- **"Stalled in the firmware, before any boot manager ran" is refuted.** The
+  addresses are in the upper half, where Windows' kernel lives, not the firmware.
+  In attempts 8 and 11, where Windows was running, halted processors sit
+  at an address with the same page tables and the same last 21 bits (`0a950f`),
+  as they did in the living Windows of 5.26. That is one place in one module,
+  loaded at another base each time; that it is the kernel's idle loop is an
+  inference. `WAKE` also shows that the image had been taken up.
+- **What is supported:** the saved kernel was back in memory and its processors
+  idle, and **the screen still showed the last picture drawn before Windows took
+  over the display**. The harness's label `boot_screen: firmware` describes the
+  picture only.
+- **Not known:** what Windows was waiting for. It had not got as far as
+  clearing the resume element or writing its log (or could not write). A
+  device or an interrupt that did not come back would look like this; so
+  would other things. No log of the firmware or of QEMU says anything:
+  `qemu.log` and `serial.log` are empty in all four starts, and the firmware's
+  debug output is not captured.
+
+**Attempts 8 and 11: why the agent was silent**
+
+- **Windows resumed.** Its log has 0x2 at 05:00:22.7 (8) and 05:22:58.7 (11).
+  The resume element was cleared. The screen was the lock screen, and its clock
+  went on, to 5:05 and 5:28 at the power cuts, which is the right time.
+- **The agent was alive and could not send.** `C:\dualrun\agent.log`, read in the
+  cleaning starts, has for the same process that ran before the hibernation "an
+  answer was not sent: … The write timed out", at 05:02:24.9 and 05:25:02.6. The
+  agent's write limit is 120 s, so both writes began about 2 and 4 s after the
+  logged resume. It was the late answer to `shutdown /h`.
+- **So the guest's serial port took no data after these two resumes**, while in
+  the twelve others it did. Whether Windows' driver, QEMU's device or its
+  socket stopped is not known. The agent reopens its port after failed
+  reads, not after a failed write: a gap in the harness.
+- The power button was not obeyed in 90 s in either. That matches the locked
+  Windows of 5.18 and 5.26 and is no sign of a stall.
+
+One silence each way (8 with Windows' entry first, 11 with TUR's). The silence of
+5.26 had another history (a newly started agent after Fast Startup) and no log;
+whether it had the same cause is open.
+
+**The stop errors, which nobody was looking for**
+
+In attempts 2, 4, 6, 7, 10 and 12 the resumed Windows accepted `shutdown /s /f`
+(exit 0) and then restarted. The next start's log has Kernel-Power 41, EventLog
+6008 and WER 1001 each time: **bugcheck `0x0000003b`, first parameter
+`0xc0000096`**, in Microsoft's names SYSTEM_SERVICE_EXCEPTION by a privileged
+instruction. The faulting address ends in the same 21 bits (`0c7f61`) all six
+times: one place in one module, which is not identified. The harness saw the
+restart, asked again, and that shutdown worked.
+
+- **Six of the twelve** resumed Windows that were asked to shut down crashed. No
+  other start of this run did, and no end record of an earlier run holds such an
+  event.
+- By order: **one of five** with TUR's entry first, **five of seven** with Windows'
+  first. This was not a question set before the run; looked at afterwards, one-sided p
+  = 0.12, and nothing follows from it. If anything it points the other way from
+  the suspicion.
+- That it comes from the resume is likely (it followed nothing else) and not
+  shown. One earlier resumed Windows was shut down with `/f`, on an Intel host
+  (5.26), without a crash. Host, chance and history are not separated.
+- The dumps stayed on the runner and are gone, as the rules demand.
+- **The matrix's word "resumed" therefore means "came back and answered", not
+  "was healthy".** The run was green over six stop errors: a gap in reporting.
+
+**Against every earlier stall**
+
+| | 48674813843 (5.21) | 48697718409 (5.24) | Attempt 9 | Attempt 15 |
+|---|---|---|---|---|
+| Host | AMD EPYC 7763 | Intel Xeon 6975P-C | AMD EPYC 9V74 | the same |
+| Power-on from | hibernation, of a cold session | hibernation, after Fast Startup | the same | Fast Startup |
+| First entry | TUR's | TUR's | TUR's | TUR's |
+| Picture | firmware's lines, logo, spinner frame | the same | the same | the same |
+| Unchanged from | 14.0 s | 8.6 s | 8.8 s | 8.3 s |
+| Processor use then | almost none | **one at about 99 %** | almost none | almost none |
+| Windows logged the resume | **yes, 0x2** | no | no | no |
+| Resume element afterwards | cleared | set | set | not recorded |
+| Power button | **woke it**; lock screen appeared | no effect | no effect | no effect |
+| Registers | not kept | not kept | idle in Windows' kernel | the same |
+
+The picture is the same in all four, and it says little: it is what is left when
+Windows never draws. Behind it are at least two states, idle and busy. Attempts 9
+and 15 match each other; neither matches an earlier one in every row. (The silent
+start of 5.26 was not a stall.)
+
+**Every power-on from a saved session, all runs**
+
+"Answered": the harness's criterion. "Silent": Windows ran and logged its resume,
+the agent did not answer.
+
+*Resume from hibernation*
+
+| Run (harness) | Host | First entry | History | Result, and where it stopped |
+|---|---|---|---|---|
+| 48619184277 (`2f0b3aa`) | Intel Xeon 6975P-C | Windows' | Fast Startup | answered, 0x2 |
+| 48649937193 (`e3cb988`) | Intel Xeon 6975P-C | Windows' | Fast Startup | answered, 0x2 |
+| 48674813843 (`da2f50e`) | AMD EPYC 7763 | TUR's | cold, after a power cut | **stalled**: 0x2 logged, idle, screen not redrawn |
+| 48697718409 (`0d6aac3`) | Intel Xeon 6975P-C | TUR's | Fast Startup | **stalled**: nothing logged, one processor busy |
+| 51222898415 (`4842a4c`) | Intel Xeon Platinum 8573C | TUR's | Fast Startup | answered, 0x2 |
+| 51242775389 (`f164c57`) | AMD EPYC 9V74 | TUR's | Fast Startup | 7 tried: 5 answered, 1 **stalled** (nothing logged, idle in the kernel), 1 silent |
+| 51242775389 (`f164c57`) | AMD EPYC 9V74 | Windows' | Fast Startup | 8 tried: 7 answered, 1 silent |
+
+*Start from Fast Startup*
+
+| Run | Host | First entry | Result |
+|---|---|---|---|
+| 48619184277, 48649937193 | Intel Xeon 6975P-C | Windows' | 2 answered |
+| 48674813843 | AMD EPYC 7763 | TUR's | not tried: the Fast Startup shutdown hung, no session was saved |
+| 48697718409 | Intel Xeon 6975P-C | TUR's | 1 answered |
+| 51222898415 | Intel Xeon Platinum 8573C | TUR's | 1 answered |
+| 51222898415 | Intel Xeon Platinum 8573C | Windows' | 2 tried: 1 answered (the cleaning start), 1 silent |
+| 51242775389 | AMD EPYC 9V74 | TUR's | 8 tried: 7 answered, 1 **stalled** (nothing logged, idle in the kernel) |
+| 51242775389 | AMD EPYC 9V74 | Windows' | 8 answered |
+
+*Totals* (answered / stalled / silent, of tried)
+
+| | TUR's entry first | Windows' entry first |
+|---|---|---|
+| Hibernation, Intel | 1 / 1 / 0 of 2 | 2 / 0 / 0 of 2 |
+| Hibernation, AMD | 5 / 2 / 1 of 8 | 7 / 0 / 1 of 8 |
+| **Hibernation, all** | **6 / 3 / 1 of 10** | **9 / 0 / 1 of 10** |
+| Fast Startup, Intel | 2 / 0 / 0 of 2 | 3 / 0 / 1 of 4 |
+| Fast Startup, AMD | 7 / 1 / 0 of 8 | 8 / 0 / 0 of 8 |
+| **Fast Startup, all** | **9 / 1 / 0 of 10** | **11 / 0 / 1 of 12** |
+
+**What may be pooled.** Within the matrix, the attempts of one order: one host, one
+installation, one harness. Across runs the totals are a **list, not a sample**:
+
+- the harness changed between runs (waits of 240 or 180 s; "no agent" was called
+  a stall until 5.27; registers since 5.26);
+- hosts, histories and installations differ, and before the matrix almost every host
+  had one order only;
+- the first two failures are why this matrix exists, so they cannot also
+  answer its question.
+
+Every stall so far had TUR's entry first: four of 20 power-ons against none of
+22. Fisher's test on that would give one-sided p = 0.043. **It is not a
+result**, for the reasons above, and no such pooling was planned. Without the
+runs that raised the suspicion (up to 48674813843) it is three of 19 against
+none of 18, p = 0.12. In the matrix alone, both kinds of power-on together, it
+is two of 15 against none of 16, p = 0.23; that too was not planned.
+
+**What this run rules out, and what it does not**
+
+- *Ruled out:* that on this host TUR's entry first always, or mostly, prevents a
+  resume (six of seven came back by Windows' own log).
+- *Ruled out:* that attempts 9 and 15 hung in the firmware. If the entry matters,
+  it does so through something the running Windows meets after the
+  boot manager.
+- *Ruled out as a general cause:* Intel hosts, or hibernation as opposed to Fast
+  Startup. Both kinds of saved session have now stalled, on both vendors'
+  hosts taken together.
+- *Not ruled out:* that the order matters, by a little or by a lot. None of seven
+  counted failures with Windows' entry first still allows a true rate up to 35 %
+  (95 % confidence).
+- *Not ruled out:* that chance placed all four stalls on one side.
+- *Not known:* any way in which the entry could act.
+
+**The predictions of 5.27**
+
+| # | Verdict |
+|---|---|
+| M1 every `shutdown /h` leaves a verified image | **Held**, 15 of 15 |
+| M2 every start goes through the entry put first | **Held**, in every start of the matrix, by the firmware's own line |
+| M3 a cleaning start after a failure leaves an accepted disk | **Held**, four of four (8, 9, 11, and 15 before 16) |
+| M4, and M5 for Intel hosts | **Not tested**: an AMD host |
+| M5 for AMD hosts: the Fast Startup shutdown may hang | **It did not**, 16 of 16, so the hang of 5.21 is not a rule for AMD. One start from Fast Startup stalled (15), which M5 did not foresee |
+
+**The state of the question.** *Does a resume from hibernation fail more often with
+TUR's entry first?* **Not known.** The direction has been the same each time and the
+numbers are too small.
+
+*What it would take*, at the rate seen here and if Windows' entry never fails
+(80 % power, one-sided 0.05, Fisher's test):
+
+| If TUR's rate is | Needed per order | As runs of sixteen |
+|---|---|---|
+| 1 in 6 (counted hibernation resumes) | 39 counted (five failures against none) | about 6, because 13 of 16 attempts counted; about 12 runner hours |
+| 2 in 15 (every power-on from a saved session, two per attempt) | 50 power-ons, 25 attempts | 4; about 8 runner hours |
+| 1 in 6, and Windows' own 3 in 100 | 64 counted | about 10 |
+
+With eight counted per order, the design of 5.27 had a chance of about 3 % to
+show a true rate of one in six. It could only have shown a much larger one, such
+as the two in three of the runs before it.
+
+**Would another design decide it faster?** (Proposals; nothing is implemented.)
+
+1. **Count every power-on from a saved session**, hibernation and Fast Startup, as
+   planned beforehand. It doubles the yield of the same minutes. It assumes one
+   cause for both; attempts 9 and 15 look alike, which is a reason and no proof.
+2. **Repair the measurement first.** The agent reopens its port after a failed
+   write; an attempt without an answer is classed by Windows' own log in the next
+   start; a stop error gets its own outcome and turns the run red. Without this,
+   every eighth attempt is lost.
+3. **Look at the stall rather than count it.** Since the processors are in
+   Windows' kernel, the useful questions at a stall are about interrupts and
+   devices: QEMU's interrupt controller, disk controller and display state, taken
+   twice, beside the same from a good resume. No guest memory is needed. One stall
+   explained is worth more than thirty counted; at two in sixteen a run
+   should show one.
+4. **The firmware's debug log on every attempt** would decide little now: the stall
+   lies after the firmware has handed over. It could still show whether the
+   two entries leave different memory maps, which needs one start of each and
+   no stall. It would need a debug build of the firmware.
+5. **Hold the order (TUR's first) and vary one thing**, above all the
+   entry's optional data, which Windows' entry has and the stand-in lacks
+   (5.22's third arm). It tests a mechanism, but needs as many attempts as the
+   order does. Only worth it after 3.
+
+**Proposed next:** 2 and 3 in the harness, then one more run of the same sixteen
+attempts with 1 as its rule, written down before it. It cannot decide the order by
+itself. It can explain a stall if one comes, and settle whether the stop error
+is specific to this host if it lands on another. Cost: about 120 runner minutes.
+More repetitions only after that.
+
 ## 6. Protected, layered, controlled by P@x
 
 ### 6.1 Protected: what TUR can do for a Windows that runs on top of it
@@ -5004,6 +5306,11 @@ part and the summary (about 2,400), the workflow and CI helpers (about
   are not separated (added 23 December 2026).
   **Correction (later on 23 December 2026):** it has since worked once, in a
   third run (5.26): one success in three. The cause is still not known.
+  **After the resume matrix (5.29):** over all runs, three stalls in ten resumes
+  with TUR's entry first and none in ten with Windows'; still undetermined.
+- **A Windows resumed from hibernation crashed at its next shutdown** in six of
+  twelve cases on one AMD host (5.29, stop error 0x3B, with either entry first).
+  The cause is not known.
 - **The full shutdown after a resume from hibernation did not complete**
   once (section 5.16, anomaly 1) and the cause is not known; the harness
   neither kept the command's answer nor tried the power button. Until it

@@ -136,6 +136,13 @@ first and in both attempts with Windows' own; that is too few to name a cause,
 or to say that the entry has anything to do with it. Until that is known the
 remedy is not recommended.
 
+A seventh measuring run (51242775389, 23 December 2026) made sixteen such
+attempts on one AMD machine, the two orders alternating. One of six counted
+resumes failed with the stand-in entry first and none of seven with Windows'
+own: still too few to say. It also found that a resumed Windows
+is not always healthy: six of the twelve that came back crashed when
+they were next asked to shut down, with either entry first. Why is not known.
+
 **Limits, plainly.**
 
 - Virtual machines only. Real computers differ exactly where this is hard:
@@ -155,7 +162,8 @@ remedy is not recommended.
   either; it had to be powered off. No guest session had touched the disk
   since. In the sixth run a guest at its lock screen did not obey the power
   button either; a forced shutdown from inside worked both times it was
-  tried. Why the button is not obeyed is not known.
+  tried there, but in the seventh run a resumed Windows crashed and
+  restarted after it in six of twelve cases. Why the button is not obeyed is not known.
 - Carrying the PC's identity into the guest reached Windows as intended;
   it spared Windows only a pair of devices it would otherwise add once.
 - Faults injected into a running guest, keeping a protected session, and
@@ -163,7 +171,7 @@ remedy is not recommended.
 - Not in TUR's image, and not offered to anyone, before the legal review
   and before it has passed on real hardware.
 
-**Next.** Find the cause of the hibernation failures with many resumes in one
-run, the entry order alternating, then test the remedy with an entry that
+**Next.** Find the cause of the failed resumes and of the crashes after
+resuming, then test the remedy with an entry that
 does not point at Windows' own file, then injected faults, keeping and undoing protected sessions, and
 the owner's own PC.
