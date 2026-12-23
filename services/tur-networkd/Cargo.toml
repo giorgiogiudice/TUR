@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+[package]
+name = "tur-networkd"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "LicenseRef-TUR-Noncommercial-1.0.0"
+description = "TUR Network daemon: carries the tur-network core over authenticated QUIC connections."
+repository = "https://github.com/giorgiogiudice/TUR"
+publish = false
+
+# Each component is its own workspace with its own lockfile. See ADR-0005.
+[workspace]
+
+[dependencies]
+# The TUR error-code vocabulary. Used by the test that checks this program's
+# own codes.
+tur-core = { path = "../../crates/tur-core" }
+# Everything a node decides. This program only does what it says.
+tur-network = { path = "../tur-network" }
+# The transport: QUIC connections dialled by Ed25519 key, with hole punching
+# and relays. Pinned exactly, because its interface is used in detail. Without
+# the default features there is no metrics, no port mapping and no post-quantum
+# key exchange; `tls-ring` selects the cryptography the project already uses.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+# The asynchronous runtime iroh needs, and the control socket and signals.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "fs"] }
+# The control protocol, the mailbox and the log are JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Command-line parsing, with the same features as tur-network. `env` is
+# deliberately not enabled.
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# Random bytes: invitation secrets, message identifiers and the jitter of
+# ticks.
+ring = "0.17"
+
+[dev-dependencies]
+# The same version, with a relay server that runs inside the test process.
+# `test-utils` is also what makes the insecure TLS setting for that relay
+# exist at all, so the real program cannot contain it.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "test-utils"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
