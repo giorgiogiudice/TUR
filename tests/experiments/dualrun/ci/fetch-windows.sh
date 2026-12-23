@@ -26,8 +26,22 @@ echo "medium: $final"
 mkdir -p "$(dirname "$dest")"
 start=$(date +%s)
 # A stalled transfer (under 1 MiB/s for two minutes) is aborted and resumed, not waited for.
-curl -L --fail --retry 5 --retry-delay 10 --connect-timeout 30 --speed-limit 1048576 --speed-time 120 \
-  -C - -o "$dest" "$final"
+# curl's own --retry does not cover a transfer that the server closes half way (exit 18: run
+# 51240412225 lost its medium at 45 % and with it the whole run), so the transfer is resumed here,
+# at most five times, from the bytes already on disk (-C -). The hash check below still decides
+# whether the file is the accepted medium.
+attempt=1
+until curl -L --fail --retry 5 --retry-delay 10 --connect-timeout 30 --speed-limit 1048576 --speed-time 120 \
+  -C - -o "$dest" "$final"; do
+  code=$?
+  if [ "$attempt" -ge 5 ]; then
+    echo "the download failed $attempt times (curl's last exit code: $code)" >&2
+    exit "$code"
+  fi
+  attempt=$((attempt + 1))
+  echo "the download stopped (curl's exit code: $code); resuming, attempt $attempt of 5" >&2
+  sleep 15
+done
 secs=$(( $(date +%s) - start ))
 bytes=$(stat -c %s "$dest")
 sha=$(sha256sum "$dest" | cut -d' ' -f1)

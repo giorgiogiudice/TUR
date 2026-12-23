@@ -4626,6 +4626,19 @@ is 120. `cold` takes about 3 minutes per good attempt and 8 per stalled one:
    agent now logs why it ends and tries its serial port again for about two
    minutes; its log is read in the recovery start.
 
+### 5.28 A run that ended before Windows was downloaded (run 51240412225)
+
+The first run of the resume matrix (23 December 2026, commit `f5b0ffb`, host Intel Xeon 6975P-C) measured
+nothing. The checks before the download passed. The download of the evaluation medium from Microsoft then
+stopped at 45 % (3.6 of 7.8 GB after 46 seconds): the server closed the transfer and `curl` ended with exit
+code 18. `curl`'s own retries do not cover that case, so the step failed, no phase started, and the run
+was red after three minutes, as it should be. No attempt of the matrix was made, and nothing in §5.27 is
+touched by it.
+
+The remedy is in `ci/fetch-windows.sh`: a transfer that stops is resumed from the bytes already on disk,
+at most five times, and the hash check against the accepted medium still decides whether the file is used.
+This was a weakness of every earlier run too; none had met it.
+
 ## 6. Protected, layered, controlled by P@x
 
 ### 6.1 Protected: what TUR can do for a Windows that runs on top of it
