@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 #
 # TUR Network, the experiment (docs/frontier.md; issue to be opened by the
-# owner). Started by hand only, by the lead, one run at a time (AGENTS.md,
-# "Never overload GitHub"). No push, pull request or schedule starts it, and
-# the gate does not count it (exp-*).
+# owner). Started by hand, by the lead, one run at a time (AGENTS.md, "Never
+# overload GitHub"). No pull request or schedule starts it, and the gate does
+# not count it (exp-*). One push does start it: a push to its own branch that
+# changes this file. GitHub lets a workflow be started by hand only once it
+# knows it, and it learns of a workflow that is not on main from the first
+# event that starts it; a change to this file is rare and wants a run anyway.
 #
 # Development machines have no Rust toolchain (ADR-0005), so this workflow
 # is also where the component is compiled while it is being written: one
@@ -12,6 +15,9 @@
 name: exp-network
 
 on:
+  push:
+    branches: [feat/tur-network]
+    paths: [".github/workflows/exp-network.yml"]
   workflow_dispatch:
     inputs:
       scope:
