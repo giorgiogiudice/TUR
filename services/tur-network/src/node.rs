@@ -1,0 +1,1705 @@
+// SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+
+//! The node: everything that happens goes in as an [`Event`], and what is to
+//! be done comes out as [`Action`]s.
+//!
+//! # What the surrounding program does
+//!
+//! The node contains no sockets, no files and no clock. The program around it
+//! (called the shell here) reports events and carries out actions, **in the
+//! order they are given**:
+//!
+//! * It authenticates every connection before it reports it, so that the
+//!   [`NodeId`] in an event is proved. It reports every connection, whichever
+//!   side made it, and keeps one for each peer.
+//! * It answers every [`Action::Connect`] with [`Event::Connected`] or
+//!   [`Event::ConnectFailed`].
+//! * It sends the [`crate::wire::Open`] frame for every
+//!   [`Action::OpenStream`], and reads that frame of a stream the other node
+//!   opened before it reports the stream. The [`crate::wire::OpenReply`] is
+//!   sent and read by the node, as a frame like any other.
+//! * It puts frames together and takes them apart ([`crate::wire`]); the
+//!   node sees bodies only. It limits how many streams and connections others
+//!   may open.
+//! * It closes a stream or connection only after everything sent on it before
+//!   is on its way.
+//! * [`Event::Disconnected`] ends every stream of that connection. The
+//!   streams are not reported one by one.
+//! * It sends an [`Event::Tick`] about once a second. Everything that waits,
+//!   waits for a tick.
+//!
+//! # My nodes tell each other where my peers are
+//!
+//! A node gives its own signed address record to every peer. Records of
+//! other trusted nodes it passes on only to nodes whose role is
+//! [`Role::OwnNode`], and it takes records about others only from such nodes.
+//! So the computers of one person help each other to find that person's
+//! peers, and nobody else learns who those peers are.
+//!
+//! # While participation is switched off
+//!
+//! The node makes no connection and sends nothing. A connection or stream it
+//! is told of is closed, and a request is answered with
+//! [`Notice::CommandRefused`]. Revoking a peer works all the same.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::admission::{Admission, RateLimiter, decide};
+use crate::backoff::{Backoff, LinkState, PathKind, PeerLink};
+use crate::codes::{NetworkCode, NetworkError};
+use crate::envelope::Envelope;
+use crate::files::{read_optional, write_atomic};
+use crate::identity::{NodeId, NodeSecret};
+use crate::message::{Ack, Inbox, Message, Outbox, RESEND_BACKOFF};
+use crate::pairing::{
+    Invitation, Inviter, Joiner, PairOutcome, PairReply, PairRequest, PairSecret, Ticket,
+};
+use crate::record::{Ability, AddrHint, AddressBook, AddressRecord, validate_hints};
+use crate::settings::Settings;
+use crate::trust::{Role, TrustStore, clean_label};
+use crate::wire::{OPEN_VERSION, OpenReply, Ping, Protocol, decode_body, encode_body};
+
+/// The waits between attempts to connect to one peer.
+pub const CONNECT_BACKOFF: Backoff = Backoff {
+    base_ms: 1_000,
+    max_ms: 300_000,
+};
+
+/// How long the node waits before it opens a stream again that was refused or
+/// closed, in milliseconds.
+pub const REOPEN_MS: u64 = 5_000;
+
+/// How long this node's own address record is valid, in seconds. A new one is
+/// made when half of that has passed.
+pub const RECORD_LIFETIME: u64 = 2 * 24 * 60 * 60;
+
+/// The longest an invitation may be open, in seconds.
+pub const MAX_INVITATION_LIFETIME: u64 = 24 * 60 * 60;
+
+string_enum! {
+    /// The files that hold the state of a node.
+    pub enum StateFile {
+        /// The settings.
+        Settings => "settings.json",
+        /// The trust list.
+        Trust => "trust.json",
+        /// The invitations. Holds their secrets.
+        Invitations => "invitations.json",
+        /// The addresses of trusted nodes.
+        AddressBook => "address-book.json",
+        /// The messages that wait to be acknowledged.
+        Outbox => "outbox.json",
+        /// The identifiers of the messages that were delivered.
+        Inbox => "inbox.json",
+    }
+}
+
+/// Everything a node remembers across a restart, except its key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodeState {
+    /// The settings.
+    pub settings: Settings,
+    /// The trust list.
+    pub trust: TrustStore,
+    /// The invitations of this node.
+    pub invitations: Inviter,
+    /// Where trusted nodes can be reached.
+    pub address_book: AddressBook,
+    /// Messages that wait to be acknowledged.
+    pub outbox: Outbox,
+    /// Which messages were delivered.
+    pub inbox: Inbox,
+}
+
+impl NodeState {
+    /// The JSON document of one of the files.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateInvalid`], which no state causes.
+    pub fn document(&self, file: StateFile) -> Result<String, NetworkError> {
+        match file {
+            StateFile::Settings => self.settings.to_json(),
+            StateFile::Trust => self.trust.to_json(),
+            StateFile::Invitations => self.invitations.to_json(),
+            StateFile::AddressBook => self.address_book.to_json(),
+            StateFile::Outbox => self.outbox.to_json(),
+            StateFile::Inbox => self.inbox.to_json(),
+        }
+    }
+
+    /// Replaces one part of the state by what its document says. `now` is in
+    /// Unix seconds.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateInvalid`] or [`NetworkCode::SettingInvalid`];
+    /// nothing is changed then.
+    pub fn restore(&mut self, file: StateFile, text: &str, now: u64) -> Result<(), NetworkError> {
+        match file {
+            StateFile::Settings => self.settings = Settings::from_json(text)?,
+            StateFile::Trust => self.trust = TrustStore::from_json(text)?,
+            StateFile::Invitations => self.invitations = Inviter::from_json(text)?,
+            StateFile::AddressBook => self.address_book = AddressBook::from_json(text, now)?,
+            StateFile::Outbox => self.outbox = Outbox::from_json(text)?,
+            StateFile::Inbox => self.inbox = Inbox::from_json(text)?,
+        }
+        Ok(())
+    }
+
+    /// Reads every file of a state directory. A file that is not there leaves
+    /// its default. `now` is in Unix seconds.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateUnreadable`] and those of [`NodeState::restore`],
+    /// with the name of the file in the detail.
+    pub fn load(directory: &Path, now: u64) -> Result<NodeState, NetworkError> {
+        let mut state = NodeState::default();
+        for &file in StateFile::all() {
+            if let Some(text) = read_optional(&directory.join(file.as_str()))? {
+                state
+                    .restore(file, &text, now)
+                    .map_err(|error| in_file(file, &error))?;
+            }
+        }
+        Ok(state)
+    }
+
+    /// Writes one of the files.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateUnwritable`].
+    pub fn save(&self, file: StateFile, directory: &Path) -> Result<(), NetworkError> {
+        write_atomic(&directory.join(file.as_str()), &self.document(file)?)
+    }
+}
+
+fn in_file(file: StateFile, error: &NetworkError) -> NetworkError {
+    NetworkError::new(error.code, format!("{file}: {}", error.detail))
+}
+
+/// Something that happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Time has passed. Sent about once a second.
+    Tick {
+        /// A random number, new for every tick. The waits between attempts
+        /// are drawn from it.
+        jitter: u64,
+    },
+    /// The person or an application of this computer asks for something.
+    Command(Command),
+    /// There is an authenticated connection to a node, whichever side made
+    /// it. Reporting one that is there already does no harm.
+    Connected {
+        /// The node at the other end.
+        peer: NodeId,
+        /// How its bytes travel.
+        path: PathKind,
+    },
+    /// An attempt asked for with [`Action::Connect`] failed.
+    ConnectFailed {
+        /// The node that was not reached.
+        peer: NodeId,
+    },
+    /// A connection ended, and every stream of it.
+    Disconnected {
+        /// The node that was at the other end.
+        peer: NodeId,
+    },
+    /// A stream was opened.
+    StreamOpened {
+        /// A number for the stream, which no other stream has until this one
+        /// is closed.
+        stream: u64,
+        /// The node at the other end.
+        remote: NodeId,
+        /// The name of the protocol.
+        protocol: String,
+        /// Whether the other node opened it.
+        by_remote: bool,
+        /// For a stream this node opened, the token of its
+        /// [`Action::OpenStream`].
+        token: Option<u64>,
+    },
+    /// A stream asked for with [`Action::OpenStream`] could not be opened,
+    /// and the connection is still there.
+    OpenFailed {
+        /// The token of the action.
+        token: u64,
+    },
+    /// A frame arrived.
+    Frame {
+        /// The stream it arrived on.
+        stream: u64,
+        /// Its body.
+        body: Vec<u8>,
+    },
+    /// The other node closed a stream, or it broke.
+    StreamClosed {
+        /// The stream.
+        stream: u64,
+    },
+}
+
+/// What a person or an application of this computer can ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Create an invitation. Answered with [`Notice::InvitationCreated`].
+    CreateInvitation {
+        /// 16 random bytes.
+        secret: PairSecret,
+        /// What the other node will be.
+        role: Role,
+        /// What the other node will be allowed.
+        abilities: Vec<Ability>,
+        /// The name to use for the other node, instead of the one it gives.
+        label: Option<String>,
+        /// How long the invitation is open, in seconds; at most
+        /// [`MAX_INVITATION_LIFETIME`].
+        lifetime: u64,
+    },
+    /// Use a ticket another person gave. Answered with [`Notice::Paired`] or
+    /// [`Notice::PairingFailed`], at the latest when the ticket expires.
+    Join {
+        /// The ticket.
+        ticket: Ticket,
+        /// What the inviting node will be: [`Role::Peer`] unless the person
+        /// says it is their own.
+        role: Role,
+    },
+    /// Send a message. Answered with [`Notice::MessageAcknowledged`] when it
+    /// has arrived, however long that takes.
+    SendMessage {
+        /// 32 random hexadecimal digits.
+        id: String,
+        /// The node it is for.
+        to: NodeId,
+        /// The text.
+        body: String,
+    },
+    /// Stop trusting a node, at once.
+    RevokePeer {
+        /// The node.
+        peer: NodeId,
+    },
+    /// Switch participation on or off.
+    SetEnabled(bool),
+    /// Where this node can be reached now. Only the shell knows. An empty
+    /// list says that it can only make connections itself.
+    SetAddresses {
+        /// The addresses.
+        hints: Vec<AddrHint>,
+    },
+}
+
+/// Something the shell is to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Try to connect to a node, once.
+    Connect {
+        /// The node.
+        peer: NodeId,
+        /// Where it was last known to be. May be empty; the shell may know
+        /// other ways.
+        hints: Vec<AddrHint>,
+    },
+    /// Open a stream on the connection to a node.
+    OpenStream {
+        /// The node.
+        peer: NodeId,
+        /// The name of the protocol.
+        protocol: String,
+        /// Tells the stream when it is reported.
+        token: u64,
+    },
+    /// Send a frame.
+    SendFrame {
+        /// The stream.
+        stream: u64,
+        /// The body.
+        body: Vec<u8>,
+    },
+    /// Close a stream. It is not reported as closed.
+    CloseStream {
+        /// The stream.
+        stream: u64,
+    },
+    /// Close the connection to a node, and give up an attempt to make one.
+    CloseConnection {
+        /// The node.
+        peer: NodeId,
+    },
+    /// Write one part of the state to the disk ([`Node::state`],
+    /// [`NodeState::save`]).
+    Persist(StateFile),
+    /// Hand a message to the application. Each message is delivered once. It
+    /// comes before the [`Action::Persist`] that remembers it, so a crash
+    /// between the two repeats a message rather than losing it.
+    Deliver(Message),
+    /// Tell the person, or the log.
+    Notify(Notice),
+}
+
+/// What the node has to say to the people and programs of this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    /// An invitation is open. The ticket is given out here only.
+    InvitationCreated {
+        /// The ticket for the other person.
+        ticket: Ticket,
+    },
+    /// Two nodes trust each other now.
+    Paired {
+        /// The other node.
+        peer: NodeId,
+        /// Its name.
+        label: String,
+        /// What it is.
+        role: Role,
+        /// Six digits, the same on both sides, for the people to compare.
+        short_code: String,
+    },
+    /// A pairing did not succeed, on either side.
+    PairingFailed {
+        /// The other node.
+        peer: NodeId,
+        /// Why, precisely where it is known.
+        code: NetworkCode,
+    },
+    /// Something of another node was refused here, or another node refused
+    /// something ([`NetworkCode::PeerRefused`]). For the log.
+    Refused {
+        /// The other node.
+        peer: NodeId,
+        /// Why. Never sent to the other node.
+        code: NetworkCode,
+    },
+    /// A [`Command`] was not carried out.
+    CommandRefused {
+        /// Why.
+        code: NetworkCode,
+    },
+    /// A message has arrived.
+    MessageAcknowledged {
+        /// The node it was for.
+        peer: NodeId,
+        /// Its identifier.
+        id: String,
+    },
+    /// A node is no longer trusted, and its connection is closed.
+    Revoked {
+        /// The node.
+        peer: NodeId,
+    },
+}
+
+/// The connection to one node and what is still to be done on it.
+#[derive(Debug, Clone, Default)]
+struct Session {
+    link: PeerLink,
+    /// The other node has the records it should have.
+    addresses_sent: bool,
+    /// No stream is opened before this time.
+    reopen_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// This node opened the stream and waits for the reply.
+    AwaitReply,
+    /// The protocol runs.
+    Running,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stream {
+    remote: NodeId,
+    protocol: Protocol,
+    /// This node opened it.
+    ours: bool,
+    phase: Phase,
+}
+
+/// A node of TUR Network.
+#[derive(Debug)]
+pub struct Node {
+    secret: NodeSecret,
+    label: String,
+    state: NodeState,
+    sessions: BTreeMap<NodeId, Session>,
+    joins: BTreeMap<NodeId, Joiner>,
+    streams: BTreeMap<u64, Stream>,
+    /// Streams that were asked for and are not open yet, by their token.
+    opening: BTreeMap<u64, (NodeId, Protocol)>,
+    next_token: u64,
+    limiter: RateLimiter,
+    own_hints: Option<Vec<AddrHint>>,
+    own_record: Option<(AddressRecord, Envelope)>,
+    jitter: u64,
+}
+
+impl Node {
+    /// A node with this key and state. `label` is the name it gives itself
+    /// when it pairs.
+    pub fn new(secret: NodeSecret, label: &str, state: NodeState) -> Node {
+        Node {
+            secret,
+            label: clean_label(label),
+            state,
+            sessions: BTreeMap::new(),
+            joins: BTreeMap::new(),
+            streams: BTreeMap::new(),
+            opening: BTreeMap::new(),
+            next_token: 0,
+            limiter: RateLimiter::default(),
+            own_hints: None,
+            own_record: None,
+            jitter: 0,
+        }
+    }
+
+    /// The identifier of this node.
+    pub fn id(&self) -> NodeId {
+        self.secret.node_id()
+    }
+
+    /// What the node remembers across a restart.
+    pub fn state(&self) -> &NodeState {
+        &self.state
+    }
+
+    /// The connection to a node, if there is or should be one.
+    pub fn link(&self, peer: &NodeId) -> Option<PeerLink> {
+        self.sessions.get(peer).map(|session| session.link)
+    }
+
+    /// How many streams are open with a node.
+    pub fn stream_count(&self, peer: &NodeId) -> usize {
+        self.streams
+            .values()
+            .filter(|stream| stream.remote == *peer)
+            .count()
+    }
+
+    /// The one way in. `now_ms` is the time in Unix milliseconds. The actions
+    /// are to be carried out in their order.
+    pub fn handle(&mut self, event: Event, now_ms: u64) -> Vec<Action> {
+        let mut out: Vec<Action> = Vec::new();
+        if self.state.settings.enabled {
+            self.handle_enabled(event, now_ms, &mut out);
+        } else {
+            self.handle_disabled(event, now_ms, &mut out);
+        }
+        out
+    }
+
+    fn handle_disabled(&mut self, event: Event, now_ms: u64, out: &mut Vec<Action>) {
+        match event {
+            Event::Command(command) => match command {
+                Command::SetEnabled(true) => self.switch_on(now_ms, out),
+                Command::SetEnabled(false) => {}
+                Command::RevokePeer { peer } => self.revoke(peer, now_ms, out),
+                Command::SetAddresses { hints } => self.set_addresses(hints, now_ms, out),
+                Command::CreateInvitation { .. }
+                | Command::Join { .. }
+                | Command::SendMessage { .. } => refuse_command(NetworkCode::NodeDisabled, out),
+            },
+            Event::Connected { peer, .. } => out.push(Action::CloseConnection { peer }),
+            Event::StreamOpened { stream, .. } => out.push(Action::CloseStream { stream }),
+            Event::Tick { .. }
+            | Event::ConnectFailed { .. }
+            | Event::Disconnected { .. }
+            | Event::OpenFailed { .. }
+            | Event::Frame { .. }
+            | Event::StreamClosed { .. } => {}
+        }
+    }
+
+    fn handle_enabled(&mut self, event: Event, now_ms: u64, out: &mut Vec<Action>) {
+        match event {
+            Event::Tick { jitter } => self.tick(jitter, now_ms, out),
+            Event::Command(command) => self.command(command, now_ms, out),
+            Event::Connected { peer, path } => self.connected(peer, path, now_ms, out),
+            Event::ConnectFailed { peer } => {
+                let jitter = self.next_jitter();
+                if let Some(session) = self.sessions.get_mut(&peer) {
+                    session.link.failed(now_ms, &CONNECT_BACKOFF, jitter);
+                }
+            }
+            Event::Disconnected { peer } => self.disconnected(peer, now_ms),
+            Event::StreamOpened {
+                stream,
+                remote,
+                protocol,
+                by_remote,
+                token,
+            } => {
+                if by_remote {
+                    self.remote_stream(stream, remote, &protocol, now_ms, out);
+                } else {
+                    self.own_stream(stream, remote, token, out);
+                }
+            }
+            Event::OpenFailed { token } => {
+                if let Some((peer, _)) = self.opening.remove(&token) {
+                    self.wait_to_reopen(&peer, now_ms);
+                }
+            }
+            Event::Frame { stream, body } => self.frame(stream, &body, now_ms, out),
+            Event::StreamClosed { stream } => {
+                if let Some(entry) = self.streams.remove(&stream)
+                    && entry.ours
+                {
+                    self.wait_to_reopen(&entry.remote, now_ms);
+                }
+            }
+        }
+    }
+
+    // ----- Requests of this computer ------------------------------------
+
+    fn command(&mut self, command: Command, now_ms: u64, out: &mut Vec<Action>) {
+        let result = match command {
+            Command::CreateInvitation {
+                secret,
+                role,
+                abilities,
+                label,
+                lifetime,
+            } => {
+                let now = now_ms / 1000;
+                let invitation = Invitation {
+                    inviter: self.id(),
+                    secret,
+                    expires_at: now.saturating_add(lifetime.min(MAX_INVITATION_LIFETIME)),
+                    role,
+                    abilities,
+                    label,
+                    hints: self.own_hints.clone().unwrap_or_default(),
+                };
+                self.create_invitation(invitation, out)
+            }
+            Command::Join { ticket, role } => self.join(ticket, role, now_ms, out),
+            Command::SendMessage { id, to, body } => self.send_message(id, to, body, now_ms, out),
+            Command::RevokePeer { peer } => {
+                self.revoke(peer, now_ms, out);
+                Ok(())
+            }
+            Command::SetEnabled(true) => Ok(()),
+            Command::SetEnabled(false) => {
+                self.switch_off(out);
+                Ok(())
+            }
+            Command::SetAddresses { hints } => {
+                self.set_addresses(hints, now_ms, out);
+                Ok(())
+            }
+        };
+        if let Err(error) = result {
+            refuse_command(error.code, out);
+        }
+    }
+
+    fn create_invitation(
+        &mut self,
+        invitation: Invitation,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        self.check_room()?;
+        let ticket = invitation.ticket();
+        self.state.invitations.add(invitation)?;
+        out.push(Action::Persist(StateFile::Invitations));
+        out.push(Action::Notify(Notice::InvitationCreated { ticket }));
+        Ok(())
+    }
+
+    fn join(
+        &mut self,
+        ticket: Ticket,
+        role: Role,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let joiner = Joiner::new(ticket, self.id(), role, now_ms / 1000)?;
+        let peer = joiner.inviter();
+        if self.state.trust.active(&peer).is_none() {
+            self.check_room()?;
+        }
+        self.joins.insert(peer, joiner);
+        // The person is waiting, so an earlier failure does not count.
+        let session = self.sessions.entry(peer).or_default();
+        session.reopen_ms = 0;
+        if matches!(session.link.state(), LinkState::Backoff { .. }) {
+            session.link.close();
+        }
+        self.connect_if_due(peer, now_ms, out);
+        self.pump(peer, now_ms, out);
+        Ok(())
+    }
+
+    /// Whether one more node can be trusted.
+    fn check_room(&self) -> Result<(), NetworkError> {
+        if self.has_room() {
+            Ok(())
+        } else {
+            Err(NetworkError::new(
+                NetworkCode::PeerLimit,
+                format!("{} nodes are trusted", self.state.trust.active_count()),
+            ))
+        }
+    }
+
+    fn has_room(&self) -> bool {
+        let limit = self.state.settings.max_peers as usize;
+        self.state.trust.active_count() < limit
+    }
+
+    fn send_message(
+        &mut self,
+        id: String,
+        to: NodeId,
+        body: String,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        match self.state.trust.get(&to) {
+            None => {
+                return Err(NetworkError::new(
+                    NetworkCode::PeerUnknown,
+                    format!("node {to} is not trusted"),
+                ));
+            }
+            Some(entry) if entry.revoked_at.is_some() => {
+                return Err(NetworkError::new(
+                    NetworkCode::PeerRevoked,
+                    format!("node {to} was revoked"),
+                ));
+            }
+            Some(_) => {}
+        }
+        let message = Message {
+            id,
+            from: self.id(),
+            to,
+            sent_at: now_ms / 1000,
+            body,
+        };
+        self.state.outbox.enqueue(message)?;
+        out.push(Action::Persist(StateFile::Outbox));
+        self.pump(to, now_ms, out);
+        Ok(())
+    }
+
+    fn revoke(&mut self, peer: NodeId, now_ms: u64, out: &mut Vec<Action>) {
+        if let Err(error) = self.state.trust.revoke(&peer, now_ms / 1000) {
+            refuse_command(error.code, out);
+            return;
+        }
+        // First of all nothing more goes to it or comes from it.
+        self.close_peer(peer, out);
+        self.joins.remove(&peer);
+        out.push(Action::Persist(StateFile::Trust));
+        if self.state.outbox.remove_peer(&peer) {
+            out.push(Action::Persist(StateFile::Outbox));
+        }
+        if self.state.address_book.remove(&peer) {
+            out.push(Action::Persist(StateFile::AddressBook));
+        }
+        out.push(Action::Notify(Notice::Revoked { peer }));
+    }
+
+    fn switch_on(&mut self, now_ms: u64, out: &mut Vec<Action>) {
+        self.state.settings.enabled = true;
+        out.push(Action::Persist(StateFile::Settings));
+        self.renew_own_record(now_ms);
+    }
+
+    fn switch_off(&mut self, out: &mut Vec<Action>) {
+        let peers: Vec<NodeId> = self.sessions.keys().copied().collect();
+        for peer in peers {
+            self.close_peer(peer, out);
+        }
+        self.joins.clear();
+        self.state.settings.enabled = false;
+        out.push(Action::Persist(StateFile::Settings));
+    }
+
+    fn set_addresses(&mut self, hints: Vec<AddrHint>, now_ms: u64, out: &mut Vec<Action>) {
+        if let Err(error) = validate_hints(&hints) {
+            refuse_command(error.code, out);
+            return;
+        }
+        if self.own_hints.as_ref() == Some(&hints) {
+            return;
+        }
+        self.own_hints = Some(hints);
+        if self.state.settings.enabled {
+            self.issue_own_record(now_ms);
+            let peers: Vec<NodeId> = self.sessions.keys().copied().collect();
+            for peer in peers {
+                self.pump(peer, now_ms, out);
+            }
+        }
+    }
+
+    // ----- Time ---------------------------------------------------------
+
+    fn tick(&mut self, jitter: u64, now_ms: u64, out: &mut Vec<Action>) {
+        self.jitter = jitter;
+        let now = now_ms / 1000;
+        if self.state.address_book.prune(now) {
+            out.push(Action::Persist(StateFile::AddressBook));
+        }
+        if self.state.invitations.prune(now) {
+            out.push(Action::Persist(StateFile::Invitations));
+        }
+        self.renew_own_record(now_ms);
+        self.expire_joins(now, out);
+        self.close_unwanted(now, out);
+        for peer in self.wanted_peers(now) {
+            self.connect_if_due(peer, now_ms, out);
+            self.pump(peer, now_ms, out);
+        }
+    }
+
+    /// A random number drawn from the one of the last tick, so that several
+    /// peers do not wait for exactly the same time.
+    fn next_jitter(&mut self) -> u64 {
+        // One step of a linear congruential generator. The low bits of its
+        // state are poor and are not used.
+        self.jitter = self
+            .jitter
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.jitter >> 16
+    }
+
+    fn renew_own_record(&mut self, now_ms: u64) {
+        let now = now_ms / 1000;
+        let fresh = self
+            .own_record
+            .as_ref()
+            .is_some_and(|(record, _)| now.saturating_add(RECORD_LIFETIME / 2) < record.expires_at);
+        if !fresh {
+            self.issue_own_record(now_ms);
+        }
+    }
+
+    /// Signs a new address record, if the shell has said where this node can
+    /// be reached.
+    fn issue_own_record(&mut self, now_ms: u64) {
+        let Some(hints) = self.own_hints.clone() else {
+            return;
+        };
+        // The time makes the number grow across restarts as well.
+        let last = self.own_record.as_ref().map_or(0, |(record, _)| record.seq);
+        let now = now_ms / 1000;
+        let record = AddressRecord {
+            node: self.id(),
+            seq: now_ms.max(last.saturating_add(1)),
+            issued_at: now,
+            expires_at: now.saturating_add(RECORD_LIFETIME),
+            hints,
+        };
+        // Cannot fail: a record with valid addresses is small.
+        if let Ok(envelope) = Envelope::seal(&self.secret, AddressRecord::KIND, &record) {
+            self.own_record = Some((record, envelope));
+            for session in self.sessions.values_mut() {
+                session.addresses_sent = false;
+            }
+        }
+    }
+
+    fn expire_joins(&mut self, now: u64, out: &mut Vec<Action>) {
+        let expired: Vec<NodeId> = self
+            .joins
+            .iter()
+            .filter(|(_, joiner)| joiner.is_expired(now))
+            .map(|(peer, _)| *peer)
+            .collect();
+        for peer in expired {
+            self.joins.remove(&peer);
+            out.push(Action::Notify(Notice::PairingFailed {
+                peer,
+                code: NetworkCode::InvitationExpired,
+            }));
+        }
+    }
+
+    /// Closes connections that have lost their reason, such as that of an
+    /// unknown node after the last invitation was used.
+    fn close_unwanted(&mut self, now: u64, out: &mut Vec<Action>) {
+        let unwanted: Vec<NodeId> = self
+            .sessions
+            .keys()
+            .copied()
+            .filter(|peer| self.check_connection(peer, now).is_err())
+            .collect();
+        for peer in unwanted {
+            self.close_peer(peer, out);
+        }
+    }
+
+    /// The nodes this one keeps a connection to: every trusted one, and those
+    /// it is about to pair with.
+    fn wanted_peers(&self, now: u64) -> Vec<NodeId> {
+        let mut peers: Vec<NodeId> = self
+            .state
+            .trust
+            .iter()
+            .map(|entry| entry.node)
+            .filter(|peer| self.state.trust.allows(peer, Ability::Connect, now))
+            .collect();
+        for peer in self.joins.keys() {
+            if !peers.contains(peer) {
+                peers.push(*peer);
+            }
+        }
+        peers
+    }
+
+    // ----- Connections --------------------------------------------------
+
+    /// Whether there may be a connection with a node, or the reason why not.
+    fn check_connection(&self, peer: &NodeId, now: u64) -> Result<(), NetworkCode> {
+        if self.joins.contains_key(peer) {
+            return Ok(());
+        }
+        match self.state.trust.get(peer) {
+            Some(entry) if entry.revoked_at.is_some() => Err(NetworkCode::PeerRevoked),
+            Some(_) if self.state.trust.allows(peer, Ability::Connect, now) => Ok(()),
+            Some(_) => Err(NetworkCode::AbilityMissing),
+            None if self.can_pair_with(peer, now) => Ok(()),
+            None => Err(NetworkCode::PeerUnknown),
+        }
+    }
+
+    /// Whether an invitation is open that this node could use.
+    fn can_pair_with(&self, peer: &NodeId, now: u64) -> bool {
+        self.state.invitations.is_open(now)
+            && (self.state.trust.active(peer).is_some() || self.has_room())
+    }
+
+    fn connect_if_due(&mut self, peer: NodeId, now_ms: u64, out: &mut Vec<Action>) {
+        let session = self.sessions.entry(peer).or_default();
+        if !session.link.is_due(now_ms) {
+            return;
+        }
+        session.link.connecting();
+        let hints = self.hints_for(&peer);
+        out.push(Action::Connect { peer, hints });
+    }
+
+    /// Where a node was last known to be: a ticket is newer than any record.
+    fn hints_for(&self, peer: &NodeId) -> Vec<AddrHint> {
+        if let Some(joiner) = self.joins.get(peer) {
+            return joiner.hints().to_vec();
+        }
+        self.state
+            .address_book
+            .get(peer)
+            .map(|record| record.hints.clone())
+            .unwrap_or_default()
+    }
+
+    fn connected(&mut self, peer: NodeId, path: PathKind, now_ms: u64, out: &mut Vec<Action>) {
+        if let Err(code) = self.check_connection(&peer, now_ms / 1000) {
+            // There is a connection now, whether or not one was known.
+            self.sessions.insert(peer, Session::default());
+            self.close_peer(peer, out);
+            out.push(Action::Notify(Notice::Refused { peer, code }));
+            return;
+        }
+        let session = self.sessions.entry(peer).or_default();
+        if !session.link.is_connected() {
+            session.addresses_sent = false;
+            session.reopen_ms = 0;
+        }
+        session.link.connected(path);
+        self.pump(peer, now_ms, out);
+    }
+
+    fn disconnected(&mut self, peer: NodeId, now_ms: u64) {
+        self.forget_streams(&peer);
+        let wanted = self.joins.contains_key(&peer) || self.state.trust.active(&peer).is_some();
+        if !wanted {
+            self.sessions.remove(&peer);
+            return;
+        }
+        let jitter = self.next_jitter();
+        if let Some(session) = self.sessions.get_mut(&peer) {
+            session.link.lost(now_ms, &CONNECT_BACKOFF, jitter);
+        }
+    }
+
+    /// Closes everything there is with a node: each stream, then the
+    /// connection or the attempt to make one.
+    fn close_peer(&mut self, peer: NodeId, out: &mut Vec<Action>) {
+        let streams: Vec<u64> = self
+            .streams
+            .iter()
+            .filter(|(_, entry)| entry.remote == peer)
+            .map(|(stream, _)| *stream)
+            .collect();
+        for stream in streams {
+            out.push(Action::CloseStream { stream });
+        }
+        self.forget_streams(&peer);
+        if self.sessions.remove(&peer).is_some() {
+            out.push(Action::CloseConnection { peer });
+        }
+    }
+
+    fn forget_streams(&mut self, peer: &NodeId) {
+        self.streams.retain(|_, entry| entry.remote != *peer);
+        self.opening.retain(|_, (remote, _)| *remote != *peer);
+    }
+
+    // ----- Streams ------------------------------------------------------
+
+    /// Opens the streams that are needed with a connected node and are not
+    /// there, and sends the messages that are due.
+    fn pump(&mut self, peer: NodeId, now_ms: u64, out: &mut Vec<Action>) {
+        let Some(session) = self.sessions.get(&peer) else {
+            return;
+        };
+        if !session.link.is_connected() {
+            return;
+        }
+        let may_open = now_ms >= session.reopen_ms;
+        let addresses_sent = session.addresses_sent;
+        if may_open && self.joins.contains_key(&peer) {
+            self.open_once(peer, Protocol::Pair, out);
+        }
+        let now = now_ms / 1000;
+        if !self.state.trust.allows(&peer, Ability::Connect, now) {
+            return;
+        }
+        if may_open && !addresses_sent {
+            if self.records_for(&peer, now).is_empty() {
+                self.mark_addresses_sent(&peer);
+            } else {
+                self.open_once(peer, Protocol::Address, out);
+            }
+        }
+        if self.state.outbox.waiting(&peer) > 0 {
+            if let Some(stream) = self.running_message_stream(&peer) {
+                self.send_due_messages(peer, stream, now_ms, out);
+            } else if may_open {
+                self.open_once(peer, Protocol::Message, out);
+            }
+        }
+    }
+
+    /// Asks for a stream of this protocol, unless this node has one or has
+    /// asked for one already.
+    fn open_once(&mut self, peer: NodeId, protocol: Protocol, out: &mut Vec<Action>) {
+        let open = self
+            .streams
+            .values()
+            .any(|entry| entry.ours && entry.remote == peer && entry.protocol == protocol);
+        let opening = self
+            .opening
+            .values()
+            .any(|(remote, wanted)| *remote == peer && *wanted == protocol);
+        if open || opening {
+            return;
+        }
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1);
+        self.opening.insert(token, (peer, protocol));
+        out.push(Action::OpenStream {
+            peer,
+            protocol: protocol.as_str().to_owned(),
+            token,
+        });
+    }
+
+    fn wait_to_reopen(&mut self, peer: &NodeId, now_ms: u64) {
+        if let Some(session) = self.sessions.get_mut(peer) {
+            session.reopen_ms = now_ms.saturating_add(REOPEN_MS);
+        }
+    }
+
+    /// A stream this node asked for is open.
+    fn own_stream(
+        &mut self,
+        stream: u64,
+        remote: NodeId,
+        token: Option<u64>,
+        out: &mut Vec<Action>,
+    ) {
+        let asked = token.and_then(|token| self.opening.remove(&token));
+        match asked {
+            Some((peer, protocol)) if peer == remote => {
+                self.streams.insert(
+                    stream,
+                    Stream {
+                        remote,
+                        protocol,
+                        ours: true,
+                        phase: Phase::AwaitReply,
+                    },
+                );
+            }
+            // Not wanted any more, or never asked for.
+            _ => out.push(Action::CloseStream { stream }),
+        }
+    }
+
+    /// Another node opened a stream.
+    fn remote_stream(
+        &mut self,
+        stream: u64,
+        remote: NodeId,
+        protocol: &str,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) {
+        match self.admit(&remote, protocol, now_ms) {
+            Ok(protocol) => {
+                self.streams.insert(
+                    stream,
+                    Stream {
+                        remote,
+                        protocol,
+                        ours: false,
+                        phase: Phase::Running,
+                    },
+                );
+                if let Some(session) = self.sessions.get_mut(&remote) {
+                    session.link.settled();
+                }
+                send(stream, &OpenReply::accepted(), out);
+            }
+            Err(code) => {
+                // The reply is the same whatever the reason.
+                send(stream, &OpenReply::refused(), out);
+                out.push(Action::CloseStream { stream });
+                out.push(Action::Notify(Notice::Refused { peer: remote, code }));
+            }
+        }
+    }
+
+    fn admit(
+        &mut self,
+        remote: &NodeId,
+        protocol: &str,
+        now_ms: u64,
+    ) -> Result<Protocol, NetworkCode> {
+        let known = self.state.trust.get(remote).is_some();
+        let wanted = Protocol::from_text(protocol);
+        if !known && wanted == Some(Protocol::Pair) && !self.limiter.allow(remote, now_ms) {
+            return Err(NetworkCode::RateLimited);
+        }
+        let now = now_ms / 1000;
+        let open_invitations = self.can_pair_with(remote, now);
+        match decide(remote, protocol, &self.state.trust, open_invitations, now) {
+            Admission::Admit => wanted.ok_or(NetworkCode::ProtocolUnknown),
+            Admission::Refuse(code) => Err(code),
+        }
+    }
+
+    fn frame(&mut self, stream: u64, body: &[u8], now_ms: u64, out: &mut Vec<Action>) {
+        // A frame can still be on its way when its stream is closed here.
+        let Some(entry) = self.streams.get(&stream).copied() else {
+            return;
+        };
+        let peer = entry.remote;
+        let result = match (entry.phase, entry.protocol, entry.ours) {
+            (Phase::AwaitReply, _, _) => self.open_reply(stream, entry, body, now_ms, out),
+            (Phase::Running, Protocol::Pair, true) => {
+                self.pair_reply(stream, peer, body, now_ms, out)
+            }
+            (Phase::Running, Protocol::Pair, false) => {
+                self.pair_request(stream, peer, body, now_ms, out)
+            }
+            (Phase::Running, Protocol::Message, true) => self.acknowledged(peer, body, out),
+            (Phase::Running, Protocol::Message, false) => {
+                self.message(stream, peer, body, now_ms, out)
+            }
+            (Phase::Running, Protocol::Address, false) => {
+                self.address_record(peer, body, now_ms, out)
+            }
+            (Phase::Running, Protocol::Ping, false) => answer_ping(stream, body, out),
+            (Phase::Running, Protocol::Address | Protocol::Ping, true) => Err(NetworkError::new(
+                NetworkCode::FrameInvalid,
+                "nothing is expected on this stream",
+            )),
+        };
+        if let Err(error) = result {
+            self.streams.remove(&stream);
+            out.push(Action::CloseStream { stream });
+            out.push(Action::Notify(Notice::Refused {
+                peer,
+                code: error.code,
+            }));
+            if entry.ours {
+                self.wait_to_reopen(&peer, now_ms);
+            }
+        }
+    }
+
+    /// The other node says whether it accepts a stream of this one.
+    fn open_reply(
+        &mut self,
+        stream: u64,
+        entry: Stream,
+        body: &[u8],
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let peer = entry.remote;
+        let reply: OpenReply = decode_body(body)?;
+        if reply.v != OPEN_VERSION {
+            return Err(NetworkError::new(
+                NetworkCode::FrameInvalid,
+                "the reply has an unknown version",
+            ));
+        }
+        if !reply.ok {
+            if entry.protocol == Protocol::Pair {
+                self.end_join(stream, peer, NetworkCode::PairRefused, now_ms, out);
+                return Ok(());
+            }
+            return Err(NetworkError::new(
+                NetworkCode::PeerRefused,
+                format!("node {peer} refused {}", entry.protocol),
+            ));
+        }
+        if let Some(open) = self.streams.get_mut(&stream) {
+            open.phase = Phase::Running;
+        }
+        if let Some(session) = self.sessions.get_mut(&peer) {
+            session.link.settled();
+        }
+        match entry.protocol {
+            Protocol::Pair => self.send_pair_request(stream, peer, out)?,
+            Protocol::Address => self.send_records(stream, peer, now_ms, out),
+            Protocol::Message => {
+                self.state.outbox.restart(&peer);
+                self.send_due_messages(peer, stream, now_ms, out);
+            }
+            Protocol::Ping => {}
+        }
+        Ok(())
+    }
+
+    // ----- Pairing ------------------------------------------------------
+
+    fn send_pair_request(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let Some(joiner) = self.joins.get_mut(&peer) else {
+            return Err(NetworkError::new(
+                NetworkCode::InvitationExpired,
+                "the ticket expired in the meantime",
+            ));
+        };
+        let request = joiner.request(&peer, &self.label)?;
+        send(stream, &request, out);
+        Ok(())
+    }
+
+    /// This node invited, and another one presents its proof.
+    fn pair_request(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        body: &[u8],
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let request: PairRequest = decode_body(body)?;
+        let own = self.id();
+        let now = now_ms / 1000;
+        let answer = self
+            .state
+            .invitations
+            .answer(&own, &peer, &request, &self.label, now);
+        out.push(Action::Persist(StateFile::Invitations));
+        match answer.outcome {
+            Ok(outcome) => {
+                self.state.trust.add(outcome.entry.clone())?;
+                out.push(Action::Persist(StateFile::Trust));
+                send(stream, &answer.reply, out);
+                self.finish_stream(stream, out);
+                self.paired(outcome, now_ms, out);
+            }
+            Err(error) => {
+                send(stream, &answer.reply, out);
+                self.finish_stream(stream, out);
+                out.push(Action::Notify(Notice::PairingFailed {
+                    peer,
+                    code: error.code,
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// This node uses a ticket, and the inviter has answered.
+    fn pair_reply(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        body: &[u8],
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let reply: PairReply = decode_body(body)?;
+        let Some(joiner) = self.joins.remove(&peer) else {
+            return Err(NetworkError::new(
+                NetworkCode::InvitationExpired,
+                "the ticket expired in the meantime",
+            ));
+        };
+        match joiner.finish(&peer, &reply, now_ms / 1000) {
+            Ok(outcome) => {
+                // The person used a ticket of this very node, which is the
+                // one thing that brings back a node that was revoked.
+                self.state.trust.reinstate(outcome.entry.clone())?;
+                out.push(Action::Persist(StateFile::Trust));
+                self.finish_stream(stream, out);
+                self.paired(outcome, now_ms, out);
+            }
+            Err(error) => self.end_join(stream, peer, error.code, now_ms, out),
+        }
+        Ok(())
+    }
+
+    /// A pairing this node asked for has failed for good.
+    fn end_join(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        code: NetworkCode,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) {
+        self.joins.remove(&peer);
+        self.finish_stream(stream, out);
+        if self.check_connection(&peer, now_ms / 1000).is_err() {
+            self.close_peer(peer, out);
+        }
+        out.push(Action::Notify(Notice::PairingFailed { peer, code }));
+    }
+
+    fn paired(&mut self, outcome: PairOutcome, now_ms: u64, out: &mut Vec<Action>) {
+        let peer = outcome.entry.node;
+        out.push(Action::Notify(Notice::Paired {
+            peer,
+            label: outcome.entry.label,
+            role: outcome.entry.role,
+            short_code: outcome.short_code,
+        }));
+        self.pump(peer, now_ms, out);
+    }
+
+    /// Closes a stream that has done its work.
+    fn finish_stream(&mut self, stream: u64, out: &mut Vec<Action>) {
+        self.streams.remove(&stream);
+        out.push(Action::CloseStream { stream });
+    }
+
+    // ----- Addresses ----------------------------------------------------
+
+    /// The records a node is to have: that of this node, and, for a node of
+    /// the same person, those of the other trusted nodes.
+    fn records_for(&self, peer: &NodeId, now: u64) -> Vec<Envelope> {
+        let mut records: Vec<Envelope> = self
+            .own_record
+            .iter()
+            .map(|(_, envelope)| envelope.clone())
+            .collect();
+        if self.is_own_node(peer) {
+            for (record, envelope) in self.state.address_book.iter() {
+                let trusted = self.state.trust.active(&record.node).is_some();
+                if trusted && record.node != *peer && now < record.expires_at {
+                    records.push(envelope.clone());
+                }
+            }
+        }
+        records
+    }
+
+    fn is_own_node(&self, peer: &NodeId) -> bool {
+        self.state
+            .trust
+            .active(peer)
+            .is_some_and(|entry| entry.role == Role::OwnNode)
+    }
+
+    fn mark_addresses_sent(&mut self, peer: &NodeId) {
+        if let Some(session) = self.sessions.get_mut(peer) {
+            session.addresses_sent = true;
+        }
+    }
+
+    /// Sends the records, one in each frame, and closes the stream.
+    fn send_records(&mut self, stream: u64, peer: NodeId, now_ms: u64, out: &mut Vec<Action>) {
+        for envelope in self.records_for(&peer, now_ms / 1000) {
+            send(stream, &envelope, out);
+        }
+        self.mark_addresses_sent(&peer);
+        self.finish_stream(stream, out);
+    }
+
+    /// Another node sends a record, its own or one it passes on.
+    fn address_record(
+        &mut self,
+        peer: NodeId,
+        body: &[u8],
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let envelope: Envelope = decode_body(body)?;
+        let subject = envelope.claimed_signer();
+        if subject != peer {
+            if !self.is_own_node(&peer) {
+                return Err(NetworkError::new(
+                    NetworkCode::RecordSigner,
+                    format!("node {peer} may not pass on records of others"),
+                ));
+            }
+            // The other node of this person may know nodes this one does not.
+            if self.state.trust.active(&subject).is_none() {
+                return Ok(());
+            }
+        }
+        if self.state.address_book.insert(&envelope, now_ms / 1000)? {
+            out.push(Action::Persist(StateFile::AddressBook));
+            self.pass_on(peer, subject, now_ms, out);
+        }
+        Ok(())
+    }
+
+    /// Lets the other nodes of this person know of a new record. A record is
+    /// passed on only when it is new here, so it does not go round for ever.
+    fn pass_on(&mut self, from: NodeId, subject: NodeId, now_ms: u64, out: &mut Vec<Action>) {
+        let peers: Vec<NodeId> = self
+            .sessions
+            .keys()
+            .copied()
+            .filter(|peer| *peer != from && *peer != subject && self.is_own_node(peer))
+            .collect();
+        for peer in peers {
+            if let Some(session) = self.sessions.get_mut(&peer) {
+                session.addresses_sent = false;
+            }
+            self.pump(peer, now_ms, out);
+        }
+    }
+
+    // ----- Messages -----------------------------------------------------
+
+    fn running_message_stream(&self, peer: &NodeId) -> Option<u64> {
+        self.streams
+            .iter()
+            .find(|(_, entry)| {
+                entry.ours
+                    && entry.remote == *peer
+                    && entry.protocol == Protocol::Message
+                    && entry.phase == Phase::Running
+            })
+            .map(|(stream, _)| *stream)
+    }
+
+    fn send_due_messages(
+        &mut self,
+        peer: NodeId,
+        stream: u64,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) {
+        let jitter = self.next_jitter();
+        let messages = self
+            .state
+            .outbox
+            .due(&peer, now_ms, &RESEND_BACKOFF, jitter);
+        for message in messages {
+            send(stream, &message, out);
+        }
+    }
+
+    /// A message arrives.
+    fn message(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        body: &[u8],
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let message: Message = decode_body(body)?;
+        message.validate()?;
+        if message.from != peer || message.to != self.id() {
+            return Err(NetworkError::new(
+                NetworkCode::MessageMisaddressed,
+                format!("node {peer} sent a message that is not from it to this node"),
+            ));
+        }
+        // The abilities may have changed since the stream was opened.
+        let now = now_ms / 1000;
+        if !self.state.trust.allows(&peer, Ability::Message, now) {
+            return Err(NetworkError::new(
+                NetworkCode::AbilityMissing,
+                format!("node {peer} may not send messages"),
+            ));
+        }
+        let ack = Ack {
+            id: message.id.clone(),
+        };
+        if self.state.inbox.accept(&message) {
+            out.push(Action::Deliver(message));
+            out.push(Action::Persist(StateFile::Inbox));
+        }
+        send(stream, &ack, out);
+        Ok(())
+    }
+
+    /// The other node has a message of this one.
+    fn acknowledged(
+        &mut self,
+        peer: NodeId,
+        body: &[u8],
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let ack: Ack = decode_body(body)?;
+        if self.state.outbox.on_ack(&peer, &ack.id) {
+            out.push(Action::Persist(StateFile::Outbox));
+            out.push(Action::Notify(Notice::MessageAcknowledged {
+                peer,
+                id: ack.id,
+            }));
+        }
+        Ok(())
+    }
+}
+
+fn refuse_command(code: NetworkCode, out: &mut Vec<Action>) {
+    out.push(Action::Notify(Notice::CommandRefused { code }));
+}
+
+fn answer_ping(stream: u64, body: &[u8], out: &mut Vec<Action>) -> Result<(), NetworkError> {
+    let ping: Ping = decode_body(body)?;
+    send(stream, &ping, out);
+    Ok(())
+}
+
+/// Sends a value as a frame. Everything this node sends is far below the
+/// limit of a frame; if it were not, the stream would be closed.
+fn send<T: Serialize>(stream: u64, value: &T, out: &mut Vec<Action>) {
+    match encode_body(value) {
+        Ok(body) => out.push(Action::SendFrame { stream, body }),
+        Err(_) => out.push(Action::CloseStream { stream }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Scratch, secret};
+    use crate::trust::TrustEntry;
+
+    const NOW_MS: u64 = 1_800_000_000_000;
+
+    fn peer(number: u8) -> NodeId {
+        secret(number).node_id()
+    }
+
+    /// Node 1, switched on, with a trusted node 2 of the given role.
+    fn node(role: Role) -> Node {
+        let mut state = NodeState::default();
+        state.settings.enabled = true;
+        for (number, role) in [(2, role), (3, Role::Peer)] {
+            let entry = TrustEntry {
+                node: peer(number),
+                label: String::new(),
+                role,
+                abilities: vec![Ability::Connect, Ability::Message],
+                added_at: 0,
+                revoked_at: None,
+            };
+            state.trust.add(entry).expect("added");
+        }
+        Node::new(secret(1), "one", state)
+    }
+
+    fn connect(node: &mut Node, number: u8) -> Vec<Action> {
+        let event = Event::Connected {
+            peer: peer(number),
+            path: PathKind::Direct,
+        };
+        node.handle(event, NOW_MS)
+    }
+
+    fn open(node: &mut Node, number: u8, stream: u64, protocol: Protocol) -> Vec<Action> {
+        let event = Event::StreamOpened {
+            stream,
+            remote: peer(number),
+            protocol: protocol.as_str().to_owned(),
+            by_remote: true,
+            token: None,
+        };
+        node.handle(event, NOW_MS)
+    }
+
+    fn frame<T: Serialize>(node: &mut Node, stream: u64, value: &T) -> Vec<Action> {
+        let body = encode_body(value).expect("encoded");
+        node.handle(Event::Frame { stream, body }, NOW_MS)
+    }
+
+    fn sealed_record(number: u8) -> Envelope {
+        let record = AddressRecord {
+            node: peer(number),
+            seq: 1,
+            issued_at: NOW_MS / 1000,
+            expires_at: NOW_MS / 1000 + 60,
+            hints: Vec::new(),
+        };
+        Envelope::seal(&secret(number), AddressRecord::KIND, &record).expect("sealed")
+    }
+
+    #[test]
+    fn a_ping_comes_back() {
+        let mut node = node(Role::Peer);
+        connect(&mut node, 2);
+        let body = encode_body(&OpenReply::accepted()).expect("encoded");
+        assert_eq!(
+            open(&mut node, 2, 7, Protocol::Ping),
+            vec![Action::SendFrame { stream: 7, body }]
+        );
+        let ping = Ping { v: 1, nonce: 42 };
+        let body = encode_body(&ping).expect("encoded");
+        assert_eq!(
+            frame(&mut node, 7, &ping),
+            vec![Action::SendFrame { stream: 7, body }]
+        );
+        // A frame that is no ping closes the stream, and what comes after it
+        // is not looked at.
+        let actions = frame(&mut node, 7, &"ping");
+        assert!(actions.contains(&Action::CloseStream { stream: 7 }));
+        assert_eq!(frame(&mut node, 7, &ping), Vec::new());
+    }
+
+    #[test]
+    fn records_of_others_come_from_own_nodes_only() {
+        for (role, kept) in [(Role::OwnNode, true), (Role::Peer, false)] {
+            let mut node = node(role);
+            connect(&mut node, 2);
+            open(&mut node, 2, 7, Protocol::Address);
+            let actions = frame(&mut node, 7, &sealed_record(3));
+            let book = &node.state().address_book;
+            assert_eq!(book.get(&peer(3)).is_some(), kept);
+            let refused = Action::Notify(Notice::Refused {
+                peer: peer(2),
+                code: NetworkCode::RecordSigner,
+            });
+            assert_eq!(actions.contains(&refused), !kept);
+        }
+        // Not even an own node adds a node that is not trusted here.
+        let mut node = node(Role::OwnNode);
+        connect(&mut node, 2);
+        open(&mut node, 2, 7, Protocol::Address);
+        assert_eq!(frame(&mut node, 7, &sealed_record(4)), Vec::new());
+        assert_eq!(node.state().address_book.get(&peer(4)), None);
+        // Its own record is taken from everybody who is trusted.
+        frame(&mut node, 7, &sealed_record(2));
+        assert!(node.state().address_book.get(&peer(2)).is_some());
+    }
+
+    #[test]
+    fn a_message_in_the_name_of_another_is_refused() {
+        let mut node = node(Role::Peer);
+        connect(&mut node, 2);
+        open(&mut node, 2, 7, Protocol::Message);
+        let message = Message {
+            id: "0".repeat(32),
+            from: peer(3),
+            to: peer(1),
+            sent_at: 0,
+            body: "hello".to_owned(),
+        };
+        let actions = frame(&mut node, 7, &message);
+        let refused = Action::Notify(Notice::Refused {
+            peer: peer(2),
+            code: NetworkCode::MessageMisaddressed,
+        });
+        assert_eq!(actions, vec![Action::CloseStream { stream: 7 }, refused]);
+    }
+
+    #[test]
+    fn a_stream_nobody_asked_for_is_closed() {
+        let mut node = node(Role::Peer);
+        connect(&mut node, 2);
+        let event = Event::StreamOpened {
+            stream: 9,
+            remote: peer(2),
+            protocol: Protocol::Message.as_str().to_owned(),
+            by_remote: false,
+            token: Some(77),
+        };
+        assert_eq!(
+            node.handle(event, NOW_MS),
+            vec![Action::CloseStream { stream: 9 }]
+        );
+    }
+
+    #[test]
+    fn the_trust_list_has_a_limit() {
+        let mut node = node(Role::Peer);
+        node.state.settings.max_peers = 2;
+        let command = Command::CreateInvitation {
+            secret: PairSecret::from_bytes([9; 16]),
+            role: Role::Peer,
+            abilities: vec![Ability::Connect],
+            label: None,
+            lifetime: 600,
+        };
+        assert_eq!(
+            node.handle(Event::Command(command), NOW_MS),
+            vec![Action::Notify(Notice::CommandRefused {
+                code: NetworkCode::PeerLimit
+            })]
+        );
+    }
+
+    #[test]
+    fn the_state_survives_a_restart() {
+        let scratch = Scratch::new("node-state");
+        let now = NOW_MS / 1000;
+        assert_eq!(
+            NodeState::load(scratch.path(), now),
+            Ok(NodeState::default())
+        );
+        let mut node = node(Role::OwnNode);
+        let command = Command::SendMessage {
+            id: "0".repeat(32),
+            to: peer(2),
+            body: "hello".to_owned(),
+        };
+        let actions = node.handle(Event::Command(command), NOW_MS);
+        assert_eq!(actions, vec![Action::Persist(StateFile::Outbox)]);
+        for &file in StateFile::all() {
+            node.state().save(file, scratch.path()).expect("saved");
+        }
+        let loaded = NodeState::load(scratch.path(), now).expect("loaded");
+        assert_eq!(&loaded, node.state());
+
+        let path = scratch.path().join(StateFile::Inbox.as_str());
+        write_atomic(&path, "{}").expect("written");
+        let error = NodeState::load(scratch.path(), now).expect_err("refused");
+        assert_eq!(error.code, NetworkCode::StateInvalid);
+        assert!(error.detail.contains("inbox.json"), "{}", error.detail);
+    }
+}

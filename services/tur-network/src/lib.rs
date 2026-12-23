@@ -24,6 +24,7 @@
 //! * [`message`]: messages, the outbox and the inbox.
 //! * [`backoff`]: waiting between attempts, and the state of one connection.
 //! * [`settings`]: the settings, all of which start switched off.
+//! * [`node`]: the node itself, which joins all of the above.
 //! * [`files`]: how state files are read and written.
 //! * [`codes`]: the `TUR-NETWORK-*` error-code registry.
 //!
@@ -96,6 +97,7 @@ pub mod envelope;
 pub mod files;
 pub mod identity;
 pub mod message;
+pub mod node;
 pub mod pairing;
 pub mod record;
 pub mod settings;
@@ -107,6 +109,7 @@ mod testing;
 
 pub use codes::{CodeEntry, NetworkCode, NetworkError, Severity};
 pub use identity::{NodeId, NodeSecret};
+pub use node::{Action, Command, Event, Node, NodeState, Notice, StateFile};
 
 /// Version of the JSON documents this crate writes.
 pub const SCHEMA_VERSION: u32 = 1;
