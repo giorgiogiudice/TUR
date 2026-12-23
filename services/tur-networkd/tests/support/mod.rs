@@ -12,18 +12,24 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tur_network::files::create_private_directory;
 use tur_network::identity::{self, KEY_FILE};
+use tur_network::record::Ability;
 use tur_network::settings::{SETTINGS_FILE, Settings};
 use tur_network::trust::Role;
-use tur_network::{NodeId, NodeSecret, NodeState};
+use tur_network::{NodeId, NodeSecret, NodeState, SiteId};
 use tur_networkd::client::Client;
 use tur_networkd::control::{
-    Call, EventLine, Invitation, Invite, Join, Joining, Link, Messages, Nothing, Peer, PeerStatus,
-    Peers, ReadMailbox, Send, Sent, Status,
+    Call, Confirm, EventLine, Hosting, HostingSet, Invitation, Invite, Join, Joining, Link,
+    Messages, Nothing, Operation, Operations, Pairing, Pairings, Peer, PeerSet, PeerStatus, Peers,
+    Progress, ReadMailbox, Replication, Send, Sent, SiteCreate, SiteCreated, SiteFetch, SiteName,
+    SitePublish, SiteReplicate, SiteStatus, Status,
 };
 use tur_networkd::{Config, Failure};
 
@@ -118,6 +124,14 @@ impl TestNode {
         node
     }
 
+    /// A node that takes part and serves browsers, with its daemon started.
+    pub async fn with_gateway(number: u8) -> TestNode {
+        let mut node = TestNode::new(number, &taking_part());
+        node.config.gateway = "127.0.0.1:0".parse().ok();
+        node.start().await;
+        node
+    }
+
     /// The state directory.
     pub fn directory(&self) -> &Path {
         self.scratch.path()
@@ -200,21 +214,186 @@ impl TestNode {
 
     /// Creates an invitation and returns the ticket.
     pub fn invite(&self) -> Result<String, Failure> {
+        self.invite_as(Role::Peer, true)
+    }
+
+    /// Creates an invitation for a node of this role.
+    pub fn invite_as(&self, role: Role, confirm: bool) -> Result<String, Failure> {
         let invitation: Invitation = self.call(&Call::Invite(Invite {
-            role: Role::Peer,
+            role,
             label: None,
             minutes: None,
+            confirm,
         }))?;
         Ok(invitation.ticket)
     }
 
     /// Uses a ticket.
     pub fn join(&self, ticket: &str) -> Result<NodeId, Failure> {
+        self.join_as(Role::Peer, ticket)
+    }
+
+    /// Uses a ticket of a node of this role.
+    pub fn join_as(&self, role: Role, ticket: &str) -> Result<NodeId, Failure> {
         let joining: Joining = self.call(&Call::Join(Join {
             ticket: ticket.to_owned(),
-            role: Role::Peer,
+            role,
         }))?;
         Ok(joining.node)
+    }
+
+    /// The pairing with another node that waits for a person.
+    pub fn pairing(&self, other: &TestNode) -> Option<Pairing> {
+        let waiting: Pairings = self
+            .call(&Call::Pairings(Nothing {}))
+            .expect("the pairings");
+        waiting
+            .pairings
+            .into_iter()
+            .find(|pairing| pairing.node == other.id)
+    }
+
+    /// The person here says that the digits are the same.
+    pub fn confirm(&self, other: &TestNode) -> Result<Nothing, Failure> {
+        self.call(&Call::Confirm(Confirm {
+            node: other.id.to_string(),
+        }))
+    }
+
+    /// The person here says that they are not.
+    pub fn reject(&self, other: &TestNode) -> Result<Nothing, Failure> {
+        self.call(&Call::Reject(Confirm {
+            node: other.id.to_string(),
+        }))
+    }
+
+    /// Changes what another node may do here, and its failure domain. It may
+    /// always connect and send messages.
+    pub fn allow(&self, other: &TestNode, abilities: &[Ability], domain: Option<&str>) -> Peer {
+        let mut all = vec![Ability::Connect, Ability::Message];
+        all.extend_from_slice(abilities);
+        self.call(&Call::PeerSet(PeerSet {
+            node: other.id.to_string(),
+            abilities: Some(all),
+            domain: domain.map(str::to_owned),
+        }))
+        .expect("changed")
+    }
+
+    /// Begins to keep sites for others.
+    pub fn host(&self) -> Hosting {
+        self.call(&Call::HostingSet(HostingSet {
+            enabled: Some(true),
+            quota_bytes: Some(64 * 1024 * 1024),
+            per_peer_bytes: Some(32 * 1024 * 1024),
+        }))
+        .expect("changed")
+    }
+
+    /// Creates a site.
+    pub fn create_site(&self, name: &str) -> SiteId {
+        let created: SiteCreated = self
+            .call(&Call::SiteCreate(SiteCreate {
+                name: name.to_owned(),
+                title: Some(format!("The {name}")),
+            }))
+            .expect("created");
+        created.site
+    }
+
+    /// Begins to publish a directory.
+    pub fn begin_publish(&self, site: &str, directory: &Path) -> Operation {
+        self.call(&Call::SitePublish(SitePublish {
+            site: site.to_owned(),
+            directory: directory.to_str().expect("UTF-8").to_owned(),
+            title: None,
+        }))
+        .expect("begun")
+    }
+
+    /// Publishes a directory and returns the number of the version.
+    pub async fn publish(&self, site: &str, directory: &Path) -> u64 {
+        let operation = self.begin_publish(site, directory);
+        self.done(&operation).await
+    }
+
+    /// Begins to fetch a site.
+    pub fn begin_fetch(&self, site: SiteId, from: Option<&TestNode>) -> Operation {
+        self.call(&Call::SiteFetch(SiteFetch {
+            site: site.to_string(),
+            from: from.map(|node| node.id.to_string()),
+        }))
+        .expect("begun")
+    }
+
+    /// Fetches a site and returns the number of the version.
+    pub async fn fetch(&self, site: SiteId, from: Option<&TestNode>) -> u64 {
+        let operation = self.begin_fetch(site, from);
+        self.done(&operation).await
+    }
+
+    /// Waits until an operation is done.
+    pub async fn done(&self, begun: &Operation) -> u64 {
+        until("the operation has ended", || {
+            self.operation(begun.id).state != Progress::Running
+        })
+        .await;
+        let ended = self.operation(begun.id);
+        assert_eq!(ended.state, Progress::Done, "{ended:?}");
+        ended.version.expect("the number of a version")
+    }
+
+    /// An operation, as it is now.
+    pub fn operation(&self, id: u64) -> Operation {
+        let all: Operations = self
+            .call(&Call::Operations(Nothing {}))
+            .expect("the operations");
+        all.operations
+            .into_iter()
+            .find(|operation| operation.id == id)
+            .expect("it is remembered")
+    }
+
+    /// Everything about a site.
+    pub fn site(&self, site: SiteId) -> Result<SiteStatus, Failure> {
+        self.call(&Call::SiteStatus(SiteName {
+            site: site.to_string(),
+        }))
+    }
+
+    /// The number of the newest version of a site here.
+    pub fn version_of(&self, site: SiteId) -> Option<u64> {
+        self.site(site).ok().and_then(|status| status.site.version)
+    }
+
+    /// Asks for copies of a site.
+    pub fn replicate(&self, site: SiteId, copies: u8) -> Replication {
+        self.call(&Call::SiteReplicate(SiteReplicate {
+            site: site.to_string(),
+            copies,
+        }))
+        .expect("asked")
+    }
+
+    /// How many hosts answered an audit of a site of this node.
+    pub fn answered(&self, site: SiteId) -> u8 {
+        self.site(site)
+            .expect("known")
+            .replication
+            .map_or(0, |replication| replication.answered)
+    }
+
+    /// The port of the gateway.
+    pub fn port(&self) -> u16 {
+        let address = self.status().gateway.expect("there is a gateway");
+        let (_, port) = address.rsplit_once(':').expect("a port");
+        port.parse().expect("a number")
+    }
+
+    /// What a browser here gets for a path in a site.
+    pub async fn browse(&self, site: SiteId, path: &str) -> Page {
+        let port = self.port();
+        ask(port, "GET", &format!("{site}.localhost:{port}"), path).await
     }
 
     /// Sends a message and returns its identifier.
@@ -281,6 +460,25 @@ impl Events {
             .collect()
     }
 
+    /// The data of the events with this name, in the order they came.
+    pub fn named(&self, name: &str) -> Vec<Value> {
+        self.lines
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .filter(|event| event.event == name)
+            .map(|event| event.data.clone())
+            .collect()
+    }
+
+    /// Whether a pairing with a node has failed, and with which code.
+    pub fn pairing_failed(&self, node: &NodeId) -> Option<String> {
+        self.named("pairing_failed")
+            .into_iter()
+            .find(|data| data["node"] == node.to_string())
+            .and_then(|data| data["code"].as_str().map(str::to_owned))
+    }
+
     /// Whether a node was refused with this code.
     pub fn refused(&self, node: &NodeId, code: &str) -> bool {
         self.lines
@@ -304,14 +502,94 @@ pub fn taking_part() -> Settings {
     }
 }
 
-/// Pairs two nodes, through a ticket like two people would.
+/// An answer of the gateway.
+pub struct Page {
+    /// The number of the status.
+    pub status: u16,
+    /// The first part of the answer.
+    pub head: String,
+    /// The rest.
+    pub body: Vec<u8>,
+}
+
+impl Page {
+    /// The value of a header line.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.head
+            .split("\r\n")
+            .filter_map(|line| line.split_once(": "))
+            .find(|(found, _)| found.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    }
+}
+
+/// Sends a request to a gateway over a socket of its own and reads the answer
+/// to its end.
+pub async fn ask(port: u16, method: &str, host: &str, target: &str) -> Page {
+    let exchange = async {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connected");
+        let request =
+            format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.expect("read");
+        answer
+    };
+    let mut answer = timeout(PATIENCE, exchange).await.expect("an answer");
+    let end = answer
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .expect("a head");
+    let body = answer.split_off(end + 4);
+    let head = String::from_utf8(answer).expect("text");
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|number| number.parse().ok())
+        .expect("a status");
+    Page { status, head, body }
+}
+
+/// Bytes that look random and are the same for the same seed.
+pub fn pattern(seed: u64, length: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut bytes = Vec::with_capacity(length + 8);
+    while bytes.len() < length {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes.truncate(length);
+    bytes
+}
+
+/// Pairs two nodes of different people.
 pub async fn pair(inviter: &TestNode, joiner: &TestNode) {
-    let ticket = inviter.invite().expect("a ticket");
-    assert_eq!(joiner.join(&ticket), Ok(inviter.id));
+    pair_as(Role::Peer, inviter, joiner).await;
+}
+
+/// Pairs two nodes, through a ticket and six digits like two people would.
+pub async fn pair_as(role: Role, inviter: &TestNode, joiner: &TestNode) {
+    let ticket = inviter.invite_as(role, true).expect("a ticket");
+    assert_eq!(joiner.join_as(role, &ticket), Ok(inviter.id));
+    until("both show the digits", || {
+        inviter.pairing(joiner).is_some() && joiner.pairing(inviter).is_some()
+    })
+    .await;
+    let here = inviter.pairing(joiner).expect("it waits");
+    let there = joiner.pairing(inviter).expect("it waits");
+    assert_eq!(here.short_code, there.short_code);
+    assert!(here.confirm_here && !there.confirm_here);
+    assert!(inviter.peer(joiner).is_none() && joiner.peer(inviter).is_none());
+    assert_eq!(inviter.confirm(joiner), Ok(Nothing {}));
     until("both have paired", || {
         inviter.peer(joiner).is_some() && joiner.peer(inviter).is_some()
     })
     .await;
+    assert!(inviter.pairing(joiner).is_none() && joiner.pairing(inviter).is_none());
     until("both know each other's address", || {
         inviter.knows_address_of(joiner) && joiner.knows_address_of(inviter)
     })
