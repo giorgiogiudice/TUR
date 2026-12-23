@@ -230,9 +230,10 @@ and sharing one takes a program around the node that asks it to, and **none is
 written yet**: the daemon has no command for sealed sites, so today only the tests
 make one.
 
-**A fault that is known.** A reader that has no key for a newer version fetches it
-all the same, and gives up the version it could read. The design says that it must
-keep that one until the newer one opens
+A node does not give up a version it can read for one it cannot. While it has no key
+for a newer version, it keeps the older one, says so once and asks for the key. The
+newer one takes its place when it is here and opens. **Importing a package is the
+exception:** it replaces the version that is here, whatever keys there are
 ([design](../../docs/architecture/tur-network-private-data.md), 7.2 and 16).
 
 | Code | Meaning |

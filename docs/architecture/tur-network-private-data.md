@@ -1032,17 +1032,38 @@ for open sites). For a sealed site that is safe only if the newer one opens:
 |---|---|---|
 | keeps no version of the site, or one it has no key for | It is fetched and kept, with or without a key | Nothing readable is lost |
 | can read what it keeps, and holds the key of the newer epoch | It is fetched and opened: the head and the manifest are decrypted and checked against the lists. If that works, it takes the place of the old one. If not, the old one stays and the person is told (12). A file chunk that does not open is found only when the file is read | **written** |
-| can read what it keeps, and holds no key for the newer epoch | **The old version stays.** The node notes that a newer one exists, tells its person once, and asks for the key (6.8). When the key comes, the row above applies | **designed; the code as written does the opposite** |
+| can read what it keeps, and holds no key for the newer epoch | **The old version stays.** The node notes that a newer one exists, tells its person once, and asks for the key (6.8). When the key comes, the row above applies | **written** |
 
-The last row is the answer to a fault that the reading of the code found. As written,
-the node fetches the newer version, drops the one it could read, and deletes the old
-key with it. A reader who was away during a rotation then reads nothing until the
-publisher's node is reachable, and nothing ever again if it is gone; and if the key
-comes later and the version turns out not to open, the version before it is gone
-already. A reader that was removed loses its copy in the same way, which honest
-software may do and which the person did not ask for: a person who wants a copy gone
-withdraws or asks, and this design never promised that a key can be taken away.
-Section 16 says what has to change in the code.
+The last row answers a fault that a reading of the code found: the code as first
+written fetched the newer version, dropped the one it could read, and deleted the old
+key with it. A reader who was away during a rotation then read nothing until the
+publisher's node was reachable, and nothing ever again if it was gone. A reader that
+was removed lost its copy in the same way, which the person did not ask for: a person
+who wants a copy gone withdraws or asks, and this design never promised that a key can
+be taken away.
+
+As **written** (`must_wait`, `wait_for_key` and `key_arrived`,
+`src/node/sites/sealed.rs`):
+
+- "Can read" means that the head and the manifest of the kept version open with the
+  key that is held. It is asked before a fetch begins and again before a version takes
+  the place of another, because a key can go in between.
+- One newer version is remembered for a site, the newest. It counts when a further
+  record is checked: another record with its number, or an epoch that goes back, is
+  refused. It is forgotten when the site is given up, when it is withdrawn, and when a
+  version at least as new has been kept or has turned out not to open.
+- It is in memory only. After a restart the node learns of it again from the first
+  node it asks for the newest version, and tells its person once more. Until then a
+  printed key of that epoch is refused, because there is no record to compare it with.
+- A person who asks for the site by hand is told that the fetch failed for want of a
+  key (`-SEAL-001`). The kept version stays.
+- What a node hosts for others follows its own rule and is replaced as before. If the
+  node also reads that site, the record of the version it reads is kept beside the
+  chain in `sites.json` (`aside`), because the chain may no longer lead to it.
+- With `sealed_keys` switched off the keys are deleted, so nothing is readable, and the
+  first row applies.
+
+**Importing a package does not keep this rule yet** (16).
 
 Because whole versions are fetched and reading is local, **a host does not learn which
 file a reader opens, or when.** It learns that the reader follows the site.
@@ -1510,7 +1531,7 @@ goes on serving it ciphertext until its own person changes that.
 | A host sends wrong bytes | Refused by the identifier (**built**) | Nothing |
 | A blob is damaged on a reader's disk | It counts as absent (**built**) and is fetched again | Nothing |
 | A chunk has the right identifier and does not open | The publisher wrote a wrong key, or the publisher's node is faulty. That file cannot be read. The person is told (`-SEAL-003`) | Tell the publisher |
-| A new version's head or manifest does not open | The reader keeps showing the version before it, and says that a newer one is there and broken. It does not fetch that version again; the next one is taken as usual. **This holds only if the key was there before the version was kept** (7.2) | Tell the publisher |
+| A new version's head or manifest does not open | The reader keeps showing the version before it, and says that a newer one is there and broken. It does not fetch that version again; the next one is taken as usual. It is the same when the key came after the version was announced (7.2) | Tell the publisher |
 | A key that was given does not fit | Not stored; the stream is closed; the person is told | Ask the publisher; distrust the source |
 | A record's epoch is lower than one held | The record is refused (`-SEAL-006`) | Nothing |
 | The paper key is lost, nodes remain (stage 2) | Everything works. No node can be added or removed for good, and a freeze cannot be ended | A new person, while the nodes still exist |
@@ -1540,12 +1561,19 @@ asks:
 | T20 | not written | A test beside it shows that a sealed pin is not handed to the gateway. Nothing runs a gateway |
 | Fuzzing, the benchmark | not written | A test in `src/sealed.rs` feeds changed bytes to the four parsers; it is no fuzz target |
 
-Four of the written tests do not yet test the rule of 7.2, because the code does not
-keep it: T27 asserts that the removed reader has lost the first version, which is
-the fault and not the design; T32 passes whichever of the key and the version comes
-first, and has no case in which the publisher never returns; T37 gives the reader
-the key before the broken version, and not after; and no test has a reader whose
-publisher is gone after a rotation. They change with the code (16).
+The rule of 7.2 is tested by T27, T32 and T37 and by these beside them, all in
+`tests/simulated_sealed.rs`. T32 and T37 each have cases under names of their own:
+
+| Test | Case |
+|---|---|
+| `a_version_that_comes_before_its_key_does_not_replace_a_readable_one` | T32, the version first |
+| `a_key_that_comes_before_its_version_leaves_the_one_before_readable` | T32, the key first |
+| `a_reader_whose_publisher_never_returns_keeps_what_it_can_read` | T32, only a host is left; also a restart, and the printed key |
+| `a_head_that_does_not_open_with_a_key_that_came_later_replaces_nothing` | T37, the key after the broken version |
+| `only_the_newest_version_waits_for_its_key` | Two rotations while the key is missing |
+| `a_version_that_waits_for_its_key_is_forgotten_when_it_is_withdrawn`, `…_is_forgotten_with_the_site` | Withdrawn; given up |
+| `a_reader_that_also_hosts_the_site_goes_on_reading_its_own_version` | The hosted copy is replaced, the read one is not |
+| `a_node_that_could_never_read_a_site_takes_every_new_version` | The first row of 7.2 |
 
 ### 13.1 Stage 1: sealing
 
@@ -1797,16 +1825,16 @@ Where the code as written differs from this document, the code has to change:
 
 | | This document | The code as written | What has to change |
 |---|---|---|---|
-| 1 | A node never gives up a version it can read for one it cannot (7.2) | A newer version whose key is missing is fetched and takes the place of the readable one; the old key is then deleted (`complete` and `keep` in `src/node/sites.rs`, `check_opens` and `prune_keys` in `src/node/sites/sealed.rs`) | Before a fetch for the person's own copy is aimed at a sealed record: if the kept version opens with a key that is held and no key is held for the record's epoch, do not fetch. Remember the record for the site, tell the person once, count its epoch among those to ask for, and accept a printed key against it. When the key is stored, treat the remembered record as one that a node has just told of. Forget it when the site is unpinned or withdrawn. T27, T32 and T37 change as 13 says |
+| 1 | A node never gives up a version it can read for one it cannot (7.2) | Kept for everything that is fetched. A package that the person imports takes the place of the readable version without a look at the keys (`import` in `src/package.rs`, `take_package` in the daemon) | The import is given the keys, and refuses or asks first if the kept version opens and the new one does not |
 | 2 | The program does not sign if the key file could not be written; it records that a site is sealed in a second place (7.1) | No program publishes sealed sites | With the commands of 7.7 |
 | 3 | `TUR-NETWORK-SEAL-009` in the log, and T20 (7.6) | The sealed site is left out silently | With the commands of 7.7 |
 
-Not differences, and still to be known by whoever reads the code: a key that fits
-the record shown replaces another key held for the same site and epoch, which only a
-publisher that signed two keys for one epoch can cause; the frame that carries a
-grant shows the key in its debug form, so no program may print frames; the document
-of the key file is cleared from memory by the function that saves it and by no other
-caller.
+Not differences, and still to be known by whoever reads the code: a second key for a
+site and an epoch is refused with `-SEAL-006` and the first one stays, which only a
+publisher that signed two keys for one epoch can cause; the debug form of an action or
+an event shows of every frame its length and not its body, because the body of a grant
+holds a key; the document of the key file is cleared from memory by the function that
+saves it and by no other caller.
 
 ### Stage 2: the person
 
