@@ -5371,6 +5371,158 @@ concrete: **change the clock, not the entry.** (A proposal; nothing is implement
    this fault. The table should then also be read once at about 15 s when the picture does not change.
 3. More runs that alternate the entry are **not** advised before that. They would mostly count this fault.
 
+### 5.32 The clock run: plan, written before the run
+
+Written on 23 December 2026, after 5.31 and before any run of it. **Nothing in
+this section is a result.** Its code has run with stand-ins only.
+
+**The question.** Does another clock for the stand-in PC, or the absence of its second serial port,
+avoid the stalls at the start from **Fast Startup**? That was the most frequent
+failure of 5.31: 5 of 16. The hibernation is left out, so that more attempts fit.
+
+**The hypotheses.** Both come from 5.31's look at eight stalls.
+
+- (H-clock) The stalls need a clock whose interrupt passes through the I/O APIC (line 0, pin 2).
+  In group A that line had stopped, in four of the five with a damaged entry in the controller's
+  table. In group B it was the only thing still running.
+- (H-port) The stalls need the second serial port. Its line was part of the damage in three stalls,
+  and the first matrix, without it, had 1 stall in 16 starts from Fast Startup. It had another
+  processor, cloud and host kernel too, so this is a hint and no more.
+
+**The conditions**
+
+| Condition | The clock | Serial ports |
+|---|---|---|
+| `today` | As in 5.31: nothing said about time, so Windows uses QEMU's HPET | 2 |
+| `today-one-port` | The same | 1 |
+| `hyperv` | The Hyper-V clock and its timers | 2 |
+| `hyperv-one-port` | The same | 1 |
+
+Each change is thus seen with and without the other, and every attempt serves both questions: 6 with
+the change against 6 without. Everything else is the same: Windows, disk, the firmware's boot order (Windows' own
+entry only; TUR's is not written), the processors, the memory.
+
+*Why the Hyper-V clock.* QEMU's documentation says that some Windows versions fall back
+"extensively" on the HPET, or on the real-time clock, when `hv-stimer` is missing (S13). Microsoft
+describes these timers as belonging to each virtual processor, delivered as a message or an interrupt by the
+hypervisor (S14); nothing in that path is the I/O APIC. Given are only `hv-stimer` and what the documentation says it requires
+(`hv-vpindex`, `hv-synic`, `hv-time`), not the larger sets of TUR's guest sessions, so that a
+difference belongs to the clock.
+
+*Why not `invtsc`, which 5.31 put first.* It is nearer to a real PC. But Microsoft documents the
+constant time-stamp counter as what Windows **reads the time from** (S15). No public statement was found that Windows then also takes its regular
+**interrupt** from somewhere else. So it is only looked at: one cold start
+before the attempts, with the interrupt counts read twice. It costs about 70 s, is not an attempt, and says
+nothing about stalls. It can also be given as a condition (`invtsc`, `invtsc-one-port`) in a later run.
+
+*Why not simply remove the HPET.* By the same documentation Windows then uses the real-time clock,
+whose interrupt passes through the I/O APIC as well.
+
+**One attempt.** A cold start; 15 s; the Fast Startup shutdown; the start from it; a full shutdown.
+All of it, and the cleaning start after a stall, on the machine of the attempt's condition. A silent agent at the cold start ends the attempt: nothing is tried
+twice. The order within each block of four changes so that
+each condition takes each place at most once and never follows the same one twice inside the blocks.
+
+**How many.** Twelve attempts, **three per condition**. That is what fits:
+
+| Case | Seconds per attempt | Minutes for twelve, with 2.5 before them |
+|---|---|---|
+| All work | 136 | 30 |
+| Two stall | 317 for each stall | 36 |
+| Four stall (the rate of 5.31, no change helps) | | 42 |
+
+(From the times of 5.31. A stall costs less than the 460 s there: the start is given up after 120 s
+instead of 180, since good ones took 31 to 34 s, and the power button, which no stalled start
+ever obeyed, gets 10 s instead of 90.) Sixteen attempts would take 39 to 54 minutes. The phase ends itself after 60.
+
+**What counts**
+
+| Outcome | What makes it so | Counted |
+|---|---|---|
+| stalled | The definition of 5.27, unchanged | as a stall |
+| resumed | The agent answers and Windows' first boot type since is 0x1; or the agent is silent and the log says so (5.30's rule) | as no stall |
+| fresh start | The same with 0x0 | as no stall, and shown apart |
+| the Fast Startup shutdown failed, or anything else | – | not counted |
+
+A condition's part is done with three counted of three; else the run is red. A condition that measures nothing twice in
+a row is given up, so that it does not use the others' time.
+
+**The first thing to read** is not a stall but the clock's line: its interrupts per second, over 15 s in every
+cold start and 5 s in every return. The good resumes of 5.31 had about 1,000 a second. **Quiet** means less than 10 in every
+reading.
+
+**The rule for reading it.** Each change separately, 6 against 6, in this order:
+
+| Result with the change | Without it | Reading |
+|---|---|---|
+| One stall or more | anything | The change **does not avoid** them. One is enough, however few attempts there were |
+| None | fewer than 6 counted on a side | Nothing is concluded |
+| None | none | This host did not show the fault. Nothing about the change |
+| None in 6 | 1 to 3 of 6 | **Not refuted**, and not shown: chance alone gives 0.50, 0.23 and 0.09 |
+| None in 6 | 4 or more of 6 | Avoids it on this host (Fisher, one-sided, p = 0.030 or less) |
+
+The two comparisons use the same twelve attempts and are each made at 0.05. The numbers of 5.29 and 5.31 are not added.
+
+**What makes the long alternating run (5.31, step 2) not worth doing**
+
+1. The clock's line is **not quiet** with the Hyper-V clock: the setting then does not do what
+   it was chosen for, whatever the stalls did.
+2. **One stall** with the Hyper-V clock: it is then not the remedy. A long run could still find
+   it rarer, but that would not give the entry-order question a machine without the fault.
+3. (The other way) Four or more of six stall without it and none with it: the long run is then not
+   needed. The entry order can be asked again on the new clock at once.
+
+It is worth doing if the line is quiet, no start stalls with the new clock, and one to three stall
+without it. If nothing stalls at all it stays undecided, and a repetition makes sense only on another
+host. If no start stalls without the second port and some do with it, any longer run should first drop
+that port, which 5.31 never needed.
+
+**What so short a run can decide, and what not**
+
+- *Whether the clock's line is quiet:* **yes**, with the first start. It does not depend on luck.
+- *That a change does not help:* **mostly**. If a change makes no difference and the rate is that of 5.31,
+  the chance to see at least one stall in its six starts is 89 %. If the true rate is lower, less: 51 % at one in nine, 32 % at the first matrix's one in
+  sixteen.
+- *That a change helps:* **hardly**. If the change removes every stall and the starts without it fail at 5.31's
+  rate, the table's last row is reached with a chance of 8 % (22 % with sixteen attempts). If the other
+  change removes them too, only three of the six can stall at all, and it cannot be reached. "Not refuted" is
+  the best likely answer.
+- *Which host it runs on* cannot be chosen. On one like the first matrix's, no stall in twelve has
+  a chance of 46 %; at 5.31's rate, 1 %.
+- *Anything about a real PC*, about the hibernation, about the entry order, or the cause of the damaged table: **no**.
+
+A change that passes is thus a candidate, not a repair.
+
+**Where it can go wrong.** No public statement was found on whether Windows offers Fast Startup when
+it sees a Hyper-V clock on a machine that is not Hyper-V, and TUR's guest sessions do not show it: they run without
+sleep states. If it does not, the attempts with `hyperv` say "Fast Startup shutdown failed", both conditions are given up after two each, and the
+port is judged on `today` alone, with three against three: too few. The run would then have shown that this clock is
+no way out. Without the second port, a silent agent can be judged only by Windows' log.
+
+**Predictions.** (C1) With `today` the line fires about 1,000 times a second. (C2) With `hyperv` it is quiet.
+(C3) With `invtsc` it is not quiet; this is a guess. (C4) At least one start with `today`'s clock stalls, if the host is
+the Intel model of 5.31. None on whether a change helps.
+
+**The inputs:** `stage=experiment`, `terms_read=yes`, `phases=install,native0,resume-matrix,final`,
+`budget_minutes=240`, `install_minutes=45`, `matrix_attempts=12`,
+`clock_conditions=today,hyperv-one-port,today-one-port,hyperv`. The files are `clock.json` and `clock.md`. Without
+`clock_conditions` the workflow does what it did. The phase takes 30 to 42 minutes, the whole job 75 to 90: Windows has to be downloaded and
+installed first, which took 31 minutes from the first check to the end of `native0` last time.
+
+**Names corrected in the matrix's own files.** Seven things in the output of 5.31's run had a wrong or misleading
+name. `matrix.py` run again on the evidence of both matrices gives the same counts, p-values and
+readings; only names and columns differ.
+
+| Before | Now |
+|---|---|
+| Fast Startup failures "not counted" | "counted in question 1's table, not in the table of the hibernations alone" |
+| A column "of which the agent silent", which counted stalls | Two columns: stalled; resumed with a silent agent |
+| `~` only for a stall at the hibernation | For every power-on without an answer. The line of 5.31's run now marks attempts 1, 5, 6, 10 and 14 too |
+| `processors_moved: false` also for a processor busy in a short loop | Beside it, `processors` says for each: halted, running in a short loop, moved. The judgement "stalled" is unchanged |
+| The agent's log cut to 3,000 characters, read only in cleaning starts | Whole (60 lines), in every attempt's first start and every resume that answered |
+| "To agent" about 41 s for every resume, because the first question came at 40 s | First asked at 20 s, then about every 5; the column says "had answered by". These times are **not comparable** with those of 5.27 to 5.31 |
+| No sign of a shutdown that took 237 s or needed the power button | Columns for the Fast Startup shutdown, the last shutdown and the power button |
+
 ## 6. Protected, layered, controlled by P@x
 
 ### 6.1 Protected: what TUR can do for a Windows that runs on top of it
@@ -5860,3 +6012,6 @@ Read on 14 November 2026 unless noted.
 | S11 | Linux kernel, dm-flakey: `error_writes`: "All write I/O is failed with an error signalled. Read I/O is handled correctly." (designed for the ranges the guest must not have; replaced by `zero` because it fails cache flushes too, section 3.2): https://docs.kernel.org/admin-guide/device-mapper/dm-flakey.html |
 | S12 | Microsoft, `shutdown`: `/hybrid` "Shuts down the device and prepares it for fast startup. This option must be used with the /s option"; `/h` hibernation (how the experiment produces each state): https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown |
 | S10 | Microsoft, BCD WMI provider, `BcdBootMgrElementTypes`: `BcdBootMgrBoolean_AttemptResume` = 0x26000005, "Indicates that a resume operation should be attempted during a system restart"; `BcdBootMgrObject_ResumeObject` = 0x23000006: https://learn.microsoft.com/en-us/previous-versions/windows/desktop/bcd/bcdbootmgrelementtypes . That Windows sets the element when it hibernates or uses Fast Startup is the expectation the experiment measures on a real store |
+| S13 | QEMU 8.2, Hyper-V enlightenments (`hv-stimer`: what it requires, and HPET or RTC without it; read 23 December 2026): https://qemu.googlesource.com/qemu/+/refs/tags/v8.2.0/docs/system/i386/hyperv.rst |
+| S14 | Microsoft, Hypervisor Top Level Functional Specification, Timers (read 23 December 2026): https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/tlfs/timers |
+| S15 | Microsoft, Acquiring high-resolution time stamps (read 23 December 2026): https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps |
