@@ -132,6 +132,7 @@ sys.dont_write_bytecode = True
 import cleanup as cleanup_mod  # noqa: E402
 import guestscripts as gs  # noqa: E402
 import heartbeat  # noqa: E402
+import stallcpu  # noqa: E402
 import watchdog  # noqa: E402
 import winvm  # noqa: E402
 from dualrunlib import ntfs, ovmfvars, qemu  # noqa: E402
@@ -1034,6 +1035,7 @@ class Experiment:
         # Which entry the firmware started, by its own line on the first early sample that names one (report
         # 5.19; native and guest starts alike); "not read" rather than a guess.
         s.info["firmware_loaded"] = watchdog.firmware_loaded(s.early.samples)
+        s.info["firmware_entry"] = self.firmware_entry(s)
         if not hello and s.kind == "guest" and not m.alive() and m.exit_reason() == GUEST_RESET:
             # -no-reboot: Windows (or the firmware) asked for a restart and QEMU ended. Start again, at most
             # GUEST_RESTARTS_MAX times (restart_guest); then the no-agent record below.
@@ -1260,6 +1262,8 @@ class Experiment:
             try:
                 started = s.end_started = time.time()
                 s.info["end_requested_after_s"] = m.seconds()
+                if not s.ready and how != "kill":
+                    self.stall_capture(s)
                 if not s.ready and how != "kill" and self.stall_poke(s, "no agent"):
                     s.ready = True                      # a key press brought the agent back: end it as asked
                     s.info["woken_by_a_key_press"] = True
@@ -1505,6 +1509,45 @@ class Experiment:
         except OSError:
             pass
         s.info["wait_screens"] = s.info.get("wait_screens", 0) + 1
+
+    def firmware_entry(self, s: Session) -> dict | None:
+        """The entry the firmware loaded at this start as its variable store holds it: the program it names, whether
+        it passes optional data, and what therefore runs before Windows' boot manager (report 5.24).
+
+        TUR's stand-in "Fedora" names Windows' own bootmgfw.efi (write_tur_entry), so the firmware starts the same
+        file from the same partition as through Windows' entry: no shim, no GRUB. What differs is what the firmware
+        hands over: Windows' own entry carries optional data, the stand-in none, and BootCurrent has its number."""
+        number = (s.info.get("firmware_loaded") or {}).get("number")
+        if not number or s.machine is None:
+            return None
+        entry = (self.firmware_entries(pathlib.Path(s.machine.cfg["vars"])).get("entries") or {}).get(number)
+        if entry is None:
+            return {"number": number, "not_read": "no such entry in the variable store when it was read"}
+        program = "\\" + str(entry.get("path")).split("/\\", 1)[1] if "/\\" in str(entry.get("path")) else None
+        direct = (program or "").lower() == ovmfvars.BOOTMGFW.lower()
+        return {"number": number, "description": entry.get("description"), "program": program or entry.get("path"),
+                "optional_data": entry.get("optional") or "none",
+                "chain": f"the firmware starts {program}, Windows' own boot manager, with nothing in between" if direct
+                         else "the firmware starts this program; what it starts then is not known to the harness"}
+
+    def stall_capture(self, s: Session) -> None:
+        """A native start that never reached the agent: where its virtual processors are, before the harness sends
+        a key or the power button (ci/stallcpu.py, which also says what may be kept: registers and a dozen
+        instructions, never memory contents). In every phase, not only the instrumented ones: it costs about 10 s
+        and happens only when a start has already failed. Never ends the phase."""
+        m = s.machine
+        if s.kind != "native" or m is None or not m.alive() or m.qmp is None:
+            return
+        self.doing(f"{s.tag}: no agent; where the virtual processors are")
+        record = stallcpu.capture(m)
+        try:
+            # Reading the registers may itself have woken it: then neither the key nor the button did.
+            record["agent_answers_after"] = m.agent.ps("'alive'", timeout=5, alive=m.alive).strip().endswith("alive")
+        except Exception as error:  # noqa: BLE001
+            record["agent_answers_after"] = False
+            record["agent_error"] = str(error)[:120]
+        s.info["stall_cpu"] = record
+        self.log(f"  {s.tag}: virtual processors: {json.dumps(record['vcpus'])[:300]}; errors: {len(record['errors'])}")
 
     def stall_poke(self, s: Session, why: str) -> bool:
         """Report 5.22: before the power button for a start that seems stalled, one key press, 10 s, a screenshot,
@@ -2207,10 +2250,12 @@ class Experiment:
             s = native("state-resume", expect_resume=True, timeout=self.resume_wait_s)
             starts.append(s)
             out["native_resume"] = {"start_to_agent_s": s.info.get("start_to_agent_s"), "hello": s.info.get("hello"),
-                                    "no_agent": s.info.get("no_agent")}
+                                    "no_agent": s.info.get("no_agent"), "firmware_entry": s.info.get("firmware_entry")}
             if s.ready:
                 self.facts(s)
             self.end(s, "shutdown", timeout=self.end_wait_s)
+            if s.info.get("stall_cpu"):
+                out["native_resume"]["stall_cpu"] = s.info["stall_cpu"]
             self.boot_state(state("state-resume"), s)
             out["after_resume_and_full_shutdown"] = self.volume_and_check()
             # The full shutdown after the resume: the first answer (1271 in run 48649937193), and, if Windows

@@ -30,6 +30,7 @@ class Qmp:
         self.sock.settimeout(timeout)
         self.buffer = b""
         self.events: list[dict] = []
+        self.last_id = 0
         self._read()                       # the greeting
         self.command("qmp_capabilities")
 
@@ -43,23 +44,35 @@ class Qmp:
         return json.loads(line)
 
     def command(self, name: str, timeout: float | None = None, **arguments) -> dict:
-        message: dict = {"execute": name}
+        """One command and its answer. `timeout` holds for this command only. Each command carries an id: the answer
+        to an earlier command that timed out can still arrive, and must not be taken for this one's."""
+        self.last_id += 1
+        message: dict = {"execute": name, "id": self.last_id}
         if arguments:
             message["arguments"] = arguments
-        if timeout is not None:
-            self.sock.settimeout(timeout)
+        usual = self.sock.gettimeout()
         try:
+            if timeout is not None:
+                self.sock.settimeout(timeout)
             self.sock.sendall(json.dumps(message).encode() + b"\n")
             while True:
                 reply = self._read()
                 if "event" in reply:
                     self.events.append(reply)
                     continue
+                if reply.get("id", self.last_id) != self.last_id:
+                    continue                        # a late answer to a command given up before
                 if "error" in reply:
                     raise QmpError(f"{name}: {reply['error'].get('desc', reply['error'])}")
                 return reply.get("return", {})
         except (OSError, ValueError) as error:
             raise QmpError(f"{name}: {error}")
+        finally:
+            if timeout is not None:
+                try:
+                    self.sock.settimeout(usual)
+                except OSError:
+                    pass
 
     def drain(self, timeout: float = 2.0) -> list[dict]:
         """Once QEMU has exited: the events it sent before closing the socket (its SHUTDOWN event says why it

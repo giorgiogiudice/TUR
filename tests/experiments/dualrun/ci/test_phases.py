@@ -257,6 +257,13 @@ def drive(case_path: str, phase: str) -> int:
                     self.machine.stay = False
                     # The stand-in PC offers S4: its power button is a Fast Startup shutdown.
                     left("hibernated" if self.machine.name.startswith("pc-") else "none")
+            elif name == "human-monitor-command":           # ci/stallcpu.py (its own tests have the full form)
+                record("monitor", {"machine": self.machine.name, "line": arguments["command-line"],
+                                   "keys_before": len(lines("keys")), "ends_before": len(lines("ends"))})
+                if arguments["command-line"] == "info registers -a":
+                    return "CPU#1\nRIP=fffff80000123450 RFL=00000046 CPL=0 HLT=0\nXMM00=53656372657400\n"
+            elif name == "query-cpus-fast":
+                return [{"cpu-index": 1, "thread-id": 7}]
             return {"status": "running"}
 
         def close(self):
@@ -1492,6 +1499,22 @@ class Phased(unittest.TestCase):
         self.assertIsNone(resume["start_to_agent_s"])
         self.assertTrue(resume["stall_pokes"][0]["agent_answers"])
         self.assertTrue(resume["woken_by_a_key_press"])
+        # Before that key press: where the virtual processors were (report 5.24), and not for any other start.
+        self.assertEqual({m["machine"] for m in run.lines("monitor")}, {"pc-state-resume-a"})
+        keys = [k["machine"] for k in run.lines("keys") if isinstance(k, dict)]
+        before = {m["keys_before"] for m in run.lines("monitor")}
+        self.assertEqual(before, {len(run.lines("keys")) - len(keys) + keys.index("pc-state-resume-a")})
+        self.assertEqual([p["pc"] for p in resume["stall_cpu"]["vcpus"]["1"]], ["fffff80000123450"] * 2)
+        self.assertFalse(resume["stall_cpu"]["agent_answers_after"])
+        kept = (run.out / "sessions" / "state-resume-a" / "stall-cpu-2.txt").read_text()
+        self.assertIn("RIP=fffff80000123450", kept)
+        self.assertNotIn("XMM", kept)
+        self.assertNotIn("stall_cpu", fast)
+        # Which entry that start went through, and what runs before Windows' boot manager: nothing.
+        entry = resume["firmware_entry"]
+        self.assertEqual((entry["number"], entry["program"], entry["optional_data"]),
+                         ("00D0", "\\EFI\\Microsoft\\Boot\\bootmgfw.efi", "none"))
+        self.assertIn("with nothing in between", entry["chain"])
         # Woken, then the full shutdown: 1271 on the locked Windows, asked again with /f.
         self.assertEqual(resume["locked_at_end"]["first_answer"]["exit"], 1271)
         self.assertEqual([k["machine"] for k in run.lines("keys") if isinstance(k, dict)].count("pc-state-resume-a"), 1)

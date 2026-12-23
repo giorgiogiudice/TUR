@@ -26,9 +26,10 @@ while IFS= read -r f; do
 done < <(find "$here" -type f ! -name '*.pyc' ! -path '*/__pycache__/*')
 [ "$missing" = 0 ]
 
-echo "== unit tests (the watchdog's decision, the medium comparison, the heartbeat, the targeted cleanup,"
+echo "== unit tests (the hibernation file's states, the watchdog's decision, the medium comparison, the heartbeat,"
+echo "   the targeted cleanup, the run's last step, the register capture of a stalled start,"
 echo "   the phased run end to end with stand-ins for QEMU, the launcher and GitHub)"
-for t in test_ntfs test_watchdog test_heartbeat test_cleanup test_outcome test_phases; do
+for t in test_ntfs test_watchdog test_heartbeat test_cleanup test_outcome test_stallcpu test_phases; do
   python3 -B "$here/ci/$t.py"
 done
 
