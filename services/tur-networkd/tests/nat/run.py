@@ -79,7 +79,12 @@ TOTAL_SECONDS = 13 * 60
 RELAY_CONTACT = "node-relay"
 DIRECT = "router-router"
 HARNESS = "harness"
+LINK_LOCAL = "link-local, cannot be routed"
 STRANGER = "stranger"
+
+# What the kernel of the relay's namespace answers while no relay runs there:
+# a reset to who connects, and "port unreachable" to who asks for its address.
+KERNEL_ANSWERS = {"tcp rst", "tcp rst+ack", "icmp 3/3"}
 
 
 def router(number: int) -> str:
@@ -279,16 +284,19 @@ def tcp_answers(namespace: str, address: str, port: int) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class Packet:
-    """A line of the capture. `length` is the whole packet, not what was
-    kept of it."""
+    """A line of the capture. `length` is the whole packet, not what was kept
+    of it. `payload` is what programs sent in it, over TCP or UDP."""
     time: float
     protocol: str
     source: str
     target: str
     length: int
+    payload: int = 0
+    note: str = ""
 
 
 IP_PROTOCOLS = {1: "icmp", 6: "tcp", 17: "udp"}
+TCP_FLAGS = {0x01: "fin", 0x02: "syn", 0x04: "rst", 0x10: "ack"}
 
 
 def dotted(raw: bytes) -> str:
@@ -299,7 +307,20 @@ def parse_frame(when: float, frame: bytes, length: int) -> Packet:
     kind = struct.unpack("!H", frame[12:14])[0] if len(frame) >= 14 else 0
     if kind == 0x0800 and len(frame) >= 34:
         protocol = IP_PROTOCOLS.get(frame[23], f"ip-{frame[23]}")
-        return Packet(when, protocol, dotted(frame[26:30]), dotted(frame[30:34]), length)
+        header = (frame[14] & 15) * 4
+        inside = frame[14 + header:]
+        # A packet the kernel did not cut yet can be too long for the field.
+        size = (struct.unpack("!H", frame[16:18])[0] or length - 14) - header
+        payload, note = 0, protocol
+        if protocol == "udp":
+            payload = size - 8
+        elif protocol == "tcp" and len(inside) >= 14:
+            payload = size - (inside[12] >> 4) * 4
+            flags = "+".join(name for bit, name in TCP_FLAGS.items() if inside[13] & bit)
+            note = f"tcp {flags}"
+        elif protocol == "icmp" and len(inside) >= 2:
+            note = f"icmp {inside[0]}/{inside[1]}"
+        return Packet(when, protocol, dotted(frame[26:30]), dotted(frame[30:34]), length, payload, note)
     if kind == 0x0806 and len(frame) >= 42:
         return Packet(when, "arp", dotted(frame[28:32]), dotted(frame[38:42]), length)
     return Packet(when, f"ethernet-{kind:04x}", "?", "?", length)
@@ -329,8 +350,16 @@ def parse_capture(raw: bytes) -> list[Packet]:
     return packets
 
 
+def is_link_local(address: str) -> bool:
+    """Whether no router passes on what is sent there: 224.0.0.0/24 (RFC 5771)
+    and the two broadcast addresses of the test's internet."""
+    return address.startswith("224.0.0.") or address in ("255.255.255.255", "203.0.113.255")
+
+
 def classify(packet: Packet) -> str:
     """Who speaks with whom, from the point of view of the internet."""
+    if packet.source in TEST_ADDRESSES and is_link_local(packet.target):
+        return LINK_LOCAL
     ends = {packet.source, packet.target}
     # A host looks whether its own address is taken with the source 0.0.0.0.
     if packet.protocol == "arp":
@@ -360,14 +389,56 @@ def pairs(packets: list[Packet]) -> list[dict]:
 
 
 def way_of(direct: int, relayed: int, payload: int) -> str:
-    """Which way messages of `payload` bytes went, given the bytes between the
-    two routers and those between the two routers and the relay. Messages that
-    go through the relay are seen there twice."""
+    """Which way messages of `payload` bytes went, given what programs sent
+    between the two routers (UDP) and between them and the relay (TCP, which is
+    how nodes talk through it). Messages that go through the relay are seen
+    there twice."""
     if direct >= payload and relayed < payload / 2:
         return "direct"
     if relayed >= 2 * payload and direct < payload / 2:
         return "relayed"
     return "mixed"
+
+
+def sent_ways(packets: list[Packet], routers: set[str]) -> tuple[int, int]:
+    """What programs sent between two routers, and between them and the relay,
+    in bytes. Attempts to connect and questions for the own address are not in
+    it: they cannot carry a message."""
+    direct = sum(packet.payload for packet in packets
+                 if packet.protocol == "udp" and {packet.source, packet.target} == routers)
+    relayed = sum(packet.payload for packet in packets
+                  if packet.protocol == "tcp" and classify(packet) == RELAY_CONTACT
+                  and routers & {packet.source, packet.target})
+    return direct, relayed
+
+
+def relay_contact(packets: list[Packet]) -> dict:
+    """What came from the address of the relay, and what went to it, by kind."""
+    found = {}
+    for name, side in ("from_relay", "source"), ("to_relay", "target"):
+        chosen = [packet for packet in packets
+                  if classify(packet) == RELAY_CONTACT and getattr(packet, side) == RELAY]
+        found[name] = {"packets": len(chosen), "bytes": sum(packet.length for packet in chosen),
+                       "kinds": dict(Counter(packet.note for packet in chosen)),
+                       "tcp_payload": sum(packet.payload for packet in chosen if packet.protocol == "tcp"),
+                       "udp_payload": sum(packet.payload for packet in chosen if packet.protocol == "udp")}
+    return found
+
+
+def way_opened(packets: list[Packet], one: str, other: str) -> float | None:
+    """When a packet got from each of two routers through the other one for the
+    first time. A router lets a packet in once its own node sent one to where
+    that comes from; the first before that is lost."""
+    between = [packet for packet in packets
+               if packet.protocol == "udp" and {packet.source, packet.target} == {one, other}]
+    first = {router: next((packet.time for packet in between if packet.source == router), None)
+             for router in (one, other)}
+    if None in first.values():
+        return None
+    through = [next((packet.time for packet in between
+                     if packet.source == router and packet.time > first[opposite]), None)
+               for router, opposite in ((one, other), (other, one))]
+    return None if None in through else max(through)
 
 
 class Capture:
@@ -415,9 +486,12 @@ class Capture:
                 self.process.kill()
                 self.process.wait(5)
         text = self.log.read_text(errors="replace")
-        dropped = re.search(r"(\d+) packets? dropped by kernel", text)
-        return {"ended_early": ended_early,
-                "dropped_by_kernel": int(dropped.group(1)) if dropped else None}
+        found = {"ended_early": ended_early}
+        for name, words in (("captured", "captured"), ("received", "received by filter"),
+                            ("dropped_by_kernel", "dropped by kernel")):
+            count = re.search(rf"(\d+) packets? {words}", text)
+            found[name] = int(count.group(1)) if count else None
+        return found
 
 
 # ----- Programs under test -------------------------------------------------
@@ -574,6 +648,14 @@ class Node(Program):
             raise HarnessError(f"{self.name}: there are more messages than can be read")
         return answer["messages"]
 
+    def address_book(self) -> set[str]:
+        """The nodes it has a signed address record of, from its state."""
+        path = self.state / "address-book.json"
+        try:
+            return {record["signer"] for record in json.loads(path.read_text())["records"]}
+        except FileNotFoundError:
+            return set()
+
     def about(self, other: Node, since: float) -> list[dict]:
         """The lines of its log that name the other node."""
         return [line for line in self.events(since) if line.get("peer") == other.fingerprint]
@@ -608,6 +690,8 @@ class Lab:
         self.sent: list[Sent] = []
         # When n1 and n2 used their last ticket.
         self.paired_at = 0.0
+        # What n1 and n2 sent each other as soon as they were paired.
+        self.first: dict = {}
         self.phase = ""
         self.record: dict = {}
         self.results = {
@@ -616,8 +700,7 @@ class Lab:
             "ip_version": "IPv4 only; IPv6 is switched off in every namespace",
             "routers": {f"r{number}": ROUTER_KIND["randomising" if number in RANDOMISING else "preserving"]
                         for number in NUMBERS},
-            "left_out": ["r4 and n4 only start and find their address: own nodes that tell each "
-                         "other about a third are not tested"],
+            "left_out": ["an own node that trusts the third node too, and so may use the record it is given"],
             "environment": {},
             "selected": options.phases,
             "phases": [],
@@ -654,6 +737,8 @@ class Lab:
             run("ip", "netns", "add", namespace)
             for family in "all", "default":
                 within(namespace, "sysctl", "-q", "-w", f"net.ipv6.conf.{family}.disable_ipv6=1", check=False)
+            # The bridge would announce that it listens to 224.0.0.106.
+            within(namespace, "sysctl", "-q", "-w", "net.ipv4.igmp_link_local_mcast_reports=0", check=False)
             run("ip", "-n", namespace, "link", "set", "lo", "up")
             # `ip netns exec` shows this file as /etc/resolv.conf.
             resolver = pathlib.Path("/etc/netns") / namespace
@@ -744,19 +829,19 @@ class Lab:
         poll(seconds, lambda: all(known()[:2]))
         return known()
 
-    def pair(self, inviter: Node, joiner: Node) -> float:
+    def pair(self, inviter: Node, joiner: Node, role: str = "peer") -> float:
         """Pairs two nodes. The driver carries the ticket, as two people would.
         Returns when it was used."""
-        ticket = inviter.ask("invite", "--role", "peer")["ticket"]
+        ticket = inviter.ask("invite", "--role", role)["ticket"]
         used = time.time()
-        joiner.ask("join", "-", "--role", "peer", text=ticket)
+        joiner.ask("join", "-", "--role", role, text=ticket)
         del ticket
 
         def paired():
             sides = inviter.peer(joiner), joiner.peer(inviter)
             return all(side.get("trusted") and side.get("link") == "connected" for side in sides)
 
-        done = poll(30, paired)
+        done = poll(30, paired, 0.05)
         self.check(f"{inviter.name} and {joiner.name} are paired and connected within 30 s", done,
                    {"seconds": round(time.time() - used, 1)})
         if not done:
@@ -814,17 +899,34 @@ class Lab:
         self.check_delivery(f"{count} messages each way between {one.name} and {other.name} arrive exactly once",
                             messages, seconds)
         end = time.time()
-        packets = self.capture.between(start, end)
-        routers = {outside_address(one.number), outside_address(other.number)}
-        direct = sum(packet.length for packet in packets if {packet.source, packet.target} == routers)
-        relayed = sum(packet.length for packet in packets
-                      if RELAY in (packet.source, packet.target)
-                      and routers & {packet.source, packet.target})
+        direct, relayed = sent_ways(self.capture.between(start, end),
+                                    {outside_address(one.number), outside_address(other.number)})
         payload = 2 * count * size
-        return {"message_bytes": payload, "bytes_between_routers": direct, "bytes_with_relay": relayed,
+        return {"message_bytes": payload, "payload_between_routers": direct, "payload_with_relay": relayed,
                 "way_by_capture": way_of(direct, relayed, payload),
                 "seconds": round(end - start, 1),
                 "path_by_status": [one.path(other), other.path(one)]}
+
+    def first_messages(self, one: Node, other: Node) -> None:
+        """3 messages each way as soon as two nodes are paired, when the direct
+        path may not be there yet. `first_way` tells which way they went."""
+        start = time.time()
+        messages = []
+        for _ in range(3):
+            messages += [self.send(one, other, 8000), self.send(other, one, 8000)]
+        self.check_delivery("3 messages each way right after pairing arrive exactly once", messages, 20)
+        self.first = {"start": start, "end": time.time()}
+
+    def first_way(self, one: Node, other: Node) -> dict:
+        """What the capture says about the messages of `first_messages`."""
+        packets = self.capture.between(self.first["start"], self.first["end"])
+        routers = {outside_address(one.number), outside_address(other.number)}
+        direct, relayed = sent_ways(packets, routers)
+        # On its way to the relay each is seen once.
+        handed = sum(packet.payload for packet in packets
+                     if packet.protocol == "tcp" and packet.source in routers and packet.target == RELAY)
+        return {"message_bytes": 6 * 8000, "payload_between_routers": direct, "payload_with_relay": relayed,
+                "whole_messages_through_relay_at_most": handed // 8000}
 
     def need_pair(self) -> tuple[Node, Node]:
         one, other = self.nodes.get(1), self.nodes.get(2)
@@ -1012,11 +1114,39 @@ def two_nodes(lab: Lab) -> tuple[Node, Node]:
 def p2(lab: Lab) -> None:
     one, other = two_nodes(lab)
     lab.paired_at = lab.pair(one, other)
-    messages = []
-    for _ in range(3):
-        messages += [lab.send(one, other), lab.send(other, one)]
-    lab.check_delivery("3 messages each way arrive exactly once", messages, 20)
+    lab.first_messages(one, other)
+    # The daemon looks once a second, so this can be out of date.
     lab.measure("path_by_status", [one.path(other), other.path(one)])
+
+
+def direct_timing(lab: Lab, one: Node, other: Node, since: float) -> dict:
+    """How long after pairing the direct path was there, in seconds after both
+    sides had logged `paired`. Negative means before. The daemons look at the
+    path once a second, so their answer is late; the capture is not."""
+    logs = [one.about(other, since), other.about(one, since)]
+
+    def first(event: str, path: str | None = None) -> list[float | None]:
+        return [next((line["time_ms"] / 1000 for line in lines
+                      if line["event"] == event and path in (None, line.get("path"))), None) for lines in logs]
+
+    connected, paired = first("connected"), first("paired")
+    if None in connected or None in paired:
+        return {"error": "the logs do not say when they were connected and paired"}
+    zero = max(paired)
+
+    def after(moment: float | None) -> float | None:
+        return None if moment is None else round(moment - zero, 3)
+
+    routers = outside_address(one.number), outside_address(other.number)
+    packets = lab.capture.between(since, zero + 2)
+    relayed = [packet.time for packet in packets
+               if packet.protocol == "tcp" and packet.payload and classify(packet) == RELAY_CONTACT
+               and {packet.source, packet.target} & set(routers)]
+    return {"connected": after(min(connected)), "paired": 0.0,
+            "packets_get_through_both_routers": after(way_opened(packets, *routers)),
+            # Within 2 s. Later there are only signs of life every few seconds.
+            "last_data_with_relay": after(max(relayed, default=None)),
+            "logged_as_direct": [after(moment) for moment in first("path_changed", "direct")]}
 
 
 def direct_after(node: Node, other: Node, since: float) -> float | None:
@@ -1047,12 +1177,13 @@ def p3(lab: Lab) -> None:
                 if not has_relay:
                     raise HarnessError(f"n{number} did not find the relay again: {addresses}")
             lab.paired_at = lab.pair(lab.nodes[1], lab.nodes[2])
+            lab.first_messages(lab.nodes[1], lab.nodes[2])
         one, other = lab.nodes[1], lab.nodes[2]
         left = max(1.0, lab.paired_at + 30 - time.time())
-        direct = poll(left, lambda: one.path(other) == other.path(one) == "direct")
+        direct = poll(left, lambda: one.path(other) == other.path(one) == "direct", 0.1)
         outcome = {"direct": bool(direct),
-                   "seconds_to_direct": [direct_after(one, other, lab.paired_at),
-                                         direct_after(other, one, lab.paired_at)]}
+                   "seconds_after_pairing": direct_timing(lab, one, other, lab.paired_at),
+                   "first_messages": lab.first_way(one, other)}
         lab.check(f"time {time_number}: both sides report a direct path within 30 s", direct,
                   [one.path(other), other.path(one)])
         # What the change of the path left on its way is not counted.
@@ -1074,6 +1205,9 @@ def p4(lab: Lab) -> None:
     before = [one.peer(other)["since_ms"], other.peer(one)["since_ms"]]
     start = time.time()
     lab.relay.end(signal.SIGKILL)
+    # The last packets of the relay are still on their way (the delay).
+    time.sleep(1)
+    stopped = time.time()
     try:
         lab.check("nothing answers at the address of the relay",
                   not tcp_answers(node_ns(1), RELAY, RELAY_PORT))
@@ -1083,6 +1217,7 @@ def p4(lab: Lab) -> None:
         lab.measure("exchange", found)
         lab.check("messages were exchanged for at least 30 s without the relay",
                   not lab.relay.alive() and found["seconds"] >= 30, found["seconds"])
+        lab.check("the messages went from router to router", found["way_by_capture"] == "direct", found)
         after = [one.peer(other).get("since_ms"), other.peer(one).get("since_ms")]
         lab.check("it is still the same connection on both sides", before == after,
                   {"before": before, "after": after})
@@ -1096,6 +1231,21 @@ def p4(lab: Lab) -> None:
     back = poll(60, lambda: wanted <= lab.relay.clients(again))
     lab.measure("all_nodes_back_at_the_relay_after_seconds",
                 round(time.time() - again, 1) if back else None)
+    end = time.time()
+    windows = {"while_it_was_killed": (start, stopped), "while_it_was_stopped": (stopped, again),
+               "after_it_was_started_again": (again, end)}
+    contact = {}
+    for name, (first, last) in windows.items():
+        packets = lab.capture.between(first, last)
+        contact[name] = {"seconds": round(last - first, 1), **relay_contact(packets), "traffic": pairs(packets)}
+    lab.measure("relay_contact", contact)
+    silent = contact["while_it_was_stopped"]
+    answers = silent["from_relay"]
+    lab.check("while the relay was stopped, only refusals of the kernel came from its address, without data",
+              set(answers["kinds"]) <= KERNEL_ANSWERS and answers["tcp_payload"] == answers["udp_payload"] == 0,
+              answers)
+    lab.check("while the relay was stopped, no node could hand it a message (no data over TCP)",
+              silent["to_relay"]["tcp_payload"] == 0, silent["to_relay"])
 
 
 def p5(lab: Lab) -> None:
@@ -1112,6 +1262,49 @@ def p5(lab: Lab) -> None:
     lab.measure("as_predicted", found["way_by_capture"] == "relayed")
     lab.check("both sides report the path the capture shows",
               found["path_by_status"] == [found["way_by_capture"]] * 2, found)
+
+
+def own_nodes(lab: Lab) -> None:
+    """n4 becomes a node of the same person as n1. The rule is in the core
+    (node.rs, `records_for` and `address_record`): n1 passes the address
+    records of its peers on to n4, and n4 keeps only those of nodes it trusts
+    itself. So n4 gets no peer that nobody paired it with."""
+    one, other = lab.need_pair()
+    fourth = lab.nodes.get(4)
+    if not (fourth and fourth.alive()):
+        raise NotRun("n4 does not run")
+    start = time.time()
+    lab.pair(one, fourth, "own-node")
+    messages = [lab.send(one, fourth), lab.send(fourth, one)]
+    lab.check_delivery("a message each way between n1 and n4 arrives exactly once", messages, 20)
+    lab.check("n1 has the address record of n2, which it can pass on",
+              poll(20, lambda: other.id in one.address_book()))
+    lab.check("n4 has the address record of n1", poll(20, lambda: one.id in fourth.address_book()))
+    # n1 sends all its records at once; this is long enough for the rest.
+    time.sleep(5)
+    names = {node.id: node.name for node in lab.nodes.values()}
+
+    def named(ids) -> list[str]:
+        return sorted(names.get(one_id, "unknown") for one_id in ids)
+
+    lab.check("n4 kept no address record but that of n1", fourth.address_book() == {one.id},
+              named(fourth.address_book()))
+    for node in fourth, other:
+        trusted = {peer["node"] for peer in node.ask("peers")["peers"]}
+        seen = {peer["node"] for peer in node.status()["peers"]}
+        lab.check(f"{node.name} knows only n1", trusted == seen == {one.id},
+                  {"trusted": named(trusted), "in_status": named(seen)})
+    lab.check("n2 did not learn the address of n4", fourth.id not in other.address_book())
+    refused = run(fourth.binary, "--control", str(fourth.control), "send", other.id, "-", "--json",
+                  text="not to be sent", check=False, environment=clean_environment(fourth.home))
+    lab.check("n4 refuses to send n2 a message, because it does not trust it (TUR-NETWORK-PEER-001)",
+              refused.returncode != 0 and "TUR-NETWORK-PEER-001" in refused.stderr, refused.stderr[:200])
+    met = [packet for packet in lab.capture.between(start, time.time())
+           if {packet.source, packet.target} == {outside_address(4), outside_address(2)}]
+    lab.check("no packet went between the routers of n4 and n2", not met, pairs(met))
+    lab.measure("path_between_n1_and_n4", [one.path(fourth), fourth.path(one)])
+    lab.measure("not_shown", "that n1 did send the record of n2: the connection is encrypted, and n4 drops "
+                             "it without a line in its log")
 
 
 def p6(lab: Lab) -> None:
@@ -1185,8 +1378,12 @@ def p8(lab: Lab) -> None:
     lab.check("the capture is complete", ended["dropped_by_kernel"] == 0, ended)
     packets = lab.capture.all()
     lab.measure("packets", len(packets))
+    # tcpdump throws away what it had not read when it was told to end.
+    lab.measure("last_packet_seconds_before_the_end", round(time.time() - packets[-1].time, 1) if packets else None)
+    lab.measure("link_local", pairs([packet for packet in packets if classify(packet) == LINK_LOCAL]))
     strangers = pairs([packet for packet in packets if classify(packet) == STRANGER])
-    lab.check("every packet on the internet has two ends that belong to the test",
+    lab.check("every packet on the internet has two ends that belong to the test, "
+              "or comes from one and cannot leave the link",
               packets and not strangers, strangers[:20])
 
 
@@ -1200,6 +1397,7 @@ PHASES = [
     ("P3", "direct path, three times", 270, p3),
     ("P4", "loss of the relay", 170, p4),
     ("P5", "a router that randomises ports", 130, p5),
+    ("P5b", "own nodes", 110, own_nodes),
     ("P6", "restart of a node", 270, p6),
     ("P7", "another address outside (optional)", 270, p7),
     ("P8", "silence", 60, p8),
@@ -1301,7 +1499,7 @@ def summary(results: dict) -> str:
         "P4": ["all_nodes_back_at_the_relay_after_seconds"], "P5": ["predicted", "as_predicted"],
         "P6": ["seconds_to_connection", "seconds_to_the_last_message", "path_afterwards"],
         "P7": ["seconds_until_messages_arrive_both_ways", "seconds_until_direct_again", "path_afterwards"],
-        "P8": ["packets", "capture"],
+        "P5b": ["path_between_n1_and_n4"], "P8": ["packets", "capture", "link_local"],
     }
     lines = ["| Phase | Status | Outcome | Numbers |", "|---|---|---|---|"]
     details = []
@@ -1309,7 +1507,7 @@ def summary(results: dict) -> str:
         measured = record["measurements"]
         numbers = [f"{key}: {cell(measured[key])}" for key in shown.get(record["phase"], []) if key in measured]
         for outcome in measured.get("outcomes", []):
-            numbers.append(f"seconds to direct {outcome['seconds_to_direct']}, "
+            numbers.append(f"seconds after pairing {cell(outcome['seconds_after_pairing'])}, "
                            f"way by capture {outcome['way_by_capture']}")
         if "exchange" in measured:
             numbers.append(f"way by capture {measured['exchange']['way_by_capture']}")
@@ -1369,9 +1567,16 @@ def self_test() -> int:
     def raw(address: str) -> bytes:
         return bytes(int(part) for part in address.split("."))
 
-    def ip_frame(source: str, target: str, protocol: int) -> bytes:
-        header = bytes(9) + bytes([protocol]) + bytes(2) + raw(source) + raw(target)
-        return bytes(12) + b"\x08\x00" + header + bytes(20)
+    def ip_frame(source: str, target: str, protocol: int, inside: bytes = bytes(20)) -> bytes:
+        header = (b"\x45\x00" + struct.pack("!H", 20 + len(inside)) + bytes(5) + bytes([protocol])
+                  + bytes(2) + raw(source) + raw(target))
+        return bytes(12) + b"\x08\x00" + header + inside
+
+    def tcp(flags: int, data: int = 0) -> bytes:
+        return bytes(12) + bytes([0x50, flags]) + bytes(6 + data)
+
+    def one_packet(frame: bytes) -> Packet:
+        return parse_frame(0, frame, len(frame))
 
     def arp_frame(source: str, target: str) -> bytes:
         return bytes(12) + b"\x08\x06" + bytes(14) + raw(source) + bytes(6) + raw(target)
@@ -1384,13 +1589,46 @@ def self_test() -> int:
         file += struct.pack("<IIII", 100 + number, 500_000, len(frame), 1000) + frame
     packets = parse_capture(file + b"\x00" * 7)
     assert packets == parse_capture(file)
-    assert packets[0] == Packet(100.5, "udp", "203.0.113.1", "203.0.113.2", 1000), packets[0]
+    assert packets[0] == Packet(100.5, "udp", "203.0.113.1", "203.0.113.2", 1000, 12, "udp"), packets[0]
     assert [classify(packet) for packet in packets] == [
         DIRECT, RELAY_CONTACT, HARNESS, STRANGER, STRANGER, STRANGER]
     assert packets[2].protocol == "arp" and packets[5].protocol == "ethernet-86dd"
     assert len(parse_capture(file[:-1])) == len(frames) - 1
     assert pairs(packets[:1] * 2) == [{"class": DIRECT, "protocol": "udp", "from": "203.0.113.1",
                                        "to": "203.0.113.2", "packets": 2, "bytes": 2000}]
+
+    # The packet that made P8 fail in run 51225103517, byte for byte.
+    announcement = bytes.fromhex("2200f9930000000104000000e000006a")
+    assert classify(one_packet(ip_frame("203.0.113.100", "224.0.0.22", 2, announcement))) == LINK_LOCAL
+    assert classify(one_packet(ip_frame("203.0.113.1", "255.255.255.255", 17))) == LINK_LOCAL
+    assert classify(one_packet(ip_frame("203.0.113.1", "203.0.113.255", 17))) == LINK_LOCAL
+    for source, target in [("203.0.113.53", "224.0.0.22"), ("0.0.0.0", "255.255.255.255"),
+                           ("203.0.113.100", "224.0.1.1"), ("203.0.113.100", "192.0.2.1"),
+                           ("192.0.2.1", "203.0.113.100"), ("192.168.1.10", "203.0.113.2")]:
+        assert classify(one_packet(ip_frame(source, target, 17))) == STRANGER, (source, target)
+    assert classify(one_packet(ip_frame("203.0.113.1", HOST_B, 17))) == HARNESS
+
+    refusals = [one_packet(ip_frame(RELAY, "203.0.113.1", 6, tcp(0x14))),
+                one_packet(ip_frame(RELAY, "203.0.113.1", 1, b"\x03\x03" + bytes(40)))]
+    attempts = [one_packet(ip_frame("203.0.113.1", RELAY, 6, tcp(0x02))),
+                one_packet(ip_frame("203.0.113.1", RELAY, 17, bytes(1208)))]
+    found = relay_contact(refusals + attempts)
+    assert found["from_relay"]["kinds"] == {"tcp rst+ack": 1, "icmp 3/3": 1}, found
+    assert set(found["from_relay"]["kinds"]) <= KERNEL_ANSWERS
+    assert found["from_relay"]["tcp_payload"] == found["to_relay"]["tcp_payload"] == 0
+    assert found["to_relay"]["udp_payload"] == 1200
+    data = one_packet(ip_frame(RELAY, "203.0.113.1", 6, tcp(0x18, 500)))
+    assert data.payload == 500 and data.note not in KERNEL_ANSWERS
+    ends = "203.0.113.1", "203.0.113.2"
+    assert sent_ways([data, *attempts, packets[0]], set(ends)) == (12, 500)
+
+    def moment(when: float, source: str, target: str) -> Packet:
+        return Packet(when, "udp", source, target, 60, 20, "udp")
+
+    there, back = ends, ends[::-1]
+    assert way_opened([moment(1, *there), moment(2, *there)], *ends) is None
+    assert way_opened([moment(1, *there), moment(2, *back)], *ends) is None
+    assert way_opened([moment(1, *there), moment(2, *back), moment(3, *there)], *ends) == 3
 
     assert way_of(1100, 100, 1000) == "direct"
     assert way_of(100, 2200, 1000) == "relayed"

@@ -12,6 +12,50 @@ one relay. It runs on one GitHub Actions runner, in network namespaces.
 > reopened; any contact with a server not started by the test voids the result;
 > evidence from one runner is never described as independent machines.
 
+## Result of run 51225103517
+
+Commit `893f36f`, 2026-12-23, Linux 7.0.0-1020-azure, with the delay of 20 ms.
+P0 to P7 ran and every assertion in them held. **P8 failed, so the run is red**,
+because of one packet that the test's own network sent (below).
+
+| | Measured |
+|---|---|
+| Port-preserving routers (P3) | A direct path 3 times of 3. The kill criterion is not met. Each time, 20 messages each way went from router to router, with 0 bytes to or from the relay. |
+| Relay killed (P4) | 20 messages each way in 40.9 s arrived on the same connection, which stayed direct. All four nodes were back at the relay 14.7 s after it was started again. |
+| Router that randomises ports (P5) | Relayed, as predicted. The messages arrived exactly once. |
+| Node killed and started again (P6) | Connected after 0.5 s; the 3 messages arrived once and in order. |
+| Another address outside (P7) | Messages arrived again after 15.7 s, through the relay; direct again after 19.7 s. |
+
+**Why P8 failed.** The capture had one packet from 203.0.113.100, an address of
+the harness, to 224.0.0.22. It is an IGMP report in which the kernel says that
+the bridge of the test listens to the group 224.0.0.106. No router passes on
+what is sent to 224.0.0.0/24, and no daemon sent it. The check knew only whole
+pairs of test addresses, so it was right to fail. The other three checks for
+silence held: no other interface, no other route, and no packet for elsewhere
+at any router. Since then such packets are a class of their own (see
+`traffic`), and the reports are switched off.
+
+**What the results of that run say badly**, found by reading its capture and
+logs again:
+
+- `seconds_to_direct` is 1.0 every time because the daemon looks at the path
+  once a second. In the capture, packets got through both routers 0.12 s after
+  the nodes were connected, which is about 0.07 s *before* both had logged that
+  they were paired. The last data through the relay followed about 0.1 s after
+  pairing.
+- P2 says `relayed` for its 6 messages. That was out of date: when the first of
+  them was delivered, no data had gone through the relay for 0.18 s. The other
+  two times, no message was sent before the path was direct.
+- P4 says `mixed`, with 45 852 bytes to or from the relay while it was stopped.
+  From one second after the kill until the new start, 93 packets came from its
+  address: 30 TCP resets and 63 ICMP "port unreachable", which the kernel
+  answers, without data of any program. To it went 30 attempts to connect
+  over TCP, without data, and 66 UDP packets that ask for the own address. So
+  no message went through the relay.
+
+The harness measures all of this itself since then, and P5b is new. **No run
+has shown yet that the changed harness works.**
+
 ## Run it
 
 By hand: workflow `exp-network`, scope `nat`. The results are in the artifact
@@ -65,20 +109,25 @@ whether it did.
 |---|---|---|
 | P0 | the network is built | the routers behave as in the table; nobody has another way out |
 | P1 | relay and four daemons start | each has the relay, and learned its outside address from it |
-| P2 | n1 and n2 pair | 3 messages each way arrive exactly once |
+| P2 | n1 and n2 pair | 3 messages each way, sent at once, arrive exactly once |
 | P3 | direct path, three times | within 30 s both sides report it; 20 messages each way go from router to router in the capture |
-| P4 | the relay is killed | 20 messages each way over more than 30 s arrive, on the same connection |
+| P4 | the relay is killed | 20 messages each way over more than 30 s arrive, on the same connection; from the relay's address come only refusals of the kernel, and no data goes to it over TCP |
 | P5 | n1 and n3 pair | messages arrive exactly once; both sides report the path the capture shows |
+| P5b | n1 and n4 pair as nodes of one person | n4 gets no peer and no address record but n1's; it refuses to send n2 a message; no packet goes between their routers |
 | P6 | n2 is killed and started again | the 3 messages sent meanwhile arrive exactly once, in order |
 | P7 | r2 gets another address | nothing; it is measured whether and when messages arrive again |
-| P8 | silence | the capture has only addresses of the test; no router saw a packet for elsewhere; no message of the whole run is lost or repeated |
+| P8 | silence | every packet has two ends in the test, or comes from one and cannot leave the link; no router saw a packet for elsewhere; no message of the whole run is lost or repeated |
 
 For the second and third time in P3, n1 and n2 start with new keys and new state
 directories. The routers are not reset. In P5 a relayed path is the prediction,
 not an assertion: a direct one would be a finding.
 
-n4 only starts and finds its address. That own nodes tell each other about a
-third one is not tested here.
+P5b follows the rule in the core: a node passes the address records of its peers
+on to the other nodes of the same person, and those keep only records of nodes
+they trust themselves. So n4 does not become a peer of n2. That n1 did send the
+record cannot be seen, because the connection is encrypted and n4 drops it
+without a line in its log. An own node that trusts the third node too is not
+tested.
 
 ## Reading the results
 
@@ -94,13 +143,24 @@ again after every step, so it is there even if the run is cut off.
 
 - `measurements` has the numbers. In P3, `outcomes` has one entry for each time,
   and `kill_criterion_met` is true if none was direct.
-- `seconds_to_direct` comes from the logs of the two daemons, which look at the
-  path once a second.
+- `seconds_after_pairing` counts from when both daemons had logged `paired`; a
+  negative number is before that. `packets_get_through_both_routers` and
+  `last_data_with_relay` come from the capture. `logged_as_direct` comes from
+  the daemons, which look once a second.
+- `first_messages` has 3 messages of 8000 bytes each way, sent at once after
+  pairing, and how many of them can have gone through the relay at most.
+- `payload_…` counts what programs sent, without headers: UDP between routers,
+  and TCP with the relay, because messages go through it over TCP only.
+- `relay_contact` in P4 has what came from the relay's address and what went to
+  it: while it was killed, while it was stopped, and after it was started again.
 - `way_by_capture` is `direct` or `relayed` if the bytes on the bridge can only
   be explained that way, and `mixed` otherwise.
 - `traffic` has the packets and bytes for each pair of addresses. `class` is
-  `node-relay`, `router-router`, `harness` (the probes, and ARP), or `stranger`,
-  which must not appear.
+  `node-relay`, `router-router`, `harness` (the probes, and ARP),
+  `link-local, cannot be routed` (from a test address to 224.0.0.0/24 or a
+  broadcast address), or `stranger`, which must not appear.
+- tcpdump drops what it has not read when it is told to end, so the capture says
+  nothing about the last second (`last_packet_seconds_before_the_end`).
 - `run/P*/` has the rules and the connection table of each router after the
   phase. `run/*.log` are the logs, and `run/internet.pcap` the first 96 bytes of
   each packet.
