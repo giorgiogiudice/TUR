@@ -8,8 +8,9 @@ mod support;
 
 use support::Network;
 use tur_network::codes::NetworkCode;
-use tur_network::pairing::PairRequest;
-use tur_network::record::AddrHint;
+use tur_network::envelope::Envelope;
+use tur_network::pairing::{PairRequest, Ticket};
+use tur_network::record::{AddrHint, Revocation};
 use tur_network::trust::Role;
 use tur_network::wire::{OpenReply, Protocol, encode_body};
 use tur_network::{Action, Command, Event, NodeId, NodeSecret, Notice};
@@ -258,13 +259,17 @@ fn a_revoked_node_is_out_at_once_and_is_not_told_why() {
     let told = network.notices(c).len();
     network.command(a, Command::RevokePeer { peer: c });
     let actions = network.actions_since(start, a);
+    // Every stream with C is closed before anything else. After that, A opens
+    // one to B, to tell it.
+    let revoked = Action::Notify(Notice::Revoked { peer: c });
     let closed = actions
         .iter()
+        .take_while(|action| **action != revoked)
         .filter(|action| matches!(action, Action::CloseStream { .. }))
         .count();
     assert_eq!(closed, streams);
     assert!(actions.contains(&Action::CloseConnection { peer: c }));
-    assert!(actions.contains(&Action::Notify(Notice::Revoked { peer: c })));
+    assert!(actions.contains(&revoked));
     assert_eq!(network.node(a).stream_count(&c), 0);
     assert!(!network.is_connected(a, c));
 
@@ -407,6 +412,392 @@ fn a_stranger_who_guesses_is_stopped_and_disturbs_nobody() {
     assert_eq!(network.trust(late, a), None);
     let expired = refusals(network.notices(late), a, NetworkCode::InvitationExpired);
     assert_eq!(expired, 1);
+}
+
+/// Nodes A and B of one person, which are paired with each other, and X. Both
+/// trust X in this role.
+fn two_who_trust(role: Role) -> (Network, NodeId, NodeId, NodeId) {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = network.add(2, true);
+    let x = network.add(3, true);
+    network.pair(a, Role::OwnNode, b, Role::OwnNode);
+    network.pair(a, role, x, role);
+    network.pair(b, role, x, role);
+    (network, a, b, x)
+}
+
+fn is_revoked(network: &Network, id: NodeId, peer: NodeId) -> bool {
+    let entry = network.trust(id, peer).expect("in the list");
+    entry.revoked_at.is_some()
+}
+
+/// A revocation, signed by the node whose key is made of this number.
+fn signed_revocation(issuer: u8, subject: NodeId, at: u64) -> Envelope {
+    let secret = NodeSecret::from_seed([issuer; 32]);
+    let revocation = Revocation {
+        issuer: secret.node_id(),
+        subject,
+        at,
+    };
+    Envelope::seal(&secret, Revocation::KIND, &revocation).expect("signed")
+}
+
+/// Gives a node a revocation on a stream that `from` opened.
+fn present(network: &mut Network, id: NodeId, from: NodeId, envelope: &Envelope) -> Vec<Action> {
+    let stream = 3_000_000;
+    network.inject(id, opened(stream, from, Protocol::Revoke));
+    let body = encode_body(envelope).expect("encoded");
+    let actions = network.inject(id, Event::Frame { stream, body });
+    network.inject(id, Event::StreamClosed { stream });
+    actions
+}
+
+#[test]
+fn a_revocation_reaches_a_connected_node_of_the_same_person_at_once() {
+    let (mut network, a, b, x) = two_who_trust(Role::Peer);
+    assert!(network.is_connected(b, x));
+    network.command(a, Command::RevokePeer { peer: x });
+    assert!(is_revoked(&network, a, x));
+    assert!(is_revoked(&network, b, x));
+    assert!(!network.is_connected(b, x));
+    let told = Notice::RevokedByOwnNode {
+        peer: x,
+        by: a,
+        own_node: false,
+    };
+    assert!(network.notices(b).contains(&told));
+    let delivered = Notice::RevocationDelivered {
+        peer: b,
+        subject: x,
+        applied: true,
+    };
+    assert!(network.notices(a).contains(&delivered));
+    // It is told once.
+    let start = network.log().len();
+    network.advance(60);
+    for action in network.actions_since(start, a) {
+        if let Action::OpenStream { protocol, .. } = action {
+            assert_ne!(protocol, Protocol::Revoke.as_str());
+        }
+    }
+    network.send(x, b, "message 1");
+    network.advance(60);
+    assert!(network.delivered(b).is_empty());
+}
+
+#[test]
+fn a_revocation_waits_for_a_node_that_is_away_and_survives_a_restart() {
+    let (mut network, a, b, x) = two_who_trust(Role::Peer);
+    network.cut(a, b);
+    network.command(a, Command::RevokePeer { peer: x });
+    network.advance(60);
+    assert!(is_revoked(&network, a, x));
+    assert!(!is_revoked(&network, b, x));
+    network.restart(a);
+    network.restore(a, b);
+    network.advance(LONG_ENOUGH);
+    assert!(is_revoked(&network, b, x));
+    let waiting = network.node(a).state().revocations.next_for(&b).is_some();
+    assert!(!waiting);
+}
+
+#[test]
+fn an_old_revocation_does_not_undo_a_new_pairing() {
+    let (mut network, a, b, x) = two_who_trust(Role::Peer);
+    let at = network.now();
+    network.command(a, Command::RevokePeer { peer: x });
+    assert!(is_revoked(&network, b, x));
+    // X invites, and the person at B uses the ticket.
+    network.pair(x, Role::Peer, b, Role::Peer);
+    assert!(!is_revoked(&network, b, x));
+
+    let old = Notice::Refused {
+        peer: a,
+        code: NetworkCode::RevocationOld,
+    };
+    let same = signed_revocation(1, x, at);
+    let actions = present(&mut network, b, a, &same);
+    assert!(actions.contains(&Action::Notify(old.clone())));
+    assert!(!is_revoked(&network, b, x));
+    // Also after a restart.
+    network.restart(b);
+    network.advance(LONG_ENOUGH);
+    let actions = present(&mut network, b, a, &same);
+    assert!(actions.contains(&Action::Notify(old)));
+    assert!(!is_revoked(&network, b, x));
+
+    // A new one counts.
+    network.command(a, Command::RevokePeer { peer: x });
+    assert!(is_revoked(&network, b, x));
+}
+
+#[test]
+fn a_revocation_from_long_before_the_pairing_is_refused_when_it_comes_first() {
+    let (mut network, a, b, x) = two_who_trust(Role::Peer);
+    let at = network.now() - 3600;
+    present(&mut network, b, a, &signed_revocation(1, x, at));
+    assert!(!is_revoked(&network, b, x));
+    let refused = refusals(network.notices(b), a, NetworkCode::RevocationOld);
+    assert_eq!(refused, 1);
+}
+
+#[test]
+fn a_revocation_by_another_person_changes_nothing_and_is_reported() {
+    let Three {
+        mut network,
+        a,
+        b,
+        c,
+    } = three();
+    let at = network.now();
+    present(&mut network, a, c, &signed_revocation(3, b, at));
+    assert!(!is_revoked(&network, a, b));
+    let code = NetworkCode::RevocationRefused;
+    assert_eq!(refusals(network.notices(a), c, code), 1);
+    // Nor does a node of the same person pass on what another one signed.
+    present(&mut network, a, b, &signed_revocation(3, c, at));
+    assert!(!is_revoked(&network, a, c));
+    let code = NetworkCode::RecordSigner;
+    assert_eq!(refusals(network.notices(a), b, code), 1);
+}
+
+#[test]
+fn a_stolen_node_that_revokes_first_is_believed_and_the_person_is_told() {
+    let (mut network, a, b, stolen) = two_who_trust(Role::OwnNode);
+    // The thief is faster and revokes A. B cannot know better.
+    network.command(stolen, Command::RevokePeer { peer: a });
+    assert!(is_revoked(&network, b, a));
+    let told = Notice::RevokedByOwnNode {
+        peer: a,
+        by: stolen,
+        own_node: true,
+    };
+    assert!(network.notices(b).contains(&told));
+
+    // The person revokes the stolen node at A, and B does not hear of it.
+    network.command(a, Command::RevokePeer { peer: stolen });
+    network.advance(LONG_ENOUGH);
+    assert!(is_revoked(&network, a, stolen));
+    assert!(!is_revoked(&network, b, stolen));
+
+    // So they do it at B as well, and pair A and B again.
+    network.command(b, Command::RevokePeer { peer: stolen });
+    network.pair(a, Role::OwnNode, b, Role::OwnNode);
+    network.advance(60);
+    assert!(is_revoked(&network, b, stolen));
+    assert!(!is_revoked(&network, b, a));
+    assert!(!is_revoked(&network, a, b));
+    network.send(a, b, "message 1");
+    network.advance(60);
+    assert_eq!(network.delivered(b), numbered(1));
+}
+
+/// Nodes A and B. A has invited B as a node of its own and has to confirm it;
+/// B has used the ticket, which is returned as well.
+fn waiting_pair() -> (Network, NodeId, NodeId, Ticket) {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = network.add(2, true);
+    let ticket = network.invite_with(a, Role::OwnNode, true);
+    let join = Command::Join {
+        ticket: ticket.clone(),
+        role: Role::OwnNode,
+    };
+    network.command(b, join);
+    (network, a, b, ticket)
+}
+
+/// How often a node said that a pairing with this peer failed, for any
+/// reason.
+fn failures(network: &Network, id: NodeId, other: NodeId) -> usize {
+    network
+        .notices(id)
+        .iter()
+        .filter(|notice| matches!(notice, Notice::PairingFailed { peer, .. } if *peer == other))
+        .count()
+}
+
+fn nobody_is_trusted(network: &Network, one: NodeId, other: NodeId) {
+    assert_eq!(network.trust(one, other), None);
+    assert_eq!(network.trust(other, one), None);
+}
+
+#[test]
+fn a_confirmed_pairing_makes_both_trust_with_the_same_code() {
+    let (mut network, a, b, _) = waiting_pair();
+    let on_a = network.waiting(a, b);
+    let on_b = network.waiting(b, a);
+    assert_eq!(on_a.len(), 1);
+    assert_eq!(on_b.len(), 1);
+    assert_eq!((on_a[0].0.as_str(), on_a[0].1), ("node 2", Role::OwnNode));
+    assert_eq!((on_b[0].0.as_str(), on_b[0].1), ("node 1", Role::OwnNode));
+    assert_eq!(on_a[0].2, on_b[0].2);
+
+    // Until A's person has said yes, B is nobody.
+    network.advance(60);
+    nobody_is_trusted(&network, a, b);
+    assert!(network.is_connected(a, b));
+    let refused = encode_body(&OpenReply::refused()).expect("encoded");
+    for (index, &protocol) in Protocol::all().iter().enumerate() {
+        if protocol != Protocol::Pair {
+            let stream = 1_000_000 + index as u64;
+            let actions = network.inject(a, opened(stream, b, protocol));
+            assert_eq!(frames(&actions), vec![refused.clone()], "{protocol}");
+        }
+    }
+
+    network.command(a, Command::ConfirmPairing { peer: b });
+    for (node, peer) in [(a, b), (b, a)] {
+        let entry = network.trust(node, peer).expect("trusted");
+        assert_eq!(entry.role, Role::OwnNode);
+        let short_code = on_a[0].2.clone();
+        let paired = network.notices(node).iter().any(|notice| {
+            matches!(notice, Notice::Paired { short_code: code, .. } if *code == short_code)
+        });
+        assert!(paired);
+        assert_eq!(network.waiting(node, peer).len(), 1);
+    }
+    network.send(a, b, "message 1");
+    assert_eq!(network.delivered(b), numbered(1));
+    // There is nothing left to confirm.
+    network.command(a, Command::ConfirmPairing { peer: b });
+    let expected = Notice::CommandRefused {
+        code: NetworkCode::PairingUnknown,
+    };
+    assert_eq!(network.notices(a).last(), Some(&expected));
+}
+
+#[test]
+fn a_rejected_pairing_trusts_nobody_and_spends_the_ticket() {
+    let (mut network, a, b, ticket) = waiting_pair();
+    network.command(a, Command::RejectPairing { peer: b });
+    nobody_is_trusted(&network, a, b);
+    assert!(!network.is_connected(a, b));
+    let rejected = refusals(network.notices(a), b, NetworkCode::PairingRejected);
+    assert_eq!(rejected, 1);
+    // B learns that it was refused, and not why.
+    let refused = refusals(network.notices(b), a, NetworkCode::PairRefused);
+    assert_eq!(refused, 1);
+
+    // The same ticket is of no use again, to nobody.
+    let c = network.add(3, true);
+    for node in [b, c] {
+        let join = Command::Join {
+            ticket: ticket.clone(),
+            role: Role::OwnNode,
+        };
+        network.command(node, join);
+    }
+    network.advance(700);
+    nobody_is_trusted(&network, a, b);
+    nobody_is_trusted(&network, a, c);
+    assert_eq!(network.waiting(a, b).len(), 1);
+    assert!(network.waiting(a, c).is_empty());
+}
+
+#[test]
+fn a_thief_who_joins_first_can_be_rejected_and_the_rightful_joiner_needs_a_new_ticket() {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = network.add(2, true);
+    let thief = network.add(66, true);
+    let role = Role::OwnNode;
+    let ticket = network.invite_with(a, role, true);
+    // Both have the ticket, and the thief is faster.
+    for node in [thief, b] {
+        let ticket = ticket.clone();
+        network.command(node, Command::Join { ticket, role });
+    }
+
+    // A's person expects the digits that B shows. B shows none, and the name
+    // is not B's.
+    let on_a = network.waiting(a, thief);
+    assert_eq!(on_a.len(), 1);
+    assert_eq!(on_a[0].0, "node 66");
+    assert!(network.waiting(a, b).is_empty());
+    assert!(network.waiting(b, a).is_empty());
+
+    network.command(a, Command::RejectPairing { peer: thief });
+    network.advance(700);
+    nobody_is_trusted(&network, a, thief);
+    // The ticket is spent, so B did not get in with it either.
+    nobody_is_trusted(&network, a, b);
+    assert_eq!(failures(&network, b, a), 1);
+
+    let ticket = network.invite_with(a, role, true);
+    network.command(b, Command::Join { ticket, role });
+    let digits = |shown: Vec<(String, Role, String)>| shown.last().map(|one| one.2.clone());
+    let on_a = digits(network.waiting(a, b));
+    assert!(on_a.is_some());
+    assert_eq!(on_a, digits(network.waiting(b, a)));
+    network.command(a, Command::ConfirmPairing { peer: b });
+    assert!(network.trust(a, b).is_some());
+    assert!(network.trust(b, a).is_some());
+    assert_eq!(network.trust(a, thief), None);
+}
+
+#[test]
+fn a_pairing_nobody_confirms_ends_after_ten_minutes() {
+    let (mut network, a, b, _) = waiting_pair();
+    network.advance(599);
+    assert_eq!(failures(&network, a, b), 0);
+    assert_eq!(failures(&network, b, a), 0);
+    network.advance(2);
+    for (node, peer) in [(a, b), (b, a)] {
+        let code = NetworkCode::PairingUnconfirmed;
+        assert_eq!(refusals(network.notices(node), peer, code), 1);
+        assert_eq!(failures(&network, node, peer), 1);
+    }
+    network.command(a, Command::ConfirmPairing { peer: b });
+    nobody_is_trusted(&network, a, b);
+    assert!(!network.is_connected(a, b));
+}
+
+#[test]
+fn a_restart_of_the_inviter_ends_a_pairing_that_waits() {
+    let (mut network, a, b, _) = waiting_pair();
+    network.restart(a);
+    network.command(a, Command::ConfirmPairing { peer: b });
+    let expected = Notice::CommandRefused {
+        code: NetworkCode::PairingUnknown,
+    };
+    assert_eq!(network.notices(a).last(), Some(&expected));
+    network.advance(700);
+    nobody_is_trusted(&network, a, b);
+    // B asked again and again and was not heard.
+    assert_eq!(network.waiting(a, b).len(), 1);
+    assert_eq!(failures(&network, b, a), 1);
+}
+
+#[test]
+fn a_joiner_that_loses_its_connection_goes_on_waiting() {
+    let (mut network, a, b, _) = waiting_pair();
+    network.cut(a, b);
+    network.advance(5);
+    // Confirmed while B is away: trusted only once it is back.
+    network.command(a, Command::ConfirmPairing { peer: b });
+    nobody_is_trusted(&network, a, b);
+    network.restore(a, b);
+    network.advance(120);
+    assert!(network.trust(a, b).is_some());
+    assert!(network.trust(b, a).is_some());
+    // Nobody was asked twice.
+    assert_eq!(network.waiting(a, b).len(), 1);
+    assert_eq!(network.waiting(b, a).len(), 1);
+}
+
+#[test]
+fn an_invitation_without_confirmation_pairs_at_once() {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = network.add(2, true);
+    let codes = network.pair(a, Role::Peer, b, Role::Peer);
+    assert_eq!(codes.0, codes.1);
+    assert!(network.waiting(a, b).is_empty());
+    assert!(network.waiting(b, a).is_empty());
+    assert!(network.trust(a, b).is_some());
+    assert!(network.trust(b, a).is_some());
 }
 
 #[test]

@@ -9,6 +9,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
+use tur_network::files::StateLock;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tur-network");
 
@@ -31,6 +32,12 @@ impl Scratch {
     /// The state directory, which the program has to create itself.
     fn state(&self) -> PathBuf {
         self.path.join("state")
+    }
+
+    /// A path in the scratch directory, as an argument.
+    fn argument(&self, name: &str) -> String {
+        let path = self.path.join(name);
+        path.to_str().expect("the path is UTF-8").to_owned()
     }
 
     fn run(&self, args: &[&str]) -> Run {
@@ -142,6 +149,8 @@ fn an_invitation_gives_a_ticket_once() {
     let ticket = text(&created, "ticket");
     assert!(ticket.starts_with("tur-pair:"));
     assert_eq!(text(&created, "role"), "peer");
+    // The person is asked unless they say otherwise.
+    assert_eq!(created["confirm"], Value::Bool(true));
     let file = scratch.state().join("invitations.json");
     assert_eq!(mode(&file), 0o600);
 
@@ -171,6 +180,9 @@ fn an_invitation_gives_a_ticket_once() {
     let invitations = stored["invitations"].as_array().expect("a list");
     assert_eq!(invitations.len(), 2);
     assert_eq!(text(&invitations[1], "label"), "laptop");
+    assert_eq!(invitations[1]["confirm"], Value::Bool(true));
+    let unattended = scratch.json(&["invite", "create", "--role", "peer", "--no-confirm"]);
+    assert_eq!(unattended["confirm"], Value::Bool(false));
 
     let damaged = &ticket[..ticket.len() - 1];
     scratch.refused(&["ticket", "inspect", damaged], "TUR-NETWORK-PAIR-006");
@@ -196,11 +208,67 @@ fn the_trust_list_is_shown_and_changed() {
     std::fs::write(scratch.state().join("trust.json"), list).expect("written");
     let shown = scratch.ok(&["trust", "list"]);
     assert!(shown.contains("laptop [own-node] may: connect"), "{shown}");
+
+    // Each part is changed alone, and an empty text removes the domain.
+    let set = ["trust", "set", &node];
+    let changed = scratch.json(&[&set[..], &["--abilities", "connect,blob-store"]].concat());
+    assert_eq!(
+        changed["entries"][0]["abilities"].to_string(),
+        "[\"connect\",\"blob-store\"]"
+    );
+    let changed = scratch.json(&[&set[..], &["--domain", "home"]].concat());
+    assert_eq!(text(&changed["entries"][0], "domain"), "home");
+    let abilities = changed["entries"][0]["abilities"].as_array();
+    assert_eq!(abilities.map(Vec::len), Some(2));
+    let changed = scratch.json(&[&set[..], &["--domain", ""]].concat());
+    assert_eq!(changed["entries"][0]["domain"], Value::Null);
+    let wrong = scratch.run(&[&set[..], &["--abilities", "fly"]].concat());
+    assert_eq!(wrong.status, 2);
+
     scratch.ok(&["trust", "revoke", &node]);
     let shown = scratch.ok(&["trust", "list"]);
     assert!(shown.contains("laptop [own-node] revoked"), "{shown}");
     let after = scratch.json(&["trust", "list"]);
     assert!(after["entries"][0]["revoked_at"].is_u64());
+    scratch.refused(
+        &["trust", "set", &node, "--domain", "home"],
+        "TUR-NETWORK-PEER-002",
+    );
+}
+
+#[test]
+fn a_revocation_waits_for_the_other_computers_of_the_person() {
+    let scratch = Scratch::new("revoke");
+    let other = Scratch::new("revoke-other");
+    let stolen = Scratch::new("revoke-stolen");
+    scratch.ok(&["identity", "init"]);
+    let other = text(&other.json(&["identity", "init"]), "node").to_owned();
+    let stolen = text(&stolen.json(&["identity", "init"]), "node").to_owned();
+    let entry = |node: &str| {
+        format!(
+            "{{\"node\":\"{node}\",\"label\":\"\",\"role\":\"own-node\",\
+             \"abilities\":[\"connect\"],\"added_at\":5,\"revoked_at\":null}}"
+        )
+    };
+    let entries = [entry(&other), entry(&stolen)].join(",");
+    let list = format!(
+        "{{\"schema_version\":1,\"kind\":\"tur-network-trust\",\"entries\":[{entries}]}}"
+    );
+    std::fs::write(scratch.state().join("trust.json"), list).expect("written");
+
+    let revoked = scratch.json(&["trust", "revoke", &stolen]);
+    let told = revoked["to_be_told"].as_array().expect("a list");
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0], other.as_str());
+    let path = scratch.state().join("revocations.json");
+    assert_eq!(mode(&path), 0o600);
+    let stored = std::fs::read_to_string(&path).expect("read");
+    let stored: Value = serde_json::from_str(&stored).expect("JSON");
+    let outgoing = stored["outgoing"].as_array().expect("a list");
+    assert_eq!(outgoing.len(), 1);
+    assert_eq!(outgoing[0]["waiting"][0], other.as_str());
+    let envelope = outgoing[0]["envelope"].to_string();
+    assert!(envelope.contains(&stolen), "{envelope}");
 }
 
 #[test]
@@ -254,4 +322,163 @@ fn usage_errors_version_and_codes() {
         .output()
         .expect("the tur-network binary starts");
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn nothing_is_changed_while_another_program_holds_the_state() {
+    let scratch = Scratch::new("locked");
+    scratch.ok(&["identity", "init"]);
+    scratch.ok(&["settings", "set", "max_peers", "7"]);
+    let _lock = StateLock::acquire(&scratch.state()).expect("locked");
+    let node = "a".repeat(52);
+    let directory = scratch.argument("nowhere");
+    let writing: [&[&str]; 12] = [
+        &["identity", "init"],
+        &["invite", "create", "--role", "peer"],
+        &["trust", "set", &node, "--domain", "home"],
+        &["trust", "revoke", &node],
+        &["settings", "set", "max_peers", "8"],
+        &["site", "create"],
+        &["site", "publish", "bees", &directory],
+        &["site", "name", "bees", &node],
+        &["site", "import", &directory],
+        &["site", "unpin", "bees"],
+        &["site", "key", "import", &directory],
+        &["store", "gc"],
+    ];
+    for command in writing {
+        scratch.refused(command, "TUR-NETWORK-NODE-013");
+    }
+    let refused = scratch.run(&["settings", "set", "max_peers", "8"]);
+    assert!(refused.stderr.contains("tur-networkd"), "{}", refused.stderr);
+    // Reading needs no lock.
+    let settings = scratch.json(&["settings", "show"]);
+    assert_eq!(settings["max_peers"], 7);
+    for reading in [
+        ["identity", "show"],
+        ["trust", "list"],
+        ["site", "list"],
+        ["store", "status"],
+    ] {
+        scratch.ok(&reading);
+    }
+}
+
+#[test]
+fn a_site_is_published_carried_and_read_elsewhere() {
+    let scratch = Scratch::new("site");
+    assert_eq!(scratch.ok(&["site", "list"]), "No site is known.\n");
+    let created = scratch.json(&["site", "create", "--title", "Our bees"]);
+    let site = text(&created, "site");
+    assert!(site.starts_with('s'), "{site}");
+    let key = scratch.state().join("sites").join(format!("{site}.key"));
+    assert_eq!(mode(&key), 0o600);
+    scratch.ok(&["site", "name", "bees", site]);
+    scratch.refused(&["site", "show", "bees"], "TUR-NETWORK-SITE-013");
+    scratch.refused(&["site", "show", "wasps"], "TUR-NETWORK-SITE-001");
+
+    let pages = scratch.path.join("pages");
+    std::fs::create_dir_all(pages.join("img")).expect("created");
+    std::fs::write(pages.join("index.html"), "<h1>Bees</h1>\n").expect("written");
+    std::fs::write(pages.join("img").join("bee.txt"), "bzz").expect("written");
+    std::fs::write(pages.join("empty.txt"), "").expect("written");
+    let pages_argument = scratch.argument("pages");
+    let publish = ["site", "publish", "bees", &pages_argument];
+    let first = scratch.json(&publish);
+    assert_eq!(first["seq"], 1);
+    assert_eq!(text(&first, "title"), "Our bees");
+    assert_eq!(scratch.ok(&["site", "cat", "bees", "img/bee.txt"]), "bzz");
+    assert_eq!(scratch.ok(&["site", "cat", "bees", "empty.txt"]), "");
+    scratch.refused(&["site", "cat", "bees", "../sites"], "TUR-NETWORK-SITE-018");
+
+    std::fs::write(pages.join("index.html"), "<h1>More bees</h1>\n").expect("written");
+    let second = scratch.json(&publish);
+    assert_eq!(second["seq"], 2);
+    assert_ne!(second["root"], first["root"]);
+    let shown = scratch.json(&["site", "show", "bees"]);
+    assert_eq!(shown["root"], second["root"]);
+    assert_eq!(shown["history"], 2);
+    assert_eq!(shown["complete"], Value::Bool(true));
+    let files = shown["files"].as_array().expect("a list");
+    let paths: Vec<&str> = files.iter().map(|file| text(file, "path")).collect();
+    assert_eq!(paths, ["empty.txt", "img/bee.txt", "index.html"]);
+    let listed = scratch.ok(&["site", "list"]);
+    assert!(listed.contains("version 2; own; named bees"), "{listed}");
+
+    // The old page, its manifest and the old tree are not needed any more.
+    let before = scratch.json(&["store", "status"]);
+    assert_eq!(before["pins"].as_array().map(Vec::len), Some(1));
+    let collected = scratch.json(&["store", "gc"]);
+    assert!(collected["freed_bytes"].as_u64() > Some(0));
+    let after = scratch.json(&["store", "status"]);
+    let blobs = |status: &Value| status["blobs"].as_u64().expect("a number");
+    assert_eq!(blobs(&after) + 3, blobs(&before));
+    assert_eq!(scratch.json(&["store", "gc"])["freed_bytes"], 0);
+
+    let package = scratch.argument("package");
+    scratch.ok(&["site", "export", "bees", &package]);
+    scratch.refused(
+        &["site", "export", "bees", &package],
+        "TUR-NETWORK-SITE-020",
+    );
+    let other = Scratch::new("site-elsewhere");
+    let imported = other.json(&["site", "import", &package]);
+    assert_eq!(imported["site"], created["site"]);
+    assert_eq!(imported["root"], second["root"]);
+    let page = other.ok(&["site", "cat", site, "index.html"]);
+    assert_eq!(page, "<h1>More bees</h1>\n");
+
+    // A copy goes when its person says so, and nothing of it is left.
+    let third = Scratch::new("site-unpinned");
+    third.ok(&["site", "import", &package]);
+    let status = third.json(&["store", "status"]);
+    assert_eq!(status["pins"][0]["withdrawn"], Value::Bool(false));
+    assert_eq!(text(&status["pins"][0]["reason"], "type"), "fetched");
+    let unpinned = third.json(&["site", "unpin", site]);
+    assert!(unpinned["freed_bytes"].as_u64() > Some(0));
+    assert_eq!(third.json(&["store", "status"])["blobs"], 0);
+    third.refused(&["site", "unpin", site], "TUR-NETWORK-SITE-013");
+
+    // Reading a site gives no right to publish it. The key does, and it is
+    // moved by a command of its own.
+    let publish_there = ["site", "publish", site, &pages_argument];
+    other.refused(&publish_there, "TUR-NETWORK-SITE-002");
+    let key_file = scratch.argument("bees.key");
+    let printed = scratch.ok(&["site", "key", "export", "bees", &key_file]);
+    let stored: Value =
+        serde_json::from_str(&std::fs::read_to_string(&key_file).expect("read")).expect("JSON");
+    assert!(!printed.contains(text(&stored, "seed")));
+    other.ok(&["site", "key", "import", &key_file]);
+    let third = other.json(&publish_there);
+    assert_eq!(third["seq"], 3);
+    assert_eq!(text(&third, "title"), "Our bees");
+}
+
+#[test]
+fn what_must_not_be_published_is_named() {
+    let scratch = Scratch::new("site-refused");
+    let created = scratch.json(&["site", "create"]);
+    let site = text(&created, "site");
+    let pages = scratch.path.join("pages");
+    std::fs::create_dir_all(&pages).expect("created");
+    std::os::unix::fs::symlink("/etc/hostname", pages.join("link")).expect("linked");
+    let result = scratch.run(&["site", "publish", site, &scratch.argument("pages")]);
+    assert_eq!(result.status, 1);
+    assert!(result.stderr.starts_with("TUR-NETWORK-SITE-016"));
+    assert!(result.stderr.contains("pages/link"), "{}", result.stderr);
+
+    // The state directory holds the keys.
+    for directory in ["", "state", "state/sites"] {
+        let directory = scratch.argument(directory);
+        scratch.refused(
+            &["site", "publish", site, &directory],
+            "TUR-NETWORK-SITE-016",
+        );
+    }
+    scratch.refused(
+        &["site", "publish", site, &scratch.argument("nowhere")],
+        "TUR-NETWORK-SITE-020",
+    );
+    let shown = scratch.json(&["site", "list"]);
+    assert_eq!(shown["sites"][0]["seq"], Value::Null);
 }

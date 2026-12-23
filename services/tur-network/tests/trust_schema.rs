@@ -50,6 +50,7 @@ fn written() -> Value {
             abilities: Ability::all().to_vec(),
             added_at: 1_800_000_000,
             revoked_at: None,
+            domain: Some("home".to_owned()),
         };
         store.add(entry).expect("added");
     }
@@ -77,11 +78,15 @@ fn words(list: &Value) -> BTreeSet<String> {
 }
 
 /// The object has exactly the properties of its schema, and the schema is
-/// closed and requires them all.
-fn assert_same_properties(schema: &Value, object: &Value) {
+/// closed and requires them all but these.
+fn assert_same_properties(schema: &Value, object: &Value, optional: &[&str]) {
     assert_eq!(schema["additionalProperties"], Value::Bool(false));
     assert_eq!(names(&schema["properties"]), names(object));
-    assert_eq!(words(&schema["required"]), names(object));
+    let mut required = names(object);
+    for name in optional {
+        assert!(required.remove(*name), "{name}");
+    }
+    assert_eq!(words(&schema["required"]), required);
 }
 
 /// Fails for a keyword this test does not know. The names under `properties`
@@ -110,14 +115,15 @@ fn the_schema_uses_known_keywords_only() {
 fn a_written_list_has_exactly_the_properties_of_the_schema() {
     let schema = schema();
     let document = written();
-    assert_same_properties(&schema, &document);
+    assert_same_properties(&schema, &document, &[]);
     for name in ["schema_version", "kind"] {
         assert_eq!(schema["properties"][name]["const"], document[name]);
     }
     let entries = document["entries"].as_array().expect("a list");
     assert_eq!(entries.len(), 2);
     for entry in entries {
-        assert_same_properties(&schema["$defs"]["entry"], entry);
+        // A list written before there were domains has none.
+        assert_same_properties(&schema["$defs"]["entry"], entry, &["domain"]);
     }
 }
 
@@ -137,6 +143,7 @@ fn the_values_have_the_form_of_the_schema() {
     assert_eq!(words(&properties["abilities"]["items"]["enum"]), abilities);
     assert_eq!(properties["node"]["pattern"], "^[a-z2-7]{52}$");
     assert_eq!(properties["label"]["maxLength"], 64);
+    assert_eq!(properties["domain"]["maxLength"], 64);
 
     let document = written();
     let mut revoked = 0;
@@ -148,6 +155,7 @@ fn the_values_have_the_form_of_the_schema() {
                 .all(|byte| byte.is_ascii_lowercase() || (b'2'..=b'7').contains(&byte))
         );
         assert!(entry["label"].is_string());
+        assert!(entry["domain"].is_string());
         assert!(entry["added_at"].is_u64());
         assert!(entry["revoked_at"].is_u64() || entry["revoked_at"].is_null());
         if entry["revoked_at"].is_u64() {

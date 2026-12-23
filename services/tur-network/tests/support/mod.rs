@@ -11,18 +11,30 @@
 //! * Frames arrive in the order they were sent, on whatever stream.
 //! * Each node has a disk that holds what it asked to have written, and
 //!   nothing else. A restarted node begins with that.
+//! * Each node has a store of blobs, which survives a restart as well.
+//! * A node can be made to lie ([`Tamper`]); the node itself is honest, and
+//!   what it sends is changed on the way.
 
 // Each test program that uses this module uses only part of it.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tur_network::backoff::PathKind;
+use tur_network::blobstore::{BlobStore, MemoryStore};
+use tur_network::exchange::{BlobReply, HostReply, HostRequest};
 use tur_network::message::Message;
 use tur_network::pairing::{PairSecret, Ticket};
 use tur_network::record::{Ability, AddrHint};
+use tur_network::settings::Settings;
 use tur_network::trust::{Role, TrustEntry};
-use tur_network::{Action, Command, Event, Node, NodeId, NodeSecret, NodeState, Notice, StateFile};
+use tur_network::wire::{OpenReply, Protocol, decode_body, encode_body};
+use tur_network::{
+    Action, Command, ContentId, Event, NetworkError, Node, NodeId, NodeSecret, NodeState, Notice,
+    StateFile,
+};
 
 /// When every simulation begins, in Unix milliseconds.
 pub const START_MS: u64 = 1_800_000_000_000;
@@ -31,9 +43,71 @@ pub const START_MS: u64 = 1_800_000_000_000;
 /// come to rest.
 const MAX_EVENTS: usize = 100_000;
 
+/// A store that the node and the test both hold.
+#[derive(Debug, Clone, Default)]
+pub struct SharedStore {
+    blobs: Arc<Mutex<MemoryStore>>,
+    most_bytes: Arc<AtomicU64>,
+}
+
+impl SharedStore {
+    /// The store itself.
+    pub fn lock(&self) -> MutexGuard<'_, MemoryStore> {
+        self.blobs.lock().expect("not poisoned")
+    }
+
+    /// The most bytes there have ever been in it at once.
+    pub fn most_bytes(&self) -> u64 {
+        self.most_bytes.load(Ordering::Relaxed)
+    }
+}
+
+impl BlobStore for SharedStore {
+    fn has(&self, id: &ContentId) -> bool {
+        self.lock().has(id)
+    }
+
+    fn get(&self, id: &ContentId) -> Result<Option<Vec<u8>>, NetworkError> {
+        self.lock().get(id)
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> Result<ContentId, NetworkError> {
+        let id = self.lock().put(bytes)?;
+        let total = self.total_bytes()?;
+        self.most_bytes.fetch_max(total, Ordering::Relaxed);
+        Ok(id)
+    }
+
+    fn delete(&mut self, id: &ContentId) -> Result<(), NetworkError> {
+        self.lock().delete(id)
+    }
+
+    fn size_of(&self, id: &ContentId) -> Option<u64> {
+        self.lock().size_of(id)
+    }
+
+    fn ids(&self) -> Result<Vec<ContentId>, NetworkError> {
+        self.lock().ids()
+    }
+
+    fn corrupted(&self) -> Vec<ContentId> {
+        self.lock().corrupted()
+    }
+}
+
+/// How a node lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tamper {
+    /// Every blob it sends has a wrong byte, and every proof is wrong.
+    WrongAnswers,
+    /// It says of everything it offers to a host that it has 1500 bytes.
+    SmallOffers,
+}
+
 /// A node and what the simulated program around it holds.
 struct Host {
     node: Node,
+    store: SharedStore,
     number: u8,
     disk: BTreeMap<StateFile, String>,
     delivered: Vec<Message>,
@@ -58,8 +132,11 @@ pub struct Network {
     /// Frames from the first node to the second are lost without a sign.
     silenced: BTreeSet<(NodeId, NodeId)>,
     connections: BTreeSet<(NodeId, NodeId)>,
-    /// The two ends of each open stream.
+    /// The two ends of each open stream, first the one that opened it.
     streams: BTreeMap<u64, (NodeId, NodeId)>,
+    /// The protocol of every stream there has been.
+    protocols: BTreeMap<u64, String>,
+    liars: BTreeMap<NodeId, Tamper>,
     next_stream: u64,
     queue: VecDeque<(NodeId, Event)>,
     random: u64,
@@ -77,6 +154,8 @@ impl Network {
             silenced: BTreeSet::new(),
             connections: BTreeSet::new(),
             streams: BTreeMap::new(),
+            protocols: BTreeMap::new(),
+            liars: BTreeMap::new(),
             next_stream: 1,
             queue: VecDeque::new(),
             random: 1,
@@ -95,24 +174,28 @@ impl Network {
         for &file in StateFile::all() {
             disk.insert(file, state.document(file).expect("written"));
         }
-        self.start(number, state, disk, Vec::new(), Vec::new())
+        let store = SharedStore::default();
+        self.start(number, state, store, disk, Vec::new(), Vec::new())
     }
 
     fn start(
         &mut self,
         number: u8,
         state: NodeState,
+        store: SharedStore,
         disk: BTreeMap<StateFile, String>,
         delivered: Vec<Message>,
         notices: Vec<Notice>,
     ) -> NodeId {
         let secret = NodeSecret::from_seed([number; 32]);
-        let node = Node::new(secret, &format!("node {number}"), state);
+        let label = format!("node {number}");
+        let node = Node::new(secret, &label, state, Box::new(store.clone()));
         let id = node.id();
         self.hosts.insert(
             id,
             Host {
                 node,
+                store,
                 number,
                 disk,
                 delivered,
@@ -138,8 +221,25 @@ impl Network {
                 .restore(*file, text, self.now_ms / 1000)
                 .expect("the disk is readable");
         }
-        self.start(host.number, state, host.disk, host.delivered, host.notices);
+        self.start(
+            host.number,
+            state,
+            host.store,
+            host.disk,
+            host.delivered,
+            host.notices,
+        );
         self.run();
+    }
+
+    /// Changes the settings of a node, for which it is started again.
+    pub fn configure(&mut self, id: NodeId, change: impl FnOnce(&mut Settings)) {
+        let host = self.hosts.get_mut(&id).expect("a node");
+        let mut settings = host.node.state().settings.clone();
+        change(&mut settings);
+        let text = settings.to_json().expect("written");
+        host.disk.insert(StateFile::Settings, text);
+        self.restart(id);
     }
 
     fn host(&self, id: NodeId) -> &Host {
@@ -149,6 +249,16 @@ impl Network {
     /// The node itself, to look at.
     pub fn node(&self, id: NodeId) -> &Node {
         &self.host(id).node
+    }
+
+    /// The blobs of a node, to look at or to change behind its back.
+    pub fn store(&self, id: NodeId) -> SharedStore {
+        self.host(id).store.clone()
+    }
+
+    /// The time in Unix seconds.
+    pub fn now(&self) -> u64 {
+        self.now_ms / 1000
     }
 
     /// What a node remembers about another one.
@@ -200,8 +310,15 @@ impl Network {
         self.command(id, Command::SetAddresses { hints });
     }
 
-    /// Creates an invitation that is open for ten minutes.
+    /// Creates an invitation that is open for ten minutes. Whoever uses it
+    /// first is trusted at once.
     pub fn invite(&mut self, id: NodeId, role: Role) -> Ticket {
+        self.invite_with(id, role, false)
+    }
+
+    /// Creates an invitation that is open for ten minutes. With `confirm` the
+    /// person at the node has to confirm the pairing.
+    pub fn invite_with(&mut self, id: NodeId, role: Role, confirm: bool) -> Ticket {
         self.counter += 1;
         let mut secret = [0u8; 16];
         secret[..4].copy_from_slice(&self.counter.to_be_bytes());
@@ -210,6 +327,7 @@ impl Network {
             role,
             abilities: vec![Ability::Connect, Ability::Message],
             label: None,
+            confirm,
             lifetime: 600,
         };
         self.command(id, command);
@@ -250,12 +368,50 @@ impl Network {
         found.expect("the nodes are paired")
     }
 
+    /// What a node shows of a pairing with another one that waits to be
+    /// confirmed: the name of the other node, what it will be, and the digits.
+    pub fn waiting(&self, id: NodeId, other: NodeId) -> Vec<(String, Role, String)> {
+        self.notices(id)
+            .iter()
+            .filter_map(|notice| match notice {
+                Notice::PairingWaiting {
+                    peer,
+                    label,
+                    role,
+                    short_code,
+                } if *peer == other => Some((label.clone(), *role, short_code.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Sends a message.
     pub fn send(&mut self, from: NodeId, to: NodeId, body: &str) {
         self.counter += 1;
         let id = format!("{:032x}", self.counter);
         let body = body.to_owned();
         self.command(from, Command::SendMessage { id, to, body });
+    }
+
+    /// Lets a node do these things to another one.
+    pub fn allow(&mut self, id: NodeId, peer: NodeId, abilities: &[Ability]) {
+        let mut all = vec![Ability::Connect, Ability::Message];
+        all.extend_from_slice(abilities);
+        let domain = self.trust(id, peer).and_then(|entry| entry.domain);
+        let command = Command::SetPeer {
+            peer,
+            abilities: all,
+            domain,
+        };
+        self.command(id, command);
+    }
+
+    /// Makes a node lie from now on, or be honest again.
+    pub fn tamper(&mut self, id: NodeId, how: Option<Tamper>) {
+        match how {
+            Some(how) => self.liars.insert(id, how),
+            None => self.liars.remove(&id),
+        };
     }
 
     // ----- The network --------------------------------------------------
@@ -318,14 +474,29 @@ impl Network {
     /// Lets time pass, second by second. Each second every node has a tick.
     pub fn advance(&mut self, seconds: u64) {
         for _ in 0..seconds {
-            self.now_ms += 1000;
-            let ids: Vec<NodeId> = self.hosts.keys().copied().collect();
-            for id in ids {
-                let jitter = self.next_random();
-                self.queue.push_back((id, Event::Tick { jitter }));
-            }
-            self.run();
+            self.step(1);
         }
+    }
+
+    /// Lets time pass, minute by minute, with one tick in each.
+    pub fn leap(&mut self, minutes: u64) {
+        for _ in 0..minutes {
+            self.step(60);
+        }
+    }
+
+    fn step(&mut self, seconds: u64) {
+        self.now_ms += seconds * 1000;
+        let ids: Vec<NodeId> = self.hosts.keys().copied().collect();
+        for id in ids {
+            let jitter = self.next_random();
+            let mut random = [0u8; 32];
+            for part in random.chunks_mut(8) {
+                part.copy_from_slice(&self.next_random().to_be_bytes());
+            }
+            self.queue.push_back((id, Event::Tick { jitter, random }));
+        }
+        self.run();
     }
 
     fn next_random(&mut self) -> u64 {
@@ -367,6 +538,7 @@ impl Network {
                 if let Some(to) = self.other_end(stream, from)
                     && !self.silenced.contains(&(from, to))
                 {
+                    let body = self.tampered(from, stream, body);
                     self.queue.push_back((to, Event::Frame { stream, body }));
                 }
             }
@@ -390,6 +562,54 @@ impl Network {
                 let host = self.hosts.get_mut(&from).expect("a node");
                 host.notices.push(notice);
             }
+        }
+    }
+
+    /// What arrives of a frame, if the node that sends it is a liar.
+    fn tampered(&self, from: NodeId, stream: u64, body: Vec<u8>) -> Vec<u8> {
+        let protocol = self
+            .protocols
+            .get(&stream)
+            .and_then(|name| Protocol::from_text(name));
+        match (self.liars.get(&from), protocol) {
+            (Some(Tamper::WrongAnswers), Some(Protocol::Blob)) => {
+                let is_question = self
+                    .streams
+                    .get(&stream)
+                    .is_some_and(|(opener, _)| *opener == from);
+                let is_message = decode_body::<BlobReply>(&body).is_ok()
+                    || decode_body::<OpenReply>(&body).is_ok();
+                let mut body = body;
+                if !is_question
+                    && !is_message
+                    && let Some(byte) = body.first_mut()
+                {
+                    *byte ^= 1;
+                }
+                body
+            }
+            (Some(Tamper::WrongAnswers), Some(Protocol::Host)) => {
+                match decode_body::<HostReply>(&body) {
+                    Ok(HostReply::Proof { .. }) => {
+                        let digest = "0".repeat(64);
+                        encode_body(&HostReply::Proof { digest }).expect("encoded")
+                    }
+                    _ => body,
+                }
+            }
+            (Some(Tamper::SmallOffers), Some(Protocol::Host)) => {
+                match decode_body::<HostRequest>(&body) {
+                    Ok(HostRequest::Offer { record, .. }) => {
+                        let offer = HostRequest::Offer {
+                            record,
+                            bytes: 1500,
+                        };
+                        encode_body(&offer).expect("encoded")
+                    }
+                    _ => body,
+                }
+            }
+            _ => body,
         }
     }
 
@@ -418,6 +638,7 @@ impl Network {
         let stream = self.next_stream;
         self.next_stream += 1;
         self.streams.insert(stream, (from, to));
+        self.protocols.insert(stream, protocol.to_owned());
         let opened = Event::StreamOpened {
             stream,
             remote: to,

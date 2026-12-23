@@ -41,9 +41,9 @@ string_enum! {
         Connect => "connect",
         /// Send messages.
         Message => "message",
-        /// Reserved: not implemented. Fetch stored content.
+        /// Fetch blobs of the sites that are kept here, and ask about them.
         BlobFetch => "blob-fetch",
-        /// Reserved: not implemented. Store content here.
+        /// Have sites kept here, within the limits of the hosting settings.
         BlobStore => "blob-store",
         /// Reserved: not implemented. Synchronise shared data.
         Sync => "sync",
@@ -143,7 +143,7 @@ pub struct AddressRecord {
 
 impl AddressRecord {
     /// The kind of envelope an address record travels in.
-    pub const KIND: &'static str = "tur-network/address-record";
+    pub const KIND: &'static str = "address-record";
 
     /// Checks the record against its signer and the time.
     ///
@@ -210,7 +210,7 @@ pub struct Grant {
 
 impl Grant {
     /// The kind of envelope a grant travels in.
-    pub const KIND: &'static str = "tur-network/grant";
+    pub const KIND: &'static str = "grant";
 
     /// Checks the grant against its signer and the time.
     ///
@@ -237,7 +237,8 @@ impl Grant {
 
 /// The end of the trust one node had in another.
 ///
-/// Revocations are part of the format; the node does not send them yet.
+/// It goes to the other nodes of the same person, and to nobody else
+/// ([`crate::revocation`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Revocation {
@@ -245,16 +246,18 @@ pub struct Revocation {
     pub issuer: NodeId,
     /// The node that is revoked.
     pub subject: NodeId,
-    /// When, in Unix seconds. For people only.
+    /// When, in Unix seconds. It grows with every revocation of the same node
+    /// by the same issuer, and tells whether the node was paired again since.
     pub at: u64,
 }
 
 impl Revocation {
     /// The kind of envelope a revocation travels in.
-    pub const KIND: &'static str = "tur-network/revocation";
+    pub const KIND: &'static str = "revocation";
 
-    /// Checks the revocation against its signer. Time plays no part: refusing
-    /// a revocation because of a wrong clock would keep the trust alive.
+    /// Checks the revocation against its signer. Time plays no part here:
+    /// refusing a revocation because of a clock that is ahead would keep the
+    /// trust alive.
     ///
     /// # Errors
     ///

@@ -18,6 +18,64 @@
 //!
 //! Both sides then show the same six digits. People who compare them know
 //! that they paired with each other.
+//!
+//! # Waiting for the person
+//!
+//! A proof shows that a node has the ticket, not that the right person has
+//! it. So an invitation can ask for confirmation ([`Invitation::confirm`]),
+//! and it should wherever a person is there to give it. The inviter then
+//! holds the pairing ([`PendingPairing`]) and trusts nobody until its person
+//! has compared the digits and said so:
+//!
+//! ```text
+//! joiner                              inviter
+//!   | -- PairRequest (proof, label) --> |  the invitation is spent
+//!   | <- PairReply::Waiting (proof) --- |  both show the six digits
+//!   |                                   |  ... the person compares them ...
+//!   | <- PairReply::Accept (proof) ---- |  confirmed: the inviter trusts,
+//!   |                                   |  then the joiner does
+//!   | <- PairReply::Reject ------------ |  or rejected, or out of time:
+//!   |                                   |  nobody trusts anybody
+//! ```
+//!
+//! * The joiner has nothing to confirm. It dialled the key in the ticket and
+//!   the transport proved that key.
+//! * The invitation is spent by the first right proof, not by the
+//!   confirmation. A second node with the same ticket is refused, whether it
+//!   comes while the first one waits or later. If a thief was first, the
+//!   person sees a name or digits they do not expect and rejects them, and the
+//!   rightful joiner needs a new ticket.
+//! * It waits until the invitation expires, and never longer than
+//!   [`MAX_CONFIRM_WAIT`]. The joiner may lose its connection meanwhile and
+//!   come back: the same node with the same proof goes on waiting.
+//! * It is held in memory only. If the inviter restarts, the pairing is over
+//!   and the ticket is spent; the person starts again.
+//! * If the connection breaks after the confirmation and before the acceptance
+//!   arrives, the inviter trusts the joiner and the joiner does not know. A
+//!   new invitation repairs it.
+//!
+//! Without confirmation the answer to a right proof is the acceptance, and
+//! whoever has the ticket is trusted. That is for set-ups that nobody
+//! attends.
+//!
+//! All of this is `tur/pair/1`. No program that speaks it has been released,
+//! so the messages could still be completed without a new name. A joiner that
+//! does not know `waiting` cannot read the answer, ends the pairing and trusts
+//! nobody.
+//!
+//! # What a stranger can spoil
+//!
+//! While an invitation is open, any node that can reach this one may present
+//! a proof, and [`MAX_ATTEMPTS`] wrong ones make the invitation void. So a
+//! stranger who can reach the node can **prevent** a pairing, as often as
+//! they like. They can never bring about a wrong one, and they learn nothing.
+//!
+//! The trade is deliberate. An invitation that stayed open whatever happened
+//! would have to rely on its secret alone for as long as it is open; with the
+//! limit, guessing ends after three attempts, however fast they come and
+//! however many identities make them. The person sees that it happened and
+//! creates another invitation, if need be when the node cannot be reached by
+//! strangers.
 
 use std::fmt;
 
@@ -45,6 +103,9 @@ pub const MAX_TICKET: usize = 32 * 1024;
 /// How many wrong proofs make an invitation void.
 pub const MAX_ATTEMPTS: u32 = 3;
 
+/// The longest a pairing waits for the person to confirm it, in seconds.
+pub const MAX_CONFIRM_WAIT: u64 = 10 * 60;
+
 /// The `kind` of the file that holds the open invitations.
 pub const INVITATIONS_KIND: &str = "tur-network-invitations";
 
@@ -54,6 +115,7 @@ const REMEMBER_EXPIRED: u64 = 60 * 60;
 
 const REQUEST_CONTEXT: &[u8] = b"tur-network/pair/1/request\0";
 const ACCEPT_CONTEXT: &[u8] = b"tur-network/pair/1/accept\0";
+const WAITING_CONTEXT: &[u8] = b"tur-network/pair/1/waiting\0";
 const SAS_CONTEXT: &[u8] = b"tur-network/pair/1/sas\0";
 
 /// The secret of an invitation: 16 random bytes. Whoever has it can pair.
@@ -142,6 +204,10 @@ pub struct Invitation {
     /// The name this node will use for the other one. Without it, the name
     /// the other node gives itself. Not in the ticket.
     pub label: Option<String>,
+    /// Whether the person here has to confirm the pairing before the other
+    /// node is trusted. Not in the ticket; the joiner learns it from the
+    /// answer.
+    pub confirm: bool,
     /// Where the inviting node can be reached.
     pub hints: Vec<AddrHint>,
 }
@@ -254,10 +320,22 @@ pub struct PairRequest {
     pub label: String,
 }
 
-/// The answer, from the inviter to the joiner.
+/// The answer, from the inviter to the joiner. [`PairReply::Waiting`] is
+/// followed by one of the other two.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PairReply {
+    /// The proof is right, and the person at the inviter has to confirm the
+    /// pairing. Nobody is trusted yet.
+    Waiting {
+        /// The version, [`PAIR_VERSION`].
+        v: u32,
+        /// Proves that the inviter has the secret: 64 hexadecimal digits. It
+        /// is not the proof of an acceptance.
+        proof: String,
+        /// What the inviter calls itself.
+        label: String,
+    },
     /// The joiner is trusted now.
     Accept {
         /// The version, [`PAIR_VERSION`].
@@ -276,6 +354,16 @@ pub enum PairReply {
     },
 }
 
+impl PairReply {
+    /// The refusal, which is the same whatever the reason.
+    pub fn refused() -> PairReply {
+        PairReply::Reject {
+            v: PAIR_VERSION,
+            code: NetworkCode::PairRefused.as_str().to_owned(),
+        }
+    }
+}
+
 /// What a completed pairing leads to on one side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairOutcome {
@@ -285,14 +373,85 @@ pub struct PairOutcome {
     pub short_code: String,
 }
 
+/// What a person sees of a pairing that waits to be confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingPeer {
+    /// The other node.
+    pub peer: NodeId,
+    /// The name it will have here.
+    pub label: String,
+    /// What it will be here.
+    pub role: Role,
+    /// Six digits, the same on both sides.
+    pub short_code: String,
+}
+
+/// A pairing the inviter holds until its person confirms or rejects it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPairing {
+    outcome: PairOutcome,
+    /// The proof the joiner came with.
+    request_proof: String,
+    waiting: PairReply,
+    accept: PairReply,
+    until: u64,
+}
+
+impl PendingPairing {
+    /// What to show to the person.
+    pub fn shown(&self) -> WaitingPeer {
+        let entry = &self.outcome.entry;
+        WaitingPeer {
+            peer: entry.node,
+            label: entry.label.clone(),
+            role: entry.role,
+            short_code: self.outcome.short_code.clone(),
+        }
+    }
+
+    /// Whether this is the request it waits with, made again by the same node
+    /// after its connection was lost.
+    pub fn is_repeated_by(&self, request: &PairRequest) -> bool {
+        request.v == PAIR_VERSION && request.proof == self.request_proof
+    }
+
+    /// What tells the joiner to wait.
+    pub fn waiting_reply(&self) -> PairReply {
+        self.waiting.clone()
+    }
+
+    /// Whether the time to confirm it has passed.
+    pub fn is_over(&self, now: u64) -> bool {
+        now >= self.until
+    }
+
+    /// The person has confirmed it: the trust entry to add, and the
+    /// acceptance to send after that.
+    pub fn confirm(self, now: u64) -> (PairOutcome, PairReply) {
+        let mut outcome = self.outcome;
+        outcome.entry.added_at = now;
+        (outcome, self.accept)
+    }
+}
+
+/// What a right proof leads to at the inviter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Proved {
+    /// The invitation asks for no confirmation: the joiner is to be trusted
+    /// now.
+    Trusted(PairOutcome),
+    /// Nobody is to be trusted before the person has confirmed it.
+    Waiting(PendingPairing),
+}
+
 /// The inviter's answer to one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InviterAnswer {
     /// What to send to the joiner.
     pub reply: PairReply,
-    /// What to do here: the trust entry to add, or the precise reason for the
-    /// refusal, which stays on this computer.
-    pub outcome: Result<PairOutcome, NetworkError>,
+    /// What to do here, or the precise reason for the refusal, which stays on
+    /// this computer.
+    pub outcome: Result<Proved, NetworkError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,9 +495,17 @@ struct StoredInvitation {
     role: Role,
     abilities: Vec<Ability>,
     label: Option<String>,
+    /// A file from before there was a choice does not say it. Then the person
+    /// is asked, which is the safe side.
+    #[serde(default = "confirm_by_default")]
+    confirm: bool,
     hints: Vec<AddrHint>,
     failed_attempts: u32,
     used: bool,
+}
+
+fn confirm_by_default() -> bool {
+    true
 }
 
 /// The inviting side: the invitations of this node and what became of them.
@@ -398,7 +565,8 @@ impl Inviter {
     /// The checks, in this order: is an invitation open; is the proof right
     /// for this node and `remote`. A wrong proof counts against every open
     /// invitation, because nothing in it says which one was meant, and the
-    /// third makes an invitation void. A right one spends its invitation.
+    /// third makes an invitation void. A right one spends its invitation, also
+    /// if the person has yet to confirm the pairing.
     pub fn answer(
         &mut self,
         own: &NodeId,
@@ -407,33 +575,27 @@ impl Inviter {
         label: &str,
         now: u64,
     ) -> InviterAnswer {
-        match self.check(own, remote, request, now) {
-            Ok((outcome, proof)) => InviterAnswer {
-                reply: PairReply::Accept {
-                    v: PAIR_VERSION,
-                    proof,
-                    label: clean_label(label),
-                },
-                outcome: Ok(outcome),
+        match self.check(own, remote, request, label, now) {
+            Ok((reply, proved)) => InviterAnswer {
+                reply,
+                outcome: Ok(proved),
             },
             Err(error) => InviterAnswer {
-                reply: PairReply::Reject {
-                    v: PAIR_VERSION,
-                    code: NetworkCode::PairRefused.as_str().to_owned(),
-                },
+                reply: PairReply::refused(),
                 outcome: Err(error),
             },
         }
     }
 
-    /// The outcome and the proof of acceptance, or why there is none.
+    /// The reply and the outcome, or why there is none.
     fn check(
         &mut self,
         own: &NodeId,
         remote: &NodeId,
         request: &PairRequest,
+        own_label: &str,
         now: u64,
-    ) -> Result<(PairOutcome, String), NetworkError> {
+    ) -> Result<(PairReply, Proved), NetworkError> {
         if request.v != PAIR_VERSION {
             return Err(NetworkError::new(
                 NetworkCode::FrameInvalid,
@@ -483,11 +645,31 @@ impl Inviter {
                 abilities: invitation.abilities.clone(),
                 added_at: now,
                 revoked_at: None,
+                domain: None,
             },
             short_code: invitation.secret.short_code(own, remote),
         };
-        let proof = invitation.secret.proof(ACCEPT_CONTEXT, remote, own);
-        Ok((outcome, proof))
+        let accept = PairReply::Accept {
+            v: PAIR_VERSION,
+            proof: invitation.secret.proof(ACCEPT_CONTEXT, remote, own),
+            label: clean_label(own_label),
+        };
+        if !invitation.confirm {
+            return Ok((accept, Proved::Trusted(outcome)));
+        }
+        let waiting = PairReply::Waiting {
+            v: PAIR_VERSION,
+            proof: invitation.secret.proof(WAITING_CONTEXT, remote, own),
+            label: clean_label(own_label),
+        };
+        let pending = PendingPairing {
+            outcome,
+            request_proof: request.proof.clone(),
+            waiting: waiting.clone(),
+            accept,
+            until: confirm_until(invitation.expires_at, now),
+        };
+        Ok((waiting, Proved::Waiting(pending)))
     }
 
     /// The JSON document of the invitations. It holds their secrets.
@@ -506,6 +688,7 @@ impl Inviter {
                 role: open.invitation.role,
                 abilities: open.invitation.abilities.clone(),
                 label: open.invitation.label.clone(),
+                confirm: open.invitation.confirm,
                 hints: open.invitation.hints.clone(),
                 failed_attempts: open.failed_attempts,
                 used: open.used,
@@ -546,6 +729,7 @@ impl Inviter {
                     role: stored.role,
                     abilities: stored.abilities,
                     label: stored.label,
+                    confirm: stored.confirm,
                     hints: stored.hints,
                 },
                 failed_attempts: stored.failed_attempts,
@@ -560,6 +744,11 @@ fn stored_invalid(error: NetworkError) -> NetworkError {
     NetworkError::new(NetworkCode::StateInvalid, error.detail)
 }
 
+/// Until when a pairing that began to wait `now` can be confirmed.
+fn confirm_until(expires_at: u64, now: u64) -> u64 {
+    expires_at.min(now.saturating_add(MAX_CONFIRM_WAIT))
+}
+
 /// The joining side: one ticket on its way to becoming trust.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joiner {
@@ -567,6 +756,8 @@ pub struct Joiner {
     own: NodeId,
     role: Role,
     requested: bool,
+    /// The inviter's person is being asked, and until when they can answer.
+    waiting_until: Option<u64>,
 }
 
 impl Joiner {
@@ -592,6 +783,7 @@ impl Joiner {
             own,
             role,
             requested: false,
+            waiting_until: None,
         })
     }
 
@@ -605,9 +797,14 @@ impl Joiner {
         &self.ticket.hints
     }
 
-    /// Whether the ticket has expired.
-    pub fn is_expired(&self, now: u64) -> bool {
-        now >= self.ticket.expires_at
+    /// Why nothing can come of it any more, if that is so: the ticket has
+    /// expired, or the inviter's person did not confirm the pairing in time.
+    pub fn expiry(&self, now: u64) -> Option<NetworkCode> {
+        match self.waiting_until {
+            Some(until) if now >= until => Some(NetworkCode::PairingUnconfirmed),
+            None if now >= self.ticket.expires_at => Some(NetworkCode::InvitationExpired),
+            _ => None,
+        }
     }
 
     /// The request to send to `remote`, whose identity the transport has
@@ -631,13 +828,52 @@ impl Joiner {
         })
     }
 
-    /// Reads the answer of `remote`. The pairing is over either way.
+    /// Reads a [`PairReply::Waiting`] of `remote`. Returns what to show to the
+    /// person, or nothing if it was shown before.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Joiner::finish`]. The pairing is over then.
+    pub fn wait(
+        &mut self,
+        remote: &NodeId,
+        reply: &PairReply,
+        now: u64,
+    ) -> Result<Option<WaitingPeer>, NetworkError> {
+        self.check_remote(remote)?;
+        let PairReply::Waiting { v, proof, label } = reply else {
+            return Err(unexpected_reply());
+        };
+        if !self.requested || *v != PAIR_VERSION {
+            return Err(unexpected_reply());
+        }
+        let secret = &self.ticket.secret;
+        if !secret.proves(WAITING_CONTEXT, &self.own, remote, proof) {
+            return Err(NetworkError::new(
+                NetworkCode::AcceptInvalid,
+                format!("node {remote} asked to wait without a valid proof"),
+            ));
+        }
+        if self.waiting_until.is_some() {
+            return Ok(None);
+        }
+        let shown = WaitingPeer {
+            peer: *remote,
+            label: clean_label(label),
+            role: self.role,
+            short_code: secret.short_code(remote, &self.own),
+        };
+        self.waiting_until = Some(confirm_until(self.ticket.expires_at, now));
+        Ok(Some(shown))
+    }
+
+    /// Reads the final answer of `remote`. The pairing is over either way.
     ///
     /// # Errors
     ///
     /// * [`NetworkCode::WrongInviter`]: `remote` is not the inviter.
-    /// * [`NetworkCode::FrameInvalid`]: nothing was asked, or the version is
-    ///   unknown.
+    /// * [`NetworkCode::FrameInvalid`]: nothing was asked, the version is
+    ///   unknown, or the answer is not a final one.
     /// * [`NetworkCode::PairRefused`]: the inviter refused.
     /// * [`NetworkCode::AcceptInvalid`]: it accepted without the right proof.
     pub fn finish(
@@ -650,12 +886,10 @@ impl Joiner {
         let (version, accepted) = match reply {
             PairReply::Accept { v, proof, label } => (*v, Some((proof, label))),
             PairReply::Reject { v, .. } => (*v, None),
+            PairReply::Waiting { .. } => return Err(unexpected_reply()),
         };
         if !self.requested || version != PAIR_VERSION {
-            return Err(NetworkError::new(
-                NetworkCode::FrameInvalid,
-                "the pairing reply was not asked for or has an unknown version",
-            ));
+            return Err(unexpected_reply());
         }
         let Some((proof, label)) = accepted else {
             return Err(NetworkError::new(
@@ -678,6 +912,7 @@ impl Joiner {
                 abilities: vec![Ability::Connect, Ability::Message],
                 added_at: now,
                 revoked_at: None,
+                domain: None,
             },
             short_code: secret.short_code(remote, &self.own),
         })
@@ -692,6 +927,13 @@ impl Joiner {
         }
         Ok(())
     }
+}
+
+fn unexpected_reply() -> NetworkError {
+    NetworkError::new(
+        NetworkCode::FrameInvalid,
+        "the pairing reply was not asked for or has an unknown form",
+    )
 }
 
 #[cfg(test)]
@@ -721,6 +963,7 @@ mod tests {
             role: Role::OwnNode,
             abilities: vec![Ability::Connect],
             label: None,
+            confirm: false,
             hints: vec![AddrHint::Direct {
                 addr: "192.0.2.7:4433".to_owned(),
             }],
@@ -752,16 +995,39 @@ mod tests {
         }
     }
 
+    /// The outcome of a request that no person has to confirm.
+    fn trusted(answer: InviterAnswer) -> PairOutcome {
+        match answer.outcome {
+            Ok(Proved::Trusted(outcome)) => outcome,
+            other => panic!("not trusted, but {other:?}"),
+        }
+    }
+
+    /// An inviter whose person wants to be asked, and what it holds after Bob
+    /// has asked.
+    fn held() -> (Inviter, Joiner, PairReply, PendingPairing) {
+        let mut inviter = Inviter::default();
+        let mut asking = invitation(9);
+        asking.confirm = true;
+        inviter.add(asking).expect("added");
+        let mut joiner = joiner(bob());
+        let request = joiner.request(&alice(), "bob").expect("asked");
+        let answer = inviter.answer(&alice(), &bob(), &request, "alice", NOW);
+        match answer.outcome {
+            Ok(Proved::Waiting(pending)) => (inviter, joiner, answer.reply, pending),
+            other => panic!("not waiting, but {other:?}"),
+        }
+    }
+
     #[test]
     fn two_nodes_pair() {
         let mut inviter = inviter();
         let mut joiner = joiner(bob());
         let request = joiner.request(&alice(), "bob's laptop").expect("asked");
         let answer = inviter.answer(&alice(), &bob(), &request, "alice's desktop", NOW + 5);
-        let on_alice = answer.outcome.expect("accepted");
-        let on_bob = joiner
-            .finish(&alice(), &answer.reply, NOW + 6)
-            .expect("proved");
+        let reply = answer.reply.clone();
+        let on_alice = trusted(answer);
+        let on_bob = joiner.finish(&alice(), &reply, NOW + 6).expect("proved");
 
         assert_eq!(on_alice.entry.node, bob());
         assert_eq!(on_alice.entry.label, "bob's laptop");
@@ -779,6 +1045,89 @@ mod tests {
     }
 
     #[test]
+    fn a_pairing_waits_for_the_person() {
+        let (inviter, mut joiner, reply, pending) = held();
+        assert!(!inviter.is_open(NOW));
+        let on_alice = pending.shown();
+        let on_bob = joiner.wait(&alice(), &reply, NOW).expect("proved");
+        let on_bob = on_bob.expect("shown");
+        assert_eq!(on_alice.peer, bob());
+        assert_eq!(on_alice.label, "bob");
+        assert_eq!(on_alice.role, Role::OwnNode);
+        assert_eq!(on_bob.peer, alice());
+        assert_eq!(on_bob.label, "alice");
+        assert_eq!(on_bob.role, Role::Peer);
+        assert_eq!(on_alice.short_code, on_bob.short_code);
+        // It is shown once, however often the inviter repeats it.
+        assert_eq!(joiner.wait(&alice(), &reply, NOW + 1), Ok(None));
+
+        let (outcome, accept) = pending.confirm(NOW + 50);
+        assert_eq!(outcome.entry.added_at, NOW + 50);
+        assert_eq!(outcome.short_code, on_alice.short_code);
+        let joined = joiner.finish(&alice(), &accept, NOW + 51).expect("proved");
+        assert_eq!(joined.short_code, on_alice.short_code);
+        assert_eq!(joined.entry.node, alice());
+    }
+
+    #[test]
+    fn being_asked_to_wait_is_no_acceptance() {
+        let (_, mut joiner, reply, pending) = held();
+        let PairReply::Waiting { v, proof, label } = reply.clone() else {
+            panic!("not waiting, but {reply:?}");
+        };
+        // Neither as it is nor dressed up as one.
+        let result = joiner.clone().finish(&alice(), &reply, NOW);
+        assert_eq!(code_of(result), NetworkCode::FrameInvalid);
+        let forged = PairReply::Accept { v, proof, label };
+        let result = joiner.clone().finish(&alice(), &forged, NOW);
+        assert_eq!(code_of(result), NetworkCode::AcceptInvalid);
+        // Nor the other way round.
+        let (_, accept) = pending.confirm(NOW);
+        let result = joiner.wait(&alice(), &accept, NOW);
+        assert_eq!(code_of(result), NetworkCode::FrameInvalid);
+        let unproved = PairReply::Waiting {
+            v: 1,
+            proof: "00".repeat(32),
+            label: "alice".to_owned(),
+        };
+        let result = joiner.wait(&alice(), &unproved, NOW);
+        assert_eq!(code_of(result), NetworkCode::AcceptInvalid);
+    }
+
+    #[test]
+    fn a_waiting_pairing_ends_by_itself() {
+        let (_, mut joiner, reply, pending) = held();
+        assert!(!pending.is_over(NOW + 599));
+        assert!(pending.is_over(NOW + 600));
+        assert_eq!(joiner.expiry(NOW + 599), None);
+        assert_eq!(
+            joiner.expiry(NOW + 600),
+            Some(NetworkCode::InvitationExpired)
+        );
+        joiner.wait(&alice(), &reply, NOW).expect("proved");
+        assert_eq!(
+            joiner.expiry(NOW + 600),
+            Some(NetworkCode::PairingUnconfirmed)
+        );
+        // An invitation that is open for a day is not confirmed after a day.
+        assert_eq!(confirm_until(NOW + 86_400, NOW), NOW + MAX_CONFIRM_WAIT);
+        assert_eq!(confirm_until(NOW + 60, NOW), NOW + 60);
+    }
+
+    #[test]
+    fn only_the_same_request_goes_on_waiting() {
+        let (mut inviter, mut asked, _, pending) = held();
+        let again = asked.request(&alice(), "bob again").expect("asked");
+        assert!(pending.is_repeated_by(&again));
+        assert!(!pending.is_repeated_by(&wrong_request()));
+        // A second node with the same ticket comes too late.
+        let request = joiner(mallory()).request(&alice(), "m").expect("asked");
+        assert!(!pending.is_repeated_by(&request));
+        let answer = inviter.answer(&alice(), &mallory(), &request, "alice", NOW);
+        assert_eq!(code_of(answer.outcome), NetworkCode::InvitationUsed);
+    }
+
+    #[test]
     fn the_label_of_the_invitation_wins() {
         let mut inviter = Inviter::default();
         let mut named = invitation(9);
@@ -786,7 +1135,7 @@ mod tests {
         inviter.add(named).expect("added");
         let request = joiner(bob()).request(&alice(), "bob\n").expect("asked");
         let answer = inviter.answer(&alice(), &bob(), &request, "alice", NOW);
-        let outcome = answer.outcome.expect("accepted");
+        let outcome = trusted(answer);
         assert_eq!(outcome.entry.label, "the laptop upstairs");
     }
 
@@ -987,11 +1336,22 @@ mod tests {
         let mut before = inviter();
         let mut named = invitation(8);
         named.label = Some("laptop".to_owned());
+        named.confirm = true;
         before.add(named).expect("added");
         let answer = before.answer(&alice(), &mallory(), &wrong_request(), "alice", NOW);
         assert!(answer.outcome.is_err());
         let text = before.to_json().expect("written");
         assert_eq!(Inviter::from_json(&text), Ok(before));
+
+        // Where the file does not say it, the person is asked.
+        let older: String = text
+            .lines()
+            .filter(|line| !line.contains("\"confirm\""))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_ne!(older, text);
+        let read = Inviter::from_json(&older).expect("read");
+        assert!(read.invitations.iter().all(|open| open.invitation.confirm));
 
         for wrong in [
             text.replace("\"schema_version\": 1", "\"schema_version\": 2"),

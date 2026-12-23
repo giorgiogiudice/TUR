@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::identity::NodeSecret;
+use crate::site::SiteSecret;
 
 /// A scratch directory removed on drop.
 pub(crate) struct Scratch {
@@ -39,4 +40,9 @@ impl Drop for Scratch {
 /// The secret key whose seed is `number`, 32 times.
 pub(crate) fn secret(number: u8) -> NodeSecret {
     NodeSecret::from_seed([number; 32])
+}
+
+/// The secret key of a site whose seed is `number`, 32 times.
+pub(crate) fn site_secret(number: u8) -> SiteSecret {
+    SiteSecret::from_seed([number; 32])
 }

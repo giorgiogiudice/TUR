@@ -10,11 +10,13 @@
 //!
 //! The topics: `NODE` for this computer's identity, settings and saved data;
 //! `PEER` for trust and admission; `PAIR` for pairing; `WIRE` for frames and
-//! signed statements; `MSG` for messages.
+//! signed statements; `MSG` for messages; `BLOB` for stored content; `SITE`
+//! for sites; `HOST` for hosting content of others.
 //!
-//! Two codes are the only ones another node is ever told:
-//! [`NetworkCode::PeerRefused`] and [`NetworkCode::PairRefused`]. The precise
-//! reason of a refusal stays on this computer.
+//! Three codes are the only ones another node is ever told:
+//! [`NetworkCode::PeerRefused`], [`NetworkCode::PairRefused`] and
+//! [`NetworkCode::HostRefused`]. The precise reason of a refusal stays on
+//! this computer.
 //!
 //! No text in this registry tells a user to bypass a check; a test scans the
 //! registry for such wording.
@@ -65,6 +67,8 @@ string_enum! {
         NodeIdInvalid => "TUR-NETWORK-NODE-011",
         /// The system gave no random bytes.
         RandomUnavailable => "TUR-NETWORK-NODE-012",
+        /// Another program is using the state directory.
+        StateInUse => "TUR-NETWORK-NODE-013",
         /// The node is not in the trust list.
         PeerUnknown => "TUR-NETWORK-PEER-001",
         /// The node was revoked.
@@ -81,6 +85,18 @@ string_enum! {
         PeerLimit => "TUR-NETWORK-PEER-007",
         /// The one refusal that is told to another node.
         PeerRefused => "TUR-NETWORK-PEER-008",
+        /// Another person's node sent a revocation.
+        RevocationRefused => "TUR-NETWORK-PEER-009",
+        /// A revocation is older than the pairing.
+        RevocationOld => "TUR-NETWORK-PEER-010",
+        /// A trusted node sends too many messages.
+        MessagesOverBudget => "TUR-NETWORK-PEER-011",
+        /// A trusted node opens too many streams.
+        StreamsOverBudget => "TUR-NETWORK-PEER-012",
+        /// A trusted node fetches too much.
+        BlobsOverBudget => "TUR-NETWORK-PEER-013",
+        /// A trusted node asks too much about sites.
+        QuestionsOverBudget => "TUR-NETWORK-PEER-014",
         /// No invitation is open.
         InvitationNone => "TUR-NETWORK-PAIR-001",
         /// The invitation has expired.
@@ -99,6 +115,12 @@ string_enum! {
         AcceptInvalid => "TUR-NETWORK-PAIR-008",
         /// The connected node is not the one named in the ticket.
         WrongInviter => "TUR-NETWORK-PAIR-009",
+        /// The person here rejected a pairing.
+        PairingRejected => "TUR-NETWORK-PAIR-010",
+        /// Nobody confirmed a pairing in time.
+        PairingUnconfirmed => "TUR-NETWORK-PAIR-011",
+        /// No pairing with this node waits to be confirmed.
+        PairingUnknown => "TUR-NETWORK-PAIR-012",
         /// A frame has no content.
         FrameEmpty => "TUR-NETWORK-WIRE-001",
         /// A frame is larger than the limit.
@@ -129,6 +151,76 @@ string_enum! {
         MessageMisaddressed => "TUR-NETWORK-MSG-004",
         /// A message with this identifier is waiting already.
         MessageDuplicate => "TUR-NETWORK-MSG-005",
+        /// A text is not a content identifier.
+        ContentIdInvalid => "TUR-NETWORK-BLOB-001",
+        /// A list of chunks or of files breaks a rule.
+        ManifestInvalid => "TUR-NETWORK-BLOB-002",
+        /// A file is larger than this version can publish.
+        FileTooLarge => "TUR-NETWORK-BLOB-003",
+        /// A chunk is not the one that belongs at its place.
+        ChunkMismatch => "TUR-NETWORK-BLOB-004",
+        /// A file is not complete.
+        FileIncomplete => "TUR-NETWORK-BLOB-005",
+        /// Stored content is not there.
+        BlobMissing => "TUR-NETWORK-BLOB-006",
+        /// Another node sent bytes that are not what was asked for.
+        BlobWrong => "TUR-NETWORK-BLOB-007",
+        /// No node that can be reached has the content.
+        BlobUnavailable => "TUR-NETWORK-BLOB-008",
+        /// A blob is above the limit of one frame.
+        BlobTooLarge => "TUR-NETWORK-BLOB-009",
+        /// A text is not a site identifier.
+        SiteIdInvalid => "TUR-NETWORK-SITE-001",
+        /// The key of a site is not on this computer.
+        SiteKeyMissing => "TUR-NETWORK-SITE-002",
+        /// The key of the site exists already and was not replaced.
+        SiteKeyExists => "TUR-NETWORK-SITE-003",
+        /// The key file of a site can be opened by other users.
+        SiteKeyPermissions => "TUR-NETWORK-SITE-004",
+        /// The key file is not a site key this version reads.
+        SiteKeyFormat => "TUR-NETWORK-SITE-005",
+        /// The seed in the key file of a site is not usable.
+        SiteKeySeed => "TUR-NETWORK-SITE-006",
+        /// The signed record of a site breaks a rule.
+        SiteRecordInvalid => "TUR-NETWORK-SITE-007",
+        /// A site record claims to be from the future.
+        SiteRecordFuture => "TUR-NETWORK-SITE-008",
+        /// A version of a site is not newer than the one that is here.
+        SiteRecordOld => "TUR-NETWORK-SITE-009",
+        /// A site has signed two different versions with one number.
+        SiteEquivocation => "TUR-NETWORK-SITE-010",
+        /// A version of a site was withdrawn by its publisher.
+        SiteWithdrawn => "TUR-NETWORK-SITE-011",
+        /// A version of a site does not continue the version before it.
+        SiteChainBroken => "TUR-NETWORK-SITE-012",
+        /// The site is not known here.
+        SiteUnknown => "TUR-NETWORK-SITE-013",
+        /// A name for a site is not usable.
+        SiteNameInvalid => "TUR-NETWORK-SITE-014",
+        /// A name is used for another site already.
+        SiteNameTaken => "TUR-NETWORK-SITE-015",
+        /// The path of a file cannot be published.
+        SitePathInvalid => "TUR-NETWORK-SITE-016",
+        /// A site has too many files or too many bytes.
+        SiteTooLarge => "TUR-NETWORK-SITE-017",
+        /// The site has no file with this path.
+        SiteFileUnknown => "TUR-NETWORK-SITE-018",
+        /// A site package is not complete or not valid.
+        SitePackageInvalid => "TUR-NETWORK-SITE-019",
+        /// A file or directory to publish or import could not be used.
+        SiteSourceUnreadable => "TUR-NETWORK-SITE-020",
+        /// A request to host content was refused, because hosting is not allowed here.
+        HostingOff => "TUR-NETWORK-HOST-001",
+        /// Content of another node is above the space it may use.
+        QuotaExceeded => "TUR-NETWORK-HOST-002",
+        /// The other node does not host the content.
+        HostRefused => "TUR-NETWORK-HOST-003",
+        /// A host could not show that it has the content.
+        AuditFailed => "TUR-NETWORK-HOST-004",
+        /// The number of copies asked for is not usable.
+        GoalInvalid => "TUR-NETWORK-HOST-005",
+        /// A new version of a hosted site does not fit next to the old one.
+        UpdateNeedsRoom => "TUR-NETWORK-HOST-006",
     }
 }
 
@@ -304,6 +396,22 @@ impl NetworkCode {
                                         for it.",
                 recovery_action: "Restart the computer, then try again.",
             },
+            NetworkCode::StateInUse => CodeEntry {
+                code: self,
+                title: "Saved data is in use",
+                severity: Severity::Notice,
+                detection: "The file daemon.lock in the state directory is locked by another \
+                            process.",
+                user_message: "Nothing was changed, because another TUR Network program is using \
+                               the saved data.",
+                technical_explanation: "The daemon keeps everything in memory and writes whole \
+                                        files. A second program that wrote the same files would \
+                                        undo what the daemon saves, or be undone by it. So only \
+                                        the program that holds the lock writes.",
+                recovery_action: "If the daemon is running, ask it for the change with the \
+                                  commands of tur-networkd. If another command is running, wait \
+                                  until it has finished.",
+            },
             NetworkCode::PeerUnknown => CodeEntry {
                 code: self,
                 title: "Node not known",
@@ -400,6 +508,94 @@ impl NetworkCode {
                                         short of an ability.",
                 recovery_action: "Ask the owner of the other node whether it still trusts yours.",
             },
+            NetworkCode::RevocationRefused => CodeEntry {
+                code: self,
+                title: "Revocation from another person",
+                severity: Severity::Warning,
+                detection: "A revocation came from a node that is not in the trust list as one of \
+                            the same person.",
+                user_message: "A computer that is not yours tried to revoke one of the computers \
+                               you trust. Nothing was changed.",
+                technical_explanation: "Only a node with the role own-node may revoke for this \
+                                        one, and only with its own signature. The other node may \
+                                        simply have been paired with the wrong role on one of the \
+                                        two computers.",
+                recovery_action: "If the computer is yours, pair it again as your own. If it is \
+                                  not, ask its owner why it does this.",
+            },
+            NetworkCode::RevocationOld => CodeEntry {
+                code: self,
+                title: "Old revocation",
+                severity: Severity::Notice,
+                detection: "A revocation from another node of the same person was dealt with \
+                            before, or was made before the revoked node was paired here.",
+                user_message: "One of your computers sent an old revocation for a computer that \
+                               you have paired again since. It is still trusted here.",
+                technical_explanation: "A revocation ends the pairing it was made for and not a \
+                                        later one. The times compared are the time in the \
+                                        revocation, the last one dealt with from the same issuer, \
+                                        and the time of the pairing.",
+                recovery_action: "If the computer is not to be trusted, revoke it here.",
+            },
+            NetworkCode::MessagesOverBudget => CodeEntry {
+                code: self,
+                title: "Too many messages from a node",
+                severity: Severity::Warning,
+                detection: "A trusted node sent more messages in a minute than \
+                            peer_messages_per_minute allows. Reported once a minute.",
+                user_message: "A computer you trust sends too many messages. Those above the limit \
+                               are not delivered for now.",
+                technical_explanation: "A message above the limit is neither delivered nor \
+                                        acknowledged, so an honest node sends it again later and \
+                                        nothing is lost. Computers of your own have ten times the \
+                                        limit.",
+                recovery_action: "If the computer is meant to send this much, raise \
+                                  peer_messages_per_minute. If not, ask its owner, or revoke it.",
+            },
+            NetworkCode::StreamsOverBudget => CodeEntry {
+                code: self,
+                title: "Too many streams from a node",
+                severity: Severity::Warning,
+                detection: "A trusted node opened a stream of a protocol while \
+                            peer_streams_per_protocol of them were open. Reported once a minute.",
+                user_message: "A computer you trust opens too many connections at once. The new \
+                               ones were refused.",
+                technical_explanation: "A node of TUR Network needs one stream for each protocol, \
+                                        and for a short time two. Computers of your own have ten \
+                                        times the limit.",
+                recovery_action: "If this goes on, ask the owner of the computer to update or \
+                                  check it, or revoke it.",
+            },
+            NetworkCode::BlobsOverBudget => CodeEntry {
+                code: self,
+                title: "A node fetches too much",
+                severity: Severity::Notice,
+                detection: "A trusted node asked for more bytes in an hour than \
+                            peer_blob_bytes_per_hour allows. Reported once an hour.",
+                user_message: "A computer you trust has fetched as much from here as it may in one \
+                               hour. It gets more later.",
+                technical_explanation: "The node is told that the blob is missing, as for any \
+                                        other refusal. An honest node asks other nodes, and this \
+                                        one again later. Computers of your own have ten times the \
+                                        limit.",
+                recovery_action: "If the computer is meant to fetch this much, raise \
+                                  peer_blob_bytes_per_hour.",
+            },
+            NetworkCode::QuestionsOverBudget => CodeEntry {
+                code: self,
+                title: "Too many questions from a node",
+                severity: Severity::Warning,
+                detection: "A trusted node sent more requests about sites and hosting in a minute \
+                            than peer_site_questions_per_minute allows. Reported once a minute.",
+                user_message: "A computer you trust asks too many questions about sites. It was \
+                               cut short for a moment.",
+                technical_explanation: "The stream is closed, and an honest node opens it again \
+                                        after a while. Requests of hosting count as well. \
+                                        Computers of your own have ten times the limit.",
+                recovery_action: "If the computer follows very many sites, raise \
+                                  peer_site_questions_per_minute. If not, ask its owner, or revoke \
+                                  it.",
+            },
             NetworkCode::InvitationNone => CodeEntry {
                 code: self,
                 title: "No open invitation",
@@ -424,10 +620,11 @@ impl NetworkCode {
                 code: self,
                 title: "Invitation already used",
                 severity: Severity::Notice,
-                detection: "A node presented itself after the invitation had been accepted once.",
+                detection: "A node presented itself after the invitation had been spent.",
                 user_message: "The invitation has already been used.",
-                technical_explanation: "An invitation is good for one node. It is spent when the \
-                                        first valid proof is accepted.",
+                technical_explanation: "An invitation is good for one node. The first valid proof \
+                                        spends it, whether or not the pairing is confirmed \
+                                        after that.",
                 recovery_action: "Create a new invitation for each node.",
             },
             NetworkCode::InvitationVoid => CodeEntry {
@@ -477,7 +674,8 @@ impl NetworkCode {
                 user_message: "The other node did not accept the pairing.",
                 technical_explanation: "Every refused pairing sends this one code, so that a \
                                         stranger cannot learn whether an invitation exists or why \
-                                        the attempt failed.",
+                                        the attempt failed. It is also sent when the person there \
+                                        rejects the pairing or does not confirm it in time.",
                 recovery_action: "Ask for a new ticket and try again.",
             },
             NetworkCode::AcceptInvalid => CodeEntry {
@@ -504,6 +702,48 @@ impl NetworkCode {
                                         transport proves the key of the other side. They must be \
                                         equal.",
                 recovery_action: "Ask the person for a new ticket and try again.",
+            },
+            NetworkCode::PairingRejected => CodeEntry {
+                code: self,
+                title: "Pairing rejected",
+                severity: Severity::Notice,
+                detection: "The person at the inviting node rejected the pairing that waited to be \
+                            confirmed.",
+                user_message: "You rejected the pairing. The other computer is not trusted.",
+                technical_explanation: "The invitation was spent when the other node proved that \
+                                        it had the ticket, so the ticket cannot be used again by \
+                                        anybody. The other node is told only that the pairing was \
+                                        refused.",
+                recovery_action: "If somebody else was meant to pair, create a new invitation and \
+                                  give them the new ticket. If you did not expect the node you \
+                                  rejected, somebody else has seen the ticket.",
+            },
+            NetworkCode::PairingUnconfirmed => CodeEntry {
+                code: self,
+                title: "Pairing not confirmed in time",
+                severity: Severity::Notice,
+                detection: "A pairing waited to be confirmed until the invitation expired, or for \
+                            ten minutes.",
+                user_message: "The pairing was not confirmed in time. Neither computer trusts the \
+                               other.",
+                technical_explanation: "The inviting node trusts nobody until its person has \
+                                        compared the six digits and confirmed. The invitation was \
+                                        spent when the pairing began to wait.",
+                recovery_action: "Create a new invitation, and confirm the pairing when both \
+                                  computers show the same six digits.",
+            },
+            NetworkCode::PairingUnknown => CodeEntry {
+                code: self,
+                title: "No pairing to confirm",
+                severity: Severity::Notice,
+                detection: "A pairing was to be confirmed or rejected, and none with this node \
+                            waits.",
+                user_message: "No pairing with this computer is waiting for you.",
+                technical_explanation: "A pairing waits in memory only. It ends when it is \
+                                        confirmed, rejected or out of time, and when this node \
+                                        stops or is switched off.",
+                recovery_action: "If the other computer is not in the list of trusted nodes, \
+                                  create a new invitation.",
             },
             NetworkCode::FrameEmpty => CodeEntry {
                 code: self,
@@ -676,6 +916,433 @@ impl NetworkCode {
                                         message with the same one would be lost.",
                 recovery_action: "No action is needed.",
             },
+            NetworkCode::ContentIdInvalid => CodeEntry {
+                code: self,
+                title: "Not a content identifier",
+                severity: Severity::Error,
+                detection: "The text is not the letter b and 53 lowercase base32 characters, or it \
+                            names a hash algorithm this version does not know.",
+                user_message: "This is not the identifier of stored content.",
+                technical_explanation: "A content identifier is one algorithm byte, which must be \
+                                        1 for SHA-256, and the 32 bytes of the hash. There is one \
+                                        spelling for each.",
+                recovery_action: "Copy the whole identifier again.",
+            },
+            NetworkCode::ManifestInvalid => CodeEntry {
+                code: self,
+                title: "Content list not valid",
+                severity: Severity::Error,
+                detection: "A file manifest or tree manifest is not of the expected form, has \
+                            another version or chunk size, does not add up, is not sorted, or is \
+                            above a limit.",
+                user_message: "The content is described in a way this version does not accept, so \
+                               it was not used.",
+                technical_explanation: "A manifest is parsed strictly and checked as a whole \
+                                        before anything in it is asked for.",
+                recovery_action: "Ask whoever published the content to publish it again with a \
+                                  current version.",
+            },
+            NetworkCode::FileTooLarge => CodeEntry {
+                code: self,
+                title: "File too large",
+                severity: Severity::Error,
+                detection: "A file to be published has more than 4096 chunks of 256 KiB, which is \
+                            1 GiB.",
+                user_message: "A file is too large to be published. Files can have up to 1 GiB.",
+                technical_explanation: "The list of the chunks of a file has to fit into one \
+                                        frame, which limits how many there can be.",
+                recovery_action: "Leave the file out, or split it into smaller ones.",
+            },
+            NetworkCode::ChunkMismatch => CodeEntry {
+                code: self,
+                title: "Wrong part of a file",
+                severity: Severity::Warning,
+                detection: "The hash or the length of a chunk differs from what the file manifest \
+                            says for its position.",
+                user_message: "A part of a file was not the right one, so it was not used.",
+                technical_explanation: "Every chunk is hashed before it is used. One that does not \
+                                        match is dropped.",
+                recovery_action: "No action is needed. The right part is asked for elsewhere.",
+            },
+            NetworkCode::FileIncomplete => CodeEntry {
+                code: self,
+                title: "File not complete",
+                severity: Severity::Error,
+                detection: "A file was asked for and at least one of its chunks has not arrived.",
+                user_message: "The file is not complete, so it was not given out.",
+                technical_explanation: "A file is handed over only when every chunk is there and \
+                                        verified.",
+                recovery_action: "Fetch the site again while a computer that has it can be \
+                                  reached.",
+            },
+            NetworkCode::BlobMissing => CodeEntry {
+                code: self,
+                title: "Content is missing",
+                severity: Severity::Error,
+                detection: "A blob that pinned content needs is not in the store, or failed its \
+                            check and counts as absent.",
+                user_message: "Part of the stored content is missing on this computer.",
+                technical_explanation: "Pinned content is reachable from its tree manifest through \
+                                        file manifests to chunks. One of them is absent.",
+                recovery_action: "Fetch the site again, or publish it again if it is your own.",
+            },
+            NetworkCode::BlobWrong => CodeEntry {
+                code: self,
+                title: "Wrong content received",
+                severity: Severity::Warning,
+                detection: "The hash of a received blob is not the identifier it was asked for by.",
+                user_message: "A computer sent wrong content. It was dropped and is asked for \
+                               elsewhere.",
+                technical_explanation: "Every blob is hashed before it is stored, so no source has \
+                                        to be trusted. Wrong blobs are counted against the node \
+                                        that sent them.",
+                recovery_action: "No action is needed. If the same computer does this often, its \
+                                  disk may be failing.",
+            },
+            NetworkCode::BlobUnavailable => CodeEntry {
+                code: self,
+                title: "Content not available",
+                severity: Severity::Warning,
+                detection: "A download made no progress for an hour, or nobody who was asked knows \
+                            the site.",
+                user_message: "The content could not be fetched, because no computer that has it \
+                               answered.",
+                technical_explanation: "Content is available only while at least one node that \
+                                        holds it is connected and lets this one fetch it.",
+                recovery_action: "Try again later, or ask the publisher to keep copies on more \
+                                  computers.",
+            },
+            NetworkCode::BlobTooLarge => CodeEntry {
+                code: self,
+                title: "Content part too large",
+                severity: Severity::Error,
+                detection: "A blob of more than 1 MiB was to be stored.",
+                user_message: "The content could not be stored, because one part of it is too \
+                               large.",
+                technical_explanation: "Every blob travels in one frame, whose limit is 1 MiB.",
+                recovery_action: "Publish fewer files in one site.",
+            },
+            NetworkCode::SiteIdInvalid => CodeEntry {
+                code: self,
+                title: "Not a site identifier",
+                severity: Severity::Error,
+                detection: "The text is not the letter s and 52 lowercase base32 characters that \
+                            stand for 32 bytes.",
+                user_message: "This is not the identifier of a site, and no site here has this \
+                               name.",
+                technical_explanation: "A site identifier is the Ed25519 public key of the site. \
+                                        There is one spelling for each key.",
+                recovery_action: "Copy the whole identifier again, or use a name from the list of \
+                                  sites.",
+            },
+            NetworkCode::SiteKeyMissing => CodeEntry {
+                code: self,
+                title: "No key for this site",
+                severity: Severity::Notice,
+                detection: "There is no key file for the site in the state directory.",
+                user_message: "This computer cannot publish this site, because it does not have \
+                               the key of the site.",
+                technical_explanation: "Only the holder of the secret key of a site can sign a new \
+                                        version of it.",
+                recovery_action: "Publish on the computer where the site was created, or bring its \
+                                  key here with \"tur-network site key import\".",
+            },
+            NetworkCode::SiteKeyExists => CodeEntry {
+                code: self,
+                title: "Site key already exists",
+                severity: Severity::Notice,
+                detection: "A key was to be written and its file exists.",
+                user_message: "The key file is there already. It was kept.",
+                technical_explanation: "The key file is created with an exclusive open, so an \
+                                        existing key is never replaced.",
+                recovery_action: "No action is needed. To write the key elsewhere, choose another \
+                                  file.",
+            },
+            NetworkCode::SiteKeyPermissions => CodeEntry {
+                code: self,
+                title: "Site key is not private",
+                severity: Severity::Error,
+                detection: "The mode of the key file grants any access to its group or to other \
+                            users.",
+                user_message: "The key of the site was not used, because other users of this \
+                               computer can open its file.",
+                technical_explanation: "Whoever reads the secret key of a site can publish in its \
+                                        name for ever. The mode is not corrected silently, because \
+                                        the key may already have been read.",
+                recovery_action: "If nobody else uses this computer, allow only yourself to open \
+                                  the file. If somebody may have read it, create a new site.",
+            },
+            NetworkCode::SiteKeyFormat => CodeEntry {
+                code: self,
+                title: "Site key not understood",
+                severity: Severity::Error,
+                detection: "The key file is not of the expected form, names another kind or \
+                            version, or holds the key of another site than its name says.",
+                user_message: "The key file of the site could not be understood.",
+                technical_explanation: "The key file must be a JSON object with schema_version 1, \
+                                        kind tur-network-site-key and a seed, and nothing else.",
+                recovery_action: "Restore the file from a backup.",
+            },
+            NetworkCode::SiteKeySeed => CodeEntry {
+                code: self,
+                title: "Site key is damaged",
+                severity: Severity::Error,
+                detection: "The seed in the key file is not exactly 64 lowercase hexadecimal \
+                            digits.",
+                user_message: "The key file of the site is damaged.",
+                technical_explanation: "The seed must decode to 32 bytes. Nothing is guessed or \
+                                        shortened, because another seed would be another site.",
+                recovery_action: "Restore the file from a backup.",
+            },
+            NetworkCode::SiteRecordInvalid => CodeEntry {
+                code: self,
+                title: "Site record not valid",
+                severity: Severity::Error,
+                detection: "A site record or withdrawal was signed by another key than that of its \
+                            site, has the number zero, a title that is not usable, or a wrong link \
+                            to the version before.",
+                user_message: "A version of a site was refused, because its signed record is not \
+                               valid.",
+                technical_explanation: "A record counts only if the site itself signed it and \
+                                        every field is within its limits.",
+                recovery_action: "No action is needed. The version that was here before stays in \
+                                  use.",
+            },
+            NetworkCode::SiteRecordFuture => CodeEntry {
+                code: self,
+                title: "Site record has a wrong time",
+                severity: Severity::Warning,
+                detection: "A record or withdrawal is dated more than ten minutes after the clock \
+                            of this computer.",
+                user_message: "A version of a site was refused, because it is dated in the future.",
+                technical_explanation: "Clocks differ a little, so ten minutes are allowed.",
+                recovery_action: "Check the date and time of this computer. If they are right, the \
+                                  clock of the publisher is wrong.",
+            },
+            NetworkCode::SiteRecordOld => CodeEntry {
+                code: self,
+                title: "Not a newer version",
+                severity: Severity::Notice,
+                detection: "The number of a record is not above that of the record held for the \
+                            site.",
+                user_message: "This version of the site is not newer than the one on this \
+                               computer, so nothing was changed.",
+                technical_explanation: "A record replaces another only if its number is higher, so \
+                                        nobody can bring back an old version.",
+                recovery_action: "No action is needed.",
+            },
+            NetworkCode::SiteEquivocation => CodeEntry {
+                code: self,
+                title: "Two versions with one number",
+                severity: Severity::Warning,
+                detection: "A valid record has the same number as one that is held and is a \
+                            different statement.",
+                user_message: "The publisher of a site signed two different versions as the same \
+                               one. The first is kept.",
+                technical_explanation: "Honest publishing gives each version a new number. Two \
+                                        statements with one number mean that the key is used in \
+                                        two places, or that the publisher shows different people \
+                                        different content.",
+                recovery_action: "Ask the publisher which version is right. Nothing is changed \
+                                  until a version with a higher number continues the one that is \
+                                  here.",
+            },
+            NetworkCode::SiteWithdrawn => CodeEntry {
+                code: self,
+                title: "Site was withdrawn",
+                severity: Severity::Notice,
+                detection: "The number of a record is within a withdrawal the site has signed.",
+                user_message: "The publisher has withdrawn this version of the site.",
+                technical_explanation: "A withdrawal is remembered, so a withdrawn record is not \
+                                        accepted when somebody sends it again. A withdrawn version \
+                                        is not given to other nodes, and copies kept for others \
+                                        are deleted. A copy that you fetched or imported yourself \
+                                        stays.",
+                recovery_action: "No action is needed. A later version is accepted if the \
+                                  publisher makes one. To delete a copy of your own, use site \
+                                  unpin.",
+            },
+            NetworkCode::SiteChainBroken => CodeEntry {
+                code: self,
+                title: "Site history does not fit",
+                severity: Severity::Warning,
+                detection: "A record names another previous record than the one that is held with \
+                            the number before it.",
+                user_message: "A version of a site was refused, because it does not continue the \
+                               history that is here.",
+                technical_explanation: "Each record names the one before it, which makes the \
+                                        history a chain that anyone can check.",
+                recovery_action: "Ask the publisher whether the site is published from two places.",
+            },
+            NetworkCode::SiteUnknown => CodeEntry {
+                code: self,
+                title: "Site not known",
+                severity: Severity::Notice,
+                detection: "A request names a site of which this computer holds no version.",
+                user_message: "This computer has no version of this site.",
+                technical_explanation: "Only sites that were created, published, fetched or \
+                                        imported here are known.",
+                recovery_action: "Fetch or import the site first.",
+            },
+            NetworkCode::SiteNameInvalid => CodeEntry {
+                code: self,
+                title: "Name not accepted",
+                severity: Severity::Error,
+                detection: "The name is empty, longer than 63 characters, or has a character other \
+                            than a-z, 0-9 and the hyphen.",
+                user_message: "This name cannot be used for a site.",
+                technical_explanation: "Names of sites are kept on this computer only and are used \
+                                        on the command line.",
+                recovery_action: "Choose a name of lowercase letters, digits and hyphens.",
+            },
+            NetworkCode::SiteNameTaken => CodeEntry {
+                code: self,
+                title: "Name already in use",
+                severity: Severity::Notice,
+                detection: "The name stands for a different site in the list of this computer.",
+                user_message: "This name is used for another site already. It was not changed.",
+                technical_explanation: "A name stands for one site. It is never moved silently, \
+                                        because a person relies on it.",
+                recovery_action: "Choose another name.",
+            },
+            NetworkCode::SitePathInvalid => CodeEntry {
+                code: self,
+                title: "File name not accepted",
+                severity: Severity::Error,
+                detection: "A path is absolute, has an empty, dot or dot-dot part, a backslash, a \
+                            control character or a part above 255 bytes, is above 1024 bytes, is \
+                            not UTF-8, or is a symbolic link or other special file.",
+                user_message: "A file cannot be published under its name. Nothing was published.",
+                technical_explanation: "Paths are kept to a form that means the same on every \
+                                        computer. Symbolic links are refused, because they can \
+                                        lead out of the directory.",
+                recovery_action: "Rename or remove the file named below, then publish again.",
+            },
+            NetworkCode::SiteTooLarge => CodeEntry {
+                code: self,
+                title: "Site too large",
+                severity: Severity::Error,
+                detection: "A site has more than 4096 files, or a list of files above 1 MiB, or \
+                            more than 16 GiB of content.",
+                user_message: "The site is too large for this version.",
+                technical_explanation: "The list of the files of a site has to fit into one frame.",
+                recovery_action: "Publish fewer files, or divide them among several sites.",
+            },
+            NetworkCode::SiteFileUnknown => CodeEntry {
+                code: self,
+                title: "No such file in the site",
+                severity: Severity::Notice,
+                detection: "The path is not in the tree manifest of the version that is here.",
+                user_message: "The site has no file with this path.",
+                technical_explanation: "Paths are compared exactly, and there is no default file \
+                                        for a directory.",
+                recovery_action: "Look at the list of files of the site and choose one of them.",
+            },
+            NetworkCode::SitePackageInvalid => CodeEntry {
+                code: self,
+                title: "Site package not usable",
+                severity: Severity::Error,
+                detection: "The package has no usable site.json, or a signature, the history or a \
+                            blob in it does not verify.",
+                user_message: "The site package could not be used. Nothing was taken from it.",
+                technical_explanation: "Every signature, the history and every blob are verified \
+                                        before anything is accepted.",
+                recovery_action: "Copy the package again from its source, or ask for a new one.",
+            },
+            NetworkCode::SiteSourceUnreadable => CodeEntry {
+                code: self,
+                title: "Files could not be read",
+                severity: Severity::Error,
+                detection: "The operating system reported an error for the directory to publish, \
+                            or the directory for a package is not empty.",
+                user_message: "The files could not be read, or the directory cannot be used for \
+                               this.",
+                technical_explanation: "Publishing reads every file below the directory. A package \
+                                        is written to a new or empty directory only, so that \
+                                        nothing is mixed or replaced.",
+                recovery_action: "Check the path and that the files belong to you, then try again.",
+            },
+            NetworkCode::HostingOff => CodeEntry {
+                code: self,
+                title: "Hosting not allowed",
+                severity: Severity::Notice,
+                detection: "Another node offered content and hosting is switched off, or the node \
+                            lacks the ability blob-store.",
+                user_message: "A computer asked to store content here and was refused.",
+                technical_explanation: "This computer stores nothing for others until a person \
+                                        switches hosting on, sets a limit, and allows the other \
+                                        node to store.",
+                recovery_action: "No action is needed. Switch hosting on only if you want to store \
+                                  content for others.",
+            },
+            NetworkCode::QuotaExceeded => CodeEntry {
+                code: self,
+                title: "No space for hosted content",
+                severity: Severity::Notice,
+                detection: "The content offered, or found while fetching it, is above what is left \
+                            of the limit for one node or for all, or above what was offered.",
+                user_message: "Content of another computer was not stored, because it needs more \
+                               space than you allow.",
+                technical_explanation: "The limits count every blob once for each node. Space that \
+                                        was promised to a download that is not finished counts as \
+                                        used.",
+                recovery_action: "Raise the limits for hosted content if you want to store it.",
+            },
+            NetworkCode::HostRefused => CodeEntry {
+                code: self,
+                title: "Copy was refused",
+                severity: Severity::Notice,
+                detection: "A node that was asked to keep a copy refused or gave up.",
+                user_message: "A computer refused to keep a copy of your site. Another one is \
+                               asked.",
+                technical_explanation: "The other node says only that it refuses. Why is visible \
+                                        on that computer.",
+                recovery_action: "Ask its owner to allow it, or pair with another computer that \
+                                  hosts content.",
+            },
+            NetworkCode::AuditFailed => CodeEntry {
+                code: self,
+                title: "Host did not pass an audit",
+                severity: Severity::Warning,
+                detection: "In an audit a host answered a challenge with a wrong digest or said \
+                            that a blob is missing, or it did not answer all challenges within a \
+                            minute.",
+                user_message: "A computer that keeps a copy of your site could not show that it \
+                               can read all of it.",
+                technical_explanation: "A host is asked for the hash of a random number and a \
+                                        blob, for up to eight random blobs in one audit. It can \
+                                        answer only if it can read them at that moment. After \
+                                        three failed audits in a row another host is asked for a \
+                                        copy.",
+                recovery_action: "No action is needed while enough other hosts answer. If this \
+                                  goes on, ask the owner of that computer.",
+            },
+            NetworkCode::GoalInvalid => CodeEntry {
+                code: self,
+                title: "Number of copies not accepted",
+                severity: Severity::Error,
+                detection: "More than 32 copies were asked for, or copies of a site that is not \
+                            published here.",
+                user_message: "The number of copies was not changed.",
+                technical_explanation: "Copies are asked for only for sites this computer \
+                                        publishes.",
+                recovery_action: "Choose a number up to 32 for a site that is published here.",
+            },
+            NetworkCode::UpdateNeedsRoom => CodeEntry {
+                code: self,
+                title: "No space for a new version",
+                severity: Severity::Notice,
+                detection: "What a new version of a hosted site adds to the old one is above what \
+                            is left of the limits, or above what was offered.",
+                user_message: "A new version of a site you host for another computer was not \
+                               stored, because it needs more space than you allow. The old version \
+                               was kept.",
+                technical_explanation: "The old version stays complete until the new one is, so \
+                                        for a while both are here. Only what they do not share \
+                                        counts twice.",
+                recovery_action: "Raise the limits for hosted content by the size of the site, at \
+                                  least until the new version is here.",
+            },
         }
     }
 
@@ -753,9 +1420,11 @@ mod tests {
         for code in NetworkCode::all() {
             let text = code.as_str();
             assert!(texts.insert(text), "{text} is used twice");
-            let known = ["NODE", "PEER", "PAIR", "WIRE", "MSG"]
-                .iter()
-                .any(|topic| text.starts_with(&format!("TUR-NETWORK-{topic}-")));
+            let known = [
+                "NODE", "PEER", "PAIR", "WIRE", "MSG", "BLOB", "SITE", "HOST",
+            ]
+            .iter()
+            .any(|topic| text.starts_with(&format!("TUR-NETWORK-{topic}-")));
             assert!(known, "{text}");
         }
     }

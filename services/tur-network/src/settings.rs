@@ -6,6 +6,13 @@
 //! contacts any other machine until the person switches participation on, and
 //! no relay or bootstrap server is built in.** The list of relays is empty
 //! until the person puts one in it.
+//!
+//! In the same way a node **stores nothing for others** until the person
+//! switches hosting on, sets both limits above zero, and gives another node
+//! the ability `blob-store`.
+//!
+//! What a trusted node of another person may ask of this one is limited from
+//! the start ([`crate::budget`]). The limits can be changed and not removed.
 
 use std::path::Path;
 
@@ -23,9 +30,26 @@ pub const SETTINGS_FILE: &str = "settings.json";
 pub const MAX_PEERS_LIMIT: u32 = 1024;
 
 const DEFAULT_MAX_PEERS: u32 = 64;
+const DEFAULT_PEER_MESSAGES: u32 = 120;
+const DEFAULT_PEER_STREAMS: u32 = 4;
+const DEFAULT_PEER_BLOB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const DEFAULT_PEER_QUESTIONS: u32 = 1200;
 
 /// The names of the settings, as [`Settings::set`] takes them.
-pub const SETTING_NAMES: [&str; 5] = ["enabled", "listen", "lan_discovery", "relays", "max_peers"];
+pub const SETTING_NAMES: [&str; 12] = [
+    "enabled",
+    "listen",
+    "lan_discovery",
+    "relays",
+    "max_peers",
+    "hosting_enabled",
+    "hosting_quota_bytes",
+    "hosting_quota_per_peer_bytes",
+    "peer_messages_per_minute",
+    "peer_streams_per_protocol",
+    "peer_blob_bytes_per_hour",
+    "peer_site_questions_per_minute",
+];
 
 /// The settings. A property that is absent from the file has its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,10 +75,53 @@ pub struct Settings {
     /// How many nodes can be trusted at the same time.
     #[serde(default = "default_max_peers")]
     pub max_peers: u32,
+    /// Whether sites are kept here for other nodes. Off by default.
+    #[serde(default)]
+    pub hosting_enabled: bool,
+    /// How many bytes all other nodes together may have kept here. Zero by
+    /// default.
+    #[serde(default)]
+    pub hosting_quota_bytes: u64,
+    /// How many bytes one other node may have kept here. Zero by default.
+    #[serde(default)]
+    pub hosting_quota_per_peer_bytes: u64,
+    /// How many messages one node of another person may send in a minute.
+    #[serde(default = "default_peer_messages")]
+    pub peer_messages_per_minute: u32,
+    /// How many streams of one protocol such a node may have open at once.
+    #[serde(default = "default_peer_streams")]
+    pub peer_streams_per_protocol: u32,
+    /// How many bytes of blobs such a node may fetch from here in an hour. No
+    /// blob larger than this is ever served; the largest there are have
+    /// [`crate::content::MAX_BLOB`] bytes.
+    #[serde(default = "default_peer_blob_bytes")]
+    pub peer_blob_bytes_per_hour: u64,
+    /// How many requests about sites and hosting such a node may make in a
+    /// minute. A publisher audits a host at most once a second, with
+    /// [`crate::hosting::AUDIT_BLOBS`] requests, so with less than 480 one
+    /// that has many sites here may fail to finish its audits.
+    #[serde(default = "default_peer_questions")]
+    pub peer_site_questions_per_minute: u32,
 }
 
 fn default_max_peers() -> u32 {
     DEFAULT_MAX_PEERS
+}
+
+fn default_peer_messages() -> u32 {
+    DEFAULT_PEER_MESSAGES
+}
+
+fn default_peer_streams() -> u32 {
+    DEFAULT_PEER_STREAMS
+}
+
+fn default_peer_blob_bytes() -> u64 {
+    DEFAULT_PEER_BLOB_BYTES
+}
+
+fn default_peer_questions() -> u32 {
+    DEFAULT_PEER_QUESTIONS
 }
 
 impl Default for Settings {
@@ -66,6 +133,13 @@ impl Default for Settings {
             lan_discovery: false,
             relays: Vec::new(),
             max_peers: DEFAULT_MAX_PEERS,
+            hosting_enabled: false,
+            hosting_quota_bytes: 0,
+            hosting_quota_per_peer_bytes: 0,
+            peer_messages_per_minute: DEFAULT_PEER_MESSAGES,
+            peer_streams_per_protocol: DEFAULT_PEER_STREAMS,
+            peer_blob_bytes_per_hour: DEFAULT_PEER_BLOB_BYTES,
+            peer_site_questions_per_minute: DEFAULT_PEER_QUESTIONS,
         }
     }
 }
@@ -74,7 +148,7 @@ impl Settings {
     /// Changes one setting by its name.
     ///
     /// Switches take `true` or `false`; `relays` takes addresses separated by
-    /// commas, or an empty text for none; `max_peers` takes a number.
+    /// commas, or an empty text for none; the others take a number.
     ///
     /// # Errors
     ///
@@ -93,10 +167,23 @@ impl Settings {
                     .map(str::to_owned)
                     .collect();
             }
-            "max_peers" => {
-                changed.max_peers = value
-                    .parse::<u32>()
-                    .map_err(|_| invalid("max_peers takes a number"))?;
+            "max_peers" => changed.max_peers = number(name, value)?,
+            "hosting_enabled" => changed.hosting_enabled = switch(name, value)?,
+            "hosting_quota_bytes" => changed.hosting_quota_bytes = bytes(name, value)?,
+            "hosting_quota_per_peer_bytes" => {
+                changed.hosting_quota_per_peer_bytes = bytes(name, value)?;
+            }
+            "peer_messages_per_minute" => {
+                changed.peer_messages_per_minute = number(name, value)?;
+            }
+            "peer_streams_per_protocol" => {
+                changed.peer_streams_per_protocol = number(name, value)?;
+            }
+            "peer_blob_bytes_per_hour" => {
+                changed.peer_blob_bytes_per_hour = bytes(name, value)?;
+            }
+            "peer_site_questions_per_minute" => {
+                changed.peer_site_questions_per_minute = number(name, value)?;
             }
             _ => {
                 return Err(invalid(&format!(
@@ -126,6 +213,15 @@ impl Settings {
         }
         if !self.relays.iter().all(|relay| is_relay_url(relay)) {
             return Err(invalid("the address of a relay is not usable"));
+        }
+        // Without a limit of at least one a trusted node could do nothing, and
+        // that is what its abilities are for.
+        if self.peer_messages_per_minute == 0
+            || self.peer_streams_per_protocol == 0
+            || self.peer_blob_bytes_per_hour == 0
+            || self.peer_site_questions_per_minute == 0
+        {
+            return Err(invalid("the limits for other nodes are at least 1"));
         }
         Ok(())
     }
@@ -188,6 +284,18 @@ fn switch(name: &str, value: &str) -> Result<bool, NetworkError> {
     }
 }
 
+fn number(name: &str, value: &str) -> Result<u32, NetworkError> {
+    value
+        .parse::<u32>()
+        .map_err(|_| invalid(&format!("{name} takes a number")))
+}
+
+fn bytes(name: &str, value: &str) -> Result<u64, NetworkError> {
+    value
+        .parse::<u64>()
+        .map_err(|_| invalid(&format!("{name} takes a number of bytes")))
+}
+
 fn invalid(detail: &str) -> NetworkError {
     NetworkError::new(NetworkCode::SettingInvalid, detail)
 }
@@ -205,6 +313,9 @@ mod tests {
         assert!(!settings.lan_discovery);
         assert!(settings.relays.is_empty());
         assert_eq!(settings.max_peers, 64);
+        assert!(!settings.hosting_enabled);
+        assert_eq!(settings.hosting_quota_bytes, 0);
+        assert_eq!(settings.hosting_quota_per_peer_bytes, 0);
         assert_eq!(settings.validate(), Ok(()));
         // And the same for a file that says nothing.
         let read = Settings::from_json("{\"schema_version\":1}");
@@ -221,6 +332,19 @@ mod tests {
             .set("relays", "https://a.example, https://b.example")
             .expect("set");
         settings.set("max_peers", "3").expect("set");
+        settings.set("hosting_enabled", "true").expect("set");
+        settings.set("hosting_quota_bytes", "2000").expect("set");
+        settings
+            .set("hosting_quota_per_peer_bytes", "1000")
+            .expect("set");
+        for (name, value) in [
+            ("peer_messages_per_minute", "4"),
+            ("peer_streams_per_protocol", "5"),
+            ("peer_blob_bytes_per_hour", "6"),
+            ("peer_site_questions_per_minute", "7"),
+        ] {
+            settings.set(name, value).expect("set");
+        }
         let expected = Settings {
             schema_version: 1,
             enabled: true,
@@ -231,6 +355,13 @@ mod tests {
                 "https://b.example".to_owned(),
             ],
             max_peers: 3,
+            hosting_enabled: true,
+            hosting_quota_bytes: 2000,
+            hosting_quota_per_peer_bytes: 1000,
+            peer_messages_per_minute: 4,
+            peer_streams_per_protocol: 5,
+            peer_blob_bytes_per_hour: 6,
+            peer_site_questions_per_minute: 7,
         };
         assert_eq!(settings, expected);
         settings.set("relays", "").expect("set");
@@ -238,6 +369,20 @@ mod tests {
         for name in SETTING_NAMES {
             assert!(settings.set(name, "no such value").is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_file_from_before_there_was_hosting_is_read() {
+        let text = "{\"schema_version\":1,\"enabled\":true,\"listen\":true,\
+                    \"lan_discovery\":false,\"relays\":[\"https://a.example\"],\"max_peers\":7}";
+        let expected = Settings {
+            enabled: true,
+            listen: true,
+            relays: vec!["https://a.example".to_owned()],
+            max_peers: 7,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_json(text), Ok(expected));
     }
 
     #[test]
@@ -249,6 +394,12 @@ mod tests {
             ("max_peers", "1025"),
             ("max_peers", "-1"),
             ("relays", "relay"),
+            ("hosting_quota_bytes", "10 GB"),
+            ("hosting_quota_per_peer_bytes", "-1"),
+            ("peer_messages_per_minute", "0"),
+            ("peer_streams_per_protocol", "0"),
+            ("peer_blob_bytes_per_hour", "0"),
+            ("peer_site_questions_per_minute", "0"),
             ("other", "true"),
         ] {
             let error = settings.set(name, value).expect_err("refused");
