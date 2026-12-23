@@ -339,7 +339,8 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
     esp = {"index": 1, "part_guid": "00000000-0000-4000-8000-0000000000e5", "first_lba": 2048, "sectors": 204800}
     tur = ex.write_tur_entry(tur_vars, esp)
     native = {k: v for k, v in install.items() if k != "cdroms"}
-    native.update(vars=str(tur_vars), disk={k: v for k, v in install["disk"].items() if k != "bootindex"})
+    # With the second serial port of the resume matrix (report 5.30): does this QEMU take it?
+    native.update(vars=str(tur_vars), second_channel=True, disk={k: v for k, v in install["disk"].items() if k != "bootindex"})
     machines.append(("pc-tur-entry", native, "tpm-pc"))
     # Arm A's mechanism (report 5.19): BootNext, written into a blank copy of the template (no BootOrder: the
     # case that stopped run 48646976259) with one entry outside any BootOrder, read back, and the guest's machine
@@ -440,6 +441,41 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
     return record
 
 
+def check_powershell(work: pathlib.Path) -> dict:
+    """The agent and every script sent to it, read by PowerShell's own parser (nothing is run). A mistake in the agent
+    would otherwise show only as a Windows that never answers, half an hour into the run. PowerShell 7 reads a little
+    more than Windows PowerShell 5.1 does, so this finds mistakes and does not prove their absence. A runner without
+    `pwsh` is reported and does not fail."""
+    if shutil.which("pwsh") is None:
+        return {"ok": True, "not_checked": "no pwsh on this runner"}
+    import guestscripts
+    folder = work / "vm" / "preflight-ps"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    shutil.copyfile(ex.HERE / "guest" / "agent.ps1", folder / "agent.ps1")
+    for name, value in vars(guestscripts).items():
+        if name.isupper() and isinstance(value, str):
+            (folder / f"{name}.ps1").write_text(value)
+    (folder / "check.ps1").write_text(PARSE_ALL)
+    done = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(folder / "check.ps1"), str(folder)],
+                          capture_output=True, text=True, timeout=120)
+    files = len(list(folder.glob("*.ps1")))
+    shutil.rmtree(folder, ignore_errors=True)
+    return {"ok": done.returncode == 0, "files": files, "said": (done.stdout + done.stderr).strip()[-1200:]}
+
+
+PARSE_ALL = r"""param([string]$folder)
+$bad = 0
+foreach ($file in Get-ChildItem $folder -Filter *.ps1) {
+    $tokens = $null; $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+    foreach ($e in $errors) { $bad++; "$($file.Name) line $($e.Extent.StartLineNumber): $($e.Message)" }
+}
+"$bad mistake(s)"
+exit [Math]::Min(1, $bad)
+"""
+
+
 def check_heartbeat(work: pathlib.Path, out: pathlib.Path, env: dict) -> dict:
     """One heartbeat line now (creates the check run) and the host monitor's first sample. Never fails the job."""
     state = ex.load_state(work / "vm")
@@ -474,7 +510,7 @@ def main() -> int:
     os.environ.pop("GITHUB_TOKEN", None)
     phases = [n.strip() for n in args.phases.split(",") if n.strip()] or ALL
     checks = {"kvm": check_kvm(), "firmware": check_firmware(), "memory": check_memory(), "tools": check_tools(),
-              "disk": check_disk(work, phases), "tpm": check_tpm(work, out), "qemu": check_qemu(work, out),
+              "disk": check_disk(work, phases), "powershell": check_powershell(work), "tpm": check_tpm(work, out), "qemu": check_qemu(work, out),
               "heartbeat": check_heartbeat(work, out, env)}
     failed = [name for name, value in checks.items() if not value.get("ok")]
     (out / "preflight.json").write_text(json.dumps({"failed": failed, "checks": checks}, indent=1) + "\n")

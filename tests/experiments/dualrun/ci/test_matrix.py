@@ -32,6 +32,106 @@ def rows(tur: str, windows: str) -> list[dict]:
             for n, c in enumerate(text, start=1)]
 
 
+def saved(order: str, fast: str, hibernation: str, **more) -> list[dict]:
+    """Attempts with their two power-ons: one letter each; '-' for a power-on that did not take place."""
+    name = {"R": RESUMED, "F": FRESH, "S": STALLED, "x": "not done: a reason", "r": RESUMED + ": the agent silent"}
+    return [dict({"attempt": n, "order": order, "outcome": name.get(h, "Fast Startup resume failed: x"), "agent": "silent" if h == "r" else "answered",
+                  "power_ons": [{"from": k, "outcome": name[c], "agent": "silent" if c == "r" else "answered"}
+                                for k, c in ((matrix.FROM_FAST, f), (matrix.FROM_HIBERNATION, h)) if c != "-"]}, **more)
+            for n, (f, h) in enumerate(zip(fast, hibernation), start=1)]
+
+
+class Report530(unittest.TestCase):
+    AT = staticmethod(lambda h, m, s=0: f"2026-12-23T{h:02d}:{m:02d}:{s:02d}.5000000Z")
+
+    def test_every_power_on_is_counted_once(self):
+        # Run 51242775389 by these rules: 15 of TUR's counted with two failures, 16 of Windows' with none.
+        done = matrix.pooled(saved(TUR, "RRRRRRRS", "RRRRSrR-") + saved(WINDOWS, "R" * 8, "RRRrRRRR"), 16, matrix.FAST)
+        self.assertEqual([(done["counts"][o]["measured"], done["counts"][o]["not resumed"]) for o in (TUR, WINDOWS)], [(15, 2), (16, 0)])
+        self.assertEqual((done["verdict"], done["fisher"]["one_sided"], done["needed_per_order"]), ("undetermined", 0.22581, 12))
+        self.assertEqual(done["agent_silent"], {TUR: 1, WINDOWS: 1})
+        self.assertEqual(done["by_kind"][matrix.FROM_FAST][TUR][STALLED], 1)
+        self.assertEqual(matrix.pooled(saved(TUR, "-" * 8, "R" * 8), 16, matrix.COLD)["needed_per_order"], 6)
+        self.assertEqual(matrix.pooled(saved(TUR, "RRRRRRxx", "RRRRRxxx") + saved(WINDOWS, "R" * 8, "R" * 8), 16, matrix.FAST)["verdict"],
+                         "not enough")
+
+    def test_the_thresholds_of_the_report(self):
+        least = lambda n, other: next(a for a in range(n + 1) if matrix.fisher(a, n - a, other, n - other)["one_sided"] <= matrix.ALPHA)
+        self.assertEqual([least(16, w) for w in range(5)], [5, 6, 8, 9, 10])
+        self.assertEqual([least(8, w) for w in range(3)], [4, 6, 7])
+        self.assertAlmostEqual(matrix.fisher(4, 12, 0, 16)["one_sided"], 0.0506, 4)
+        self.assertAlmostEqual(matrix.rate_below(32), 0.0894, 4)
+
+    def test_the_question_of_the_stop_errors(self):
+        crash = [{"after": matrix.FROM_HIBERNATION}]
+        def table(tur, windows, silent=0):
+            rows_ = [dict(r, stop_errors=crash if n < k else None) for o, k, m in ((TUR, *tur), (WINDOWS, *windows))
+                     for n, r in enumerate(saved(o, "R" * m, "R" * m))]
+            return matrix.stop_error_reading(rows_ + saved(WINDOWS, "R" * silent, "r" * silent, stop_errors=crash), 16)
+        self.assertEqual(table((1, 5), (5, 7))["verdict"], "not enough")
+        self.assertEqual(table((1, 8), (6, 8))["verdict"], "more with Windows' entry first")
+        self.assertEqual(table((1, 8), (5, 8))["verdict"], "undetermined")
+        self.assertEqual(table((6, 8), (1, 8))["verdict"], "more with TUR's entry first")
+        self.assertEqual(table((0, 8), (0, 8))["verdict"], "none")
+        self.assertEqual(table((0, 8), (0, 6), silent=2)["table"][WINDOWS], {"stop error": 0, "resumed and answered": 6})
+        elsewhere = saved(TUR, "R" * 8, "R" * 8, stop_errors=[{"after": matrix.FROM_FAST}]) + saved(WINDOWS, "R" * 8, "R" * 8)
+        self.assertEqual((matrix.stop_error_reading(elsewhere, 16)["verdict"],
+                          matrix.stop_error_reading(elsewhere, 16)["not_after_a_resume_from_hibernation"]), ("none", 8))
+
+    def test_stop_errors_as_windows_logs_them(self):
+        code = "0x0000003b (0x00000000c0000096, 0xfffff806820c7f61, 0xfffff80614551900, 0x0000000000000000)"
+        seen: set = set()
+        # Attempts 6 and 7 of run 51242775389: 297 s apart, two crashes, each with its Kernel-Power 41.
+        first = {"bugchecks": {"t": self.AT(4, 52, 12), "bugcheck": code, "report": "a"},
+                 "power": [{"t": self.AT(4, 51, 50), "code": "59", "parameters": ["3221225622"]}, {"t": self.AT(4, 40), "code": "0"}]}
+        new = matrix.new_stop_errors(first, seen, parse_utc)
+        self.assertEqual([(c["code"], len(c["parameters"]), c["module"], c["module_from"]) for c in new],
+                         [("0x0000003b", 4, None, "Windows logged no module")])
+        second = {"bugchecks": [first["bugchecks"], {"t": self.AT(4, 57, 9), "bugcheck": code, "report": "b"}],
+                  "reports": [{"t": self.AT(4, 58), "bucket": "0x3B_c0000096_storport!Some::Thing+0x1f", "signature": ["3b"]}]}
+        new = matrix.new_stop_errors(second, seen, parse_utc)
+        self.assertEqual([(c["report"], c["module"], c["offset"]) for c in new], [("b", "storport", "0x1f")])
+        self.assertEqual(matrix.new_stop_errors(second, seen, parse_utc), [])
+        # The dump failed: only a 41 with a code; its BugCheck record coming later is the same crash.
+        late = {"power": {"t": self.AT(5, 0), "code": "59", "parameters": ["3221225622", "1", "2", "3"]}}
+        self.assertEqual(matrix.new_stop_errors(late, seen, parse_utc)[0]["parameters"][0], "0x00000000c0000096")
+        self.assertEqual(matrix.new_stop_errors({"bugchecks": [{"t": self.AT(5, 0, 25), "bugcheck": code}]}, seen, parse_utc), [])
+        self.assertEqual(matrix.new_stop_errors({}, seen, parse_utc), [])
+        self.assertIn("module: not logged", matrix.said_of([dict(code="0x1", parameters=[], after="hibernation", module=None)]))
+
+    def test_a_silent_power_on_by_windows_own_log(self):
+        boot = lambda t, kind: {"t": t, "p": "Kernel-Boot", "id": 27, "m": f"The boot type was {kind}."}
+        start = lambda t: {"t": t, "p": "Kernel-General", "id": 12, "m": "The operating system started"}
+        mark, now = parse_utc(self.AT(4, 59, 35)), parse_utc(self.AT(5, 6))
+        judge = lambda *e, kind="0x2": matrix.by_windows_log(list(e), mark, now, parse_utc, kind)[0]
+        old, own = boot(self.AT(4, 59, 14), "0x1"), [start(self.AT(5, 5, 31)), boot(self.AT(5, 5, 34), "0x0")]
+        self.assertEqual(judge(old, boot(self.AT(5, 0, 22), "0x2"), *own), RESUMED)            # attempt 8
+        self.assertIsNone(judge(old, *own))                                                    # attempt 9: its own only
+        self.assertEqual(judge(old, start(self.AT(5, 0, 20)), boot(self.AT(5, 0, 22), "0x0"), *own), FRESH)
+        self.assertIsNone(judge(old, start(self.AT(5, 0, 1)), boot(self.AT(5, 0, 22), "0x2"), *own))
+        self.assertIsNone(judge(old, boot(self.AT(5, 0, 22), "0x1"), *own))                    # not the type asked for
+        self.assertEqual(judge(boot(self.AT(5, 0, 22), "0x1"), *own, kind="0x1"), RESUMED)
+        self.assertEqual(judge(boot(self.AT(5, 0, 22), "0x2"), boot(self.AT(5, 2), "0x0"), *own), RESUMED)   # crashed since
+        self.assertIsNone(matrix.by_windows_log([], None, now, parse_utc, "0x2")[0])
+
+    def test_a_windows_that_restarted_itself_after_a_resume_had_resumed(self):
+        before = {"boot": self.AT(4, 0), "now": self.AT(5, 0)}
+        after = {"boot": self.AT(5, 3), "now": self.AT(5, 5), "boot_types": [{"t": self.AT(5, 3), "type": "0x0"}, {"t": self.AT(5, 1), "type": "0x2"}]}
+        self.assertEqual(matrix.answered(before, after, parse_utc)[0], RESUMED)
+
+    def test_the_file(self):
+        rows_ = saved(TUR, "RRRRRRRS", "RRRRSrR-") + saved(WINDOWS, "R" * 8, "R" * 8)
+        rows_[8]["stop_errors"] = [dict(code="0x0000003b", parameters=["0x1", "0x2"], after="hibernation", module=None, restarted_by_itself=True)]
+        record = {"attempts_asked": 16, "rows": rows_, "history": "fast-startup", "reading": matrix.reading(rows_, 16),
+                  "pooled": matrix.pooled(rows_, 16, matrix.FAST), "stop_error_reading": matrix.stop_error_reading(rows_, 16)}
+        text = matrix.markdown(record)
+        self.assertIn("| TUR first | 13 | 2 | 1 | 7, 1 | 6, 1 | 0 |", text)
+        self.assertIn("| Windows first | 8 | 1 |", text)
+        self.assertIn("0x0000003b (0x1, 0x2), after hibernation, module: not logged, restarted by itself: yes", text)
+        self.assertIn("6T:R~", text)
+        self.assertIn("1W:R!", text)
+
+
 class PartRecords(unittest.TestCase):
     def test_declared_parts_are_not_done_until_they_are(self):
         saves = []

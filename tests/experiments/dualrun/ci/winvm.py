@@ -245,6 +245,11 @@ class Machine:
         self.swtpm: subprocess.Popen | None = None
         self.qmp: Qmp | None = None
         self.agent = Agent(self.cfg["serial"], out / "serial.log")
+        self.agent2: Agent | None = None         # the second channel (cfg second_channel; report 5.30)
+        if self.cfg.pop("second_channel", False):
+            self.cfg["serial2"] = str(run / "serial2.sock")
+            self.agent2 = Agent(self.cfg["serial2"], out / "serial2.log")
+        self.agents = [a for a in (self.agent, self.agent2) if a is not None]      # `agent` can become the second one
         self.started = 0.0
         self.shots = 0
         self.hyperv_used: list[str] | None = None
@@ -284,7 +289,7 @@ class Machine:
         sets = qemu.HYPERV_SETS if self.cfg.get("hyperv_auto") else [self.cfg.get("hyperv", [])]
         last_error = ""
         for flags in sets:
-            for stale in ("qmp.sock", "serial.sock"):
+            for stale in ("qmp.sock", "serial.sock", "serial2.sock"):
                 (self.run / stale).unlink(missing_ok=True)
             self._start_tpm()
             cfg = dict(self.cfg, hyperv=flags)
@@ -338,6 +343,8 @@ class Machine:
         if self.qmp is None:
             self.qmp = Qmp(self.cfg["qmp"], timeout=60)
         self.agent.connect()
+        if self.agent2 is not None:
+            self.agent2.connect()
 
     def _connect_qmp_early(self, within: float = 3.0):
         """The control socket, connected as soon as QEMU has made it (at most `within` seconds), or None."""
@@ -423,7 +430,8 @@ class Machine:
             self._drain_events()
             self.qmp.close()
             self.qmp = None
-        self.agent.close()
+        for agent in self.agents:
+            agent.close()
         self._stop_tpm()
 
     # -- looking and acting ------------------------------------------------

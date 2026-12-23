@@ -246,6 +246,12 @@ SEPARATING_WAIT_S = 180         # states-a/states-b: an end request or a resume 
 # record, the shutdown, the disk read): 247 s, about 4.1 minutes; sixteen take 66 and the setup up to 3. An attempt whose
 # resume stalls: 89 + 72 + 325 + 65 (a cleaning start) = 551 s, about 9.2. If one order always stalls, fifteen fit; if
 # every resume stalls, eleven (six and five: too few for "ran").
+# Measured in run 51242775389, with report 5.30's additions (Windows' stop errors read once or twice an attempt, 1 to 2 s,
+# up to 20 after a restart; the machine's state at a good resume, 1 to 2 s, at most 15; at a stall, a few more): a good
+# attempt 234 s, one whose Windows crashes at the shutdown 306, a stalled resume 542, a stalled start from Fast Startup
+# with its cleaning start 475, a silent agent about 275 with the second channel and 570 without; the setup 2 minutes.
+# Sixteen: 64 minutes if all is well, 82 with the last run's mixture, 84 if every one crashes. If every second one stalls
+# and the others crash, 14 fit; if every one stalls, 11 (too few for "ran"). The limits below did not have to change.
 MATRIX_ATTEMPTS = (4, 8, 16)
 MATRIX_TOTAL_MINUTES = 110
 MATRIX_CLOSING_MINUTES = 4
@@ -253,6 +259,7 @@ MATRIX_ATTEMPT_MOST_MINUTES = {matrix.COLD: 14, matrix.FAST: 16}        # the lo
 MATRIX_ATTEMPT_LEAST_MINUTES = 9
 MATRIX_WAIT_S = 180             # a cold start's or a resume's agent, a hibernation, a shutdown
 MATRIX_SETTLE_S = 15            # as `states` before its hibernation
+SECOND_CHANNEL_AFTER_S = 75     # the agent silent this long: it is asked on the second serial port (report 5.30)
 MATRIX_GIVE_UP_AFTER = 3        # attempts in a row that measured nothing: the harness, not Windows, is the matter
 STATES_PARTS = ["prepare", "fast-startup-shutdown", "guest-started-anyway", "start-after-fast-startup", "hibernate",
                 "resume", "shutdown-after-resume", "left-shut-down-cleanly"]
@@ -735,6 +742,7 @@ class Session:
         self.overlay: str | None = None
         self.info: dict = {"tag": tag, "kind": kind}
         self.ready = False
+        self.start_before: str | None = None    # the native start before this one (note_stop_errors)
 
 
 class Experiment:
@@ -792,6 +800,9 @@ class Experiment:
         self.phase_outcome: str | None = None  # why this phase did not do its work (did_not_do_its_work)
         self.phase_failures: list[str] = []  # a measured failure that fails the phase's step (restart_guest)
         self.parts: Parts | None = None        # this phase's named parts (declare_parts)
+        self.newest_native: Session | None = None  # the newest native start of this phase
+        self.matrix_record: dict | None = None  # phase resume-matrix's record while it runs (note_stop_errors)
+        self.stop_errors_seen: set = set()
         self.last_look: dict | None = None     # the newest volume_and_check() of `states`
         self.matrix_attempts = getattr(args, "matrix_attempts", 16)
         self.matrix_first = matrix.WINDOWS if getattr(args, "matrix_first", "tur") == "windows" else matrix.TUR
@@ -920,7 +931,11 @@ class Experiment:
     # -- machines -----------------------------------------------------------
 
     def pc_cfg(self) -> dict:
+        # The second serial port only where the matrix runs, and in the final start after it, which may take up a session
+        # that was saved with the port there (report 5.30). The other phases' stand-in PC is unchanged.
+        second = self.phase == "resume-matrix" or (self.phase == "final" and bool(self.state.get("matrix")))
         return {
+            **({"second_channel": True} if second else {}),
             "memory_mb": PC_MEMORY_MB, "cpus": PC_CPUS, "code": self.firmware["code"], "vars": str(self.pc_vars),
             "identity": PC_IDENTITY, "hyperv": [],
             "disk": {"path": str(self.disk), "format": "raw", "controller": "nvme", "serial": PC_DISK_SERIAL},
@@ -934,6 +949,12 @@ class Experiment:
         cfg = self.pc_cfg()
         cfg.update(cfg_extra or {})
         s.machine = Machine(f"pc-{tag}", cfg, self.out / "sessions" / tag, self.vm / "run" / tag, self.vm / "tpm-pc")
+        # Whose stop error this start would find in Windows' log: the start before, or, if that was a cleaning start in
+        # which nothing could be read, the one before it.
+        last = self.newest_native
+        s.start_before = None if last is None else last.start_before if not last.ready and re.search(
+            r"-(clean|before|recovery(-2)?)$", last.tag) else last.tag
+        self.newest_native = s
         self.doing(f"native start: {tag}")
         s.machine.start()
         s.info["qemu_priority"] = s.machine.oom
@@ -1075,6 +1096,9 @@ class Experiment:
                         break
                 except AgentError:
                     pass
+            if m.seconds() > SECOND_CHANNEL_AFTER_S and self.ask_second_channel(s):
+                hello = {"ev": "answered on the second serial port"}
+                break
             if watch.due():
                 sample = watch.sample()
                 if self.hb is not None:
@@ -1128,6 +1152,34 @@ class Experiment:
                 raise BudgetExhausted(f"{s.tag}: the time budget ran out while waiting for the agent")
         else:
             self.log(f"  {s.tag}: agent after {s.info['start_to_agent_s']} s")
+
+    def ask_second_channel(self, s: Session) -> bool:
+        """The first serial port is silent: the agent's second process, on the second port, every 30 s (report 5.30).
+        If it answers, this start goes on through it; that it was needed, and what the agent logged, are recorded."""
+        m = s.machine
+        second = getattr(m, "agent2", None)
+        if second is None or m.agent is second or time.time() - getattr(s, "second_asked", 0.0) < 30:
+            return False
+        s.second_asked = time.time()
+        record = s.info.setdefault("second_channel", {"asked_at_s": [], "answered": False})
+        record["asked_at_s"].append(m.seconds())
+        try:
+            record["answered"] = second.ps("'alive'", timeout=10, alive=m.alive).strip().endswith("alive")
+        except AgentError as error:
+            record["error"] = str(error)[:120]
+        if not record["answered"]:
+            return False
+        m.agent = second
+        self.log(f"  {s.tag}: the first serial port is silent, the second answered after {m.seconds():.0f} s")
+        s.info["agent_log"] = self.read_agent_log(m)
+        return True
+
+    @staticmethod
+    def read_agent_log(m: Machine) -> list[str]:
+        try:
+            return m.agent.ps(gs.AGENT_LOG, timeout=30).strip()[-3000:].splitlines()
+        except AgentError as error:
+            return [f"not read: {error}"[:200]]
 
     def early_sample(self, s: Session) -> None:
         """One early screen sample if one is due (the first 90 s of a start), recorded in the session."""
@@ -1811,6 +1863,7 @@ class Experiment:
                     s.info["restarted_instead"] = {"seen_after_s": round(m.seconds()), "boot": hello.get("boot")}
                     self.log(f"  {s.tag}: Windows started again instead of going down; asking why, then once more")
                     self.end_record(s, f"{s.tag}-restarted", key="restart_record")
+                    self.note_stop_errors(s, s.tag, itself=True)
                     try:
                         s.info["restarted_instead"]["pending"] = m.agent.json(gs.PENDING_RESTART, timeout=60,)
                     except (AgentError, ValueError) as error:
@@ -2601,12 +2654,10 @@ class Experiment:
         if s.ready:
             if quick:
                 self.end_record(s)
+                self.note_stop_errors(s, s.start_before)
             else:
                 self.facts(s)
-            try:
-                s.info["agent_log"] = s.machine.agent.ps(gs.AGENT_LOG, timeout=30).strip()[-3000:].splitlines()
-            except AgentError as error:
-                s.info["agent_log"] = [f"not read: {error}"[:200]]
+            s.info["agent_log"] = self.read_agent_log(s.machine)
         self.end(s, "shutdown", timeout=self.end_wait_s if quick else 420)
         if not quick:
             self.boot_state(tag, s)
@@ -3692,6 +3743,10 @@ class Experiment:
         record = out["matrix"] = {"attempts_asked": self.matrix_attempts, "first": self.matrix_first,
                                   "history": self.matrix_history,
                                   "needed_per_order": matrix.needed(self.matrix_attempts), "rows": rows}
+        self.matrix_record = record
+        fast = self.matrix_history == matrix.FAST
+        needed = matrix.needed(self.matrix_attempts * (2 if fast else 1))
+        record["power_ons_needed_per_order"] = needed
         self.state["left_not_shut_down"] = "phase resume-matrix did not finish"      # until its end says otherwise
         self.matrix_save(record)
         try:
@@ -3709,18 +3764,22 @@ class Experiment:
                     row = self.matrix_attempt(number, order, min(
                         ends, time.time() + MATRIX_ATTEMPT_MOST_MINUTES[self.matrix_history] * 60), record)
                     self.matrix_save(record)
-                    idle = 0 if matrix.kind(row) in (*matrix.MEASURED, *matrix.BEFORE) else idle + 1
+                    idle = 0 if matrix.kind(row) in (*matrix.MEASURED, *matrix.BEFORE) or any(
+                        matrix.kind(p) in matrix.MEASURED for p in row.get("power_ons") or []) else idle + 1
                     if idle >= MATRIX_GIVE_UP_AFTER:
                         record["stopped"] = f"{idle} attempts in a row measured nothing; the last: {row['outcome']}"
                         break
                 record["reading"] = matrix.reading(rows, self.matrix_attempts)
-                counts = record["reading"]["counts"]
+                record["pooled"] = matrix.pooled(rows, self.matrix_attempts, self.matrix_history)
+                record["stop_error_reading"] = matrix.stop_error_reading(rows, self.matrix_attempts)
+                counts, starts = record["reading"]["counts"], record["pooled"]["counts"]
                 for order, name in per_order.items():
-                    measured, need = counts[order]["measured"], record["needed_per_order"]
+                    measured = starts[order]["measured"]
                     mine = [r for r in rows if r["order"] == order]
                     early = sum(counts[order][k] for k in matrix.BEFORE)
-                    parts.set(name, DONE if measured >= need else NOT_DONE,
-                              f"{measured} of {self.matrix_attempts // 2} attempts measured, {need} needed"
+                    parts.set(name, DONE if measured >= needed else NOT_DONE,
+                              f"{measured} of {self.matrix_attempts // 2 * (2 if fast else 1)} power-ons from a saved session "
+                              f"measured, {needed} needed"
                               + (f"; {early} failed at Fast Startup, before the hibernation" if early else "")
                               + (f"; stopped: {record['stopped']}" if record.get("stopped") else ""),
                               sum(r.get("seconds") or 0 for r in mine), ["matrix.json", "matrix.md"])
@@ -3729,6 +3788,11 @@ class Experiment:
         finally:
             for machine in list(winvm.LIVE):
                 machine.kill()
+            stopped = [r["attempt"] for r in rows if r.get("stop_errors")]
+            if stopped:
+                # The attempts all ran and are all kept; the step fails so that it shows (report 5.30).
+                self.phase_failures.append(f"Windows had a stop error in attempt {', '.join(map(str, stopped))} of {len(rows)} "
+                                           "(the matrix went on; its parts say what was done)")
             self.matrix_save(record)
             began = time.time()
             restored = out["boot_order_restored"] = self.matrix_restore("the phase ends")
@@ -3753,7 +3817,8 @@ class Experiment:
             os.replace(temporary, self.out / name)
         if self.hb is not None:
             self.hb.progress = f"Resume matrix (T/W: whose entry first; R resumed, F fresh, S stalled, " \
-                               f"d/f Fast Startup shutdown/resume failed, x not done; history {self.matrix_history}): " \
+                               f"d/f Fast Startup shutdown/resume failed, x not done, ~ agent silent, ! stop error; " \
+                               f"history {self.matrix_history}): " \
                                f"{matrix.compact(record['rows']) or 'none yet'}"
         self.save()
 
@@ -3772,6 +3837,7 @@ class Experiment:
                     out["hibernation_setup"] = s.machine.agent.ps(gs.matrix_setup(fast), timeout=120).strip()[-900:]
                 except AgentError as error:
                     out["hibernation_setup"] = f"error: {error}"
+                self.note_stop_errors(s, None)          # what was there before the matrix is not the matrix's
             self.end(s, "shutdown", timeout=self.end_wait_s)
             if s.info.get("start_to_agent_s") is not None:
                 break
@@ -3831,6 +3897,44 @@ class Experiment:
         self.save_state()
         return record
 
+    def note_stop_errors(self, s: Session, crashed: str | None, itself: bool = False) -> None:
+        """Report 5.30: the stop errors Windows has logged since the last look (guestscripts.STOP_ERRORS: three records of
+        its event log, no dump), each put into the row of the attempt whose start `crashed` had it. Which start that was
+        follows from where this is read: in the start that restarted itself (`itself`), else in the start after it. Read
+        after every restart, in every cleaning start and at every attempt's first start, so none is missed; only a stop
+        error at the very end of the last attempt would be, and phase final's disk check lists those events."""
+        record = self.matrix_record
+        if record is None or not s.ready:
+            return
+        new: list[dict] = []
+        for look in range(3 if itself else 1):
+            if look:
+                time.sleep(10)                  # Windows logs it about half a minute after the start: perhaps not yet
+            try:
+                value = s.machine.agent.json(gs.STOP_ERRORS, timeout=60)
+            except (AgentError, ValueError) as error:
+                s.info["stop_errors_not_read"] = str(error)[:200]
+                continue
+            new = matrix.new_stop_errors(value, self.stop_errors_seen, parse_utc)
+            if new:
+                break
+        for e in new:
+            e.update(start=crashed, read_in=s.tag, restarted_by_itself=itself,
+                     automatic_restart_is_set=value.get("restarts_after_stop_error"))
+        found = re.match(r"matrix-(\d+)-(.*)", crashed or "")
+        row = next((r for r in record["rows"] if found and r["attempt"] == int(found.group(1))), None)
+        if row is None:
+            if new:
+                record.setdefault("stop_errors_elsewhere", []).extend(new)
+            return
+        where = {"resume": matrix.FROM_HIBERNATION}.get(found.group(2)) or (
+            matrix.FROM_FAST if found.group(2).startswith("after-fast") else f"another start ({found.group(2)})")
+        for e in new:
+            row.setdefault("stop_errors", []).append(dict(e, after=where))
+            self.log(f"  {crashed}: STOP ERROR {e['code']} ({', '.join(e['parameters'])}), after {where}")
+        if itself and not new:
+            row.setdefault("restarted_without_a_stop_error", []).append(crashed)
+
     def boot_now(self, s: Session) -> dict:
         """guestscripts.BOOT_NOW, asked up to three times; {} if it was never answered."""
         for _ in range(3):
@@ -3879,6 +3983,18 @@ class Experiment:
         came of it; and Windows left shut down cleanly for the next attempt. Each step's result is in row["steps"];
         the row's outcome names the first that went wrong, and nothing after it is asked."""
         fast = self.matrix_history == matrix.FAST
+        starts = row["power_ons"] = []      # every power-on from a saved session (report 5.30), one entry each
+
+        def power_on(which: str, outcome: str, why: str, agent: str, entry_read: str | None) -> None:
+            if entry_read == other:
+                outcome, why = f"{matrix.NOT_DONE}: the firmware started Boot{other}, not Boot{wanted}", why
+            starts.append({"from": which, "outcome": outcome, "why": why, "agent": agent})
+
+        def loaded(s: Session) -> str | None:
+            if (s.info.get("second_channel") or {}).get("answered"):
+                row.setdefault("answered_on_the_second_port", []).append(s.tag)
+            return (s.info.get("firmware_loaded") or {}).get("number")
+
         state = self.state["matrix"]
         tur, windows = state["tur"], state["windows"]
         wanted, other = (tur, windows) if order == matrix.TUR else (windows, tur)
@@ -3898,6 +4014,21 @@ class Experiment:
             row.setdefault("cleaning_starts", []).append(
                 {"why": why, "clean": self.clean_disk(self.last_look), **self.how_it_ended(s)})
             return s
+
+        def clean_and_read(why: str, since: dict, key: str) -> Session | None:
+            """The cleaning start after an attempt that did not end well, and the boot types Windows had logged since the
+            session was saved (run 48674813843's stalled resume had logged 0x2). None if the attempt's time ran out in
+            it: that must not cost the outcome, which the row has already."""
+            try:
+                c = clean(f"{tag}-clean", why)
+                row[key] = self.boot_types_since(c, since)
+                return c
+            except BudgetExhausted as error:
+                row["cleaning_start_not_done"] = str(error)[:200]
+                for machine in list(winvm.LIVE):
+                    machine.kill()
+                self.last_look = None
+                return None
 
         def wrong_entry(s: Session) -> bool:
             """The firmware's own line names the OTHER order's entry (an unreadable line decides nothing)."""
@@ -3924,10 +4055,14 @@ class Experiment:
                     s = live.pop()
                     self.end(s, "shutdown", timeout=self.end_wait_s)
                     self.last_look = self.volume_and_check()
-                if (self.state.get("last_end") or {}).get("forced_off"):
+                if name == "start-from-fast-startup" and result == FAILED and not self.clean_disk(self.last_look):
+                    clean_and_read(f"after this attempt: {matrix.FAST_RESUME}", before,
+                                   "boot_types_logged_since_the_fast_startup_shutdown")
+                elif (self.state.get("last_end") or {}).get("forced_off"):
                     self.last_look = None   # a power cut: the next attempt begins with a cleaning start
             return result
 
+        before: dict = {}
         live: list[Session] = []            # the start that runs now
         wrong: list[bool] = []
 
@@ -3941,7 +4076,10 @@ class Experiment:
                 return DONE, ""
             self.end(s, "shutdown", timeout=self.end_wait_s)
             self.last_look = self.volume_and_check()
+            newest_silent[:] = [s]
             return self.without_agent(s)
+
+        newest_silent: list[Session] = []
 
         def windows_now() -> dict:
             """Settled, then Windows' boot time, its clock and its newest boot types."""
@@ -3958,6 +4096,7 @@ class Experiment:
         if step("start", lambda again: start(("start" if fast else "cold") + again), f"{tag}-recovery") != DONE:
             return
         before = windows_now()
+        self.note_stop_errors(live[-1], live[-1].start_before)
         row["cold_boot_type"] = ((before.get("boot_types") or [{}])[0] or {}).get("type")
 
         if fast:
@@ -3980,17 +4119,33 @@ class Experiment:
                         return (result if result == SILENT else NOT_DONE), f"no Fast Startup session to start from: {why}"
                 result, why = start("after-fast" + again)
                 if result != DONE:
+                    if not again:
+                        s = newest_silent[0]
+                        stalled = (s.info.get("no_agent") or {}).get("state") == watchdog.STALLED
+                        # A silent one is judged below, once the recovery start has read Windows' log.
+                        power_on(matrix.FROM_FAST, matrix.STALLED if stalled else f"{matrix.NOT_DONE}: {why}", why,
+                                 matrix.SILENT_AGENT, loaded(s))
+                        row["fast_startup_image_afterwards"] = self.image_facts(self.last_look)
                     return result, why
                 row["fast_startup_seconds_to_agent"] = live[-1].info.get("start_to_agent_s")
                 shut, before = before, windows_now()
                 mark, now = parse_utc(shut.get("now")), parse_utc(before.get("now"))
                 since = matrix.after_mark(before.get("boot_types"), mark, now, parse_utc) if mark and now else []
-                row["fast_startup_boot_type"] = said = str(since[-1].get("type")) if since else ""
+                row["fast_startup_boot_type"] = said = str(since[0].get("type")) if since else ""
+                if not again:               # one per attempt counts, the first; the second try only leads to the hibernation
+                    power_on(matrix.FROM_FAST, {"0x1": matrix.RESUMED, "0x0": matrix.FRESH}.get(
+                        said, f"{matrix.NOT_DONE}: boot type {said or 'not read'}"), f"Windows logged boot type {said or 'none'}",
+                             matrix.ANSWERED, loaded(live[-1]))
                 return self.from_fast_startup(said)
 
             if step("fast-startup-shutdown", lambda again: fast_shutdown(), f"{tag}-recovery") != DONE:
                 return
-            if step("start-from-fast-startup", from_fast, f"{tag}-recovery-2") != DONE:
+            saved_at = before
+            result = step("start-from-fast-startup", from_fast, f"{tag}-recovery-2")
+            if starts and starts[0]["agent"] == matrix.SILENT_AGENT and matrix.kind(starts[0]) == matrix.NOT_DONE \
+                    and "firmware started" not in starts[0]["outcome"]:
+                self.judge_by_log(starts[0], f"{tag}-recovery-2", saved_at)
+            if result != DONE:
                 return
 
         # The hibernation, and what the disk says of it: TUR's own reader, never Windows' word.
@@ -4018,10 +4173,15 @@ class Experiment:
         row["seconds_to_agent"] = s.info.get("start_to_agent_s")
         if s.ready:
             after = self.boot_now(s)
+            row["agent"] = matrix.ANSWERED
             outcome, row["why"] = matrix.answered(before, after, parse_utc)
             if matrix.kind({"outcome": outcome}) == matrix.RESUMED and "no boot type" in row["why"]:
                 time.sleep(10)                                  # the event may not have been written yet
                 outcome, row["why"] = matrix.answered(before, self.boot_now(s) or after, parse_utc)
+            if len(matrix.after_mark(after.get("boot_types"), parse_utc(before.get("now")) or 0,
+                                     parse_utc(after.get("now")) or 0, parse_utc)) > 1:
+                self.note_stop_errors(s, s.tag, itself=True)    # it restarted before it was asked to shut down
+            row["good_resume_state"] = stallcpu.capture_good(s.machine)
             self.end_record(s)
             row["windows_says_of_the_start_before"] = (s.info.get("previous_end") or {}).get("verdict")
             row["boot_type"] = self.boot_type_since(s, before) or None
@@ -4033,24 +4193,41 @@ class Experiment:
             row["no_agent"] = (s.info.get("no_agent") or {}).get("evidence")
             row["woken_by_a_key_press"] = bool(s.info.get("woken_by_a_key_press"))
             stalled = (s.info.get("no_agent") or {}).get("state") == watchdog.STALLED
+            row["agent"] = matrix.SILENT_AGENT
             outcome, row["why"] = (matrix.STALLED if stalled else f"{matrix.NOT_DONE}: {why}"), why
-        if wrong_entry(s):
+        wrong_at_resume = wrong_entry(s)
+        if wrong_at_resume:
             outcome = f"{matrix.NOT_DONE}: the firmware started Boot{other}, not Boot{wanted}, at the resume"
         # Kept now: the cleaning start below may run out of the attempt's time, and must not cost the outcome.
         row["outcome"] = outcome
         kind = matrix.kind(row)
+        power_on(matrix.FROM_HIBERNATION, outcome, row.get("why") or "", row["agent"], loaded(s))
         steps.set("power-on", DONE if kind == matrix.RESUMED else FAILED if kind in matrix.MEASURED else NOT_DONE,
                   row.get("why") or outcome, time.time() - began, self.files_of(s.tag))
         if s.info.get("forced_off") or row["seconds_to_agent"] is None or not self.clean_disk(look):
-            try:
-                c = clean(f"{tag}-clean", f"after this attempt: {matrix.kind(row)}, ended by {self.ended_by(s)}")
-                # What Windows logged about the power-on that never answered (run 48674813843's had logged 0x2).
-                row["boot_types_logged_since_the_hibernation"] = self.boot_types_since(c, before)
-            except BudgetExhausted as error:
-                row["cleaning_start_not_done"] = str(error)[:200]
-                for machine in list(winvm.LIVE):
-                    machine.kill()
-                self.last_look = None
+            c = clean_and_read(f"after this attempt: {matrix.kind(row)}, ended by {self.ended_by(s)}", before,
+                               "boot_types_logged_since_the_hibernation")
+            silent = (s.info.get("no_agent") or {}).get("state") == watchdog.SILENT and not wrong_at_resume
+            if c is not None and silent:
+                # The rule of report 5.30: Windows' own log says what a power-on with a silent agent was, or nothing does.
+                self.judge_by_log(starts[-1], c.tag, before)
+                row["why"] = starts[-1]["why"]
+                if matrix.kind(starts[-1]) in matrix.MEASURED:
+                    row["outcome"] = starts[-1]["outcome"]
+                    steps.set("power-on", DONE if matrix.kind(row) == matrix.RESUMED else FAILED, row["why"])
+
+    def judge_by_log(self, power_on: dict, read_in: str, before: dict) -> None:
+        """A power-on whose agent was silent and that was not stalled, by Windows' log as the start `read_in` read it
+        (matrix.by_windows_log): its outcome becomes "resumed" or "fresh start", marked as judged so, or stays not done."""
+        try:
+            record = json.loads((self.out / "facts" / f"{read_in}-end-record.json").read_text())
+        except (OSError, ValueError):
+            record = {}
+        outcome, why = matrix.by_windows_log(record.get("events") or [], parse_utc(before.get("now")),
+                                             parse_utc(record.get("now")), parse_utc, matrix.RESUME_TYPE[power_on["from"]])
+        power_on["why"] = why
+        if outcome is not None:
+            power_on["outcome"] = f"{outcome}: the agent silent, by Windows' own log"
 
     def boot_types_since(self, s: Session, before: dict) -> list[str]:
         """The boot types in this start's end record that Windows logged after it was told to hibernate."""
@@ -4065,7 +4242,7 @@ class Experiment:
         return [boot_type_of(e) or "?" for e in matrix.after_mark(events, mark, now or float("inf"), parse_utc)]
 
     def boot_type_since(self, s: Session, before: dict) -> str | None:
-        return (self.boot_types_since(s, before) or [None])[-1]
+        return (self.boot_types_since(s, before) or [None])[0]
 
     def image_facts(self, look: dict) -> dict:
         """The hibernation file and the boot configuration's resume element as TUR's reader finds them: the state,

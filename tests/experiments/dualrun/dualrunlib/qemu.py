@@ -153,6 +153,9 @@ def build(cfg: dict) -> list[str]:
         args += ["-qmp", f"unix:{cfg['qmp']},server=on,wait=off"]
     if cfg.get("serial"):
         args += ["-chardev", f"socket,id=agent,path={cfg['serial']},server=on,wait=off", "-serial", "chardev:agent"]
+    if cfg.get("serial2"):
+        # The test agent's second channel (report 5.30): a second standard serial port (COM2), whose driver Windows has.
+        args += ["-chardev", f"socket,id=agent2,path={cfg['serial2']},server=on,wait=off", "-serial", "chardev:agent2"]
     if cfg.get("pidfile"):
         args += ["-pidfile", cfg["pidfile"]]
     if cfg.get("incoming"):

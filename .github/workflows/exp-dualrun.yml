@@ -779,8 +779,9 @@ jobs:
 
       # resume-matrix (report 5.27): hibernate-and-resume attempts, the entry order alternating. It ends itself 110
       # minutes after it started (experiment.MATRIX_TOTAL_MINUTES): every attempt is bounded, none starts without room
-      # for it; 120 leaves 10 for the harness's own clean-up. Expected with the default history: about 70 for sixteen that
-      # work, all of the 110 (fifteen attempts) if every second one stalls. Each attempt is written to matrix.json at once and named in the heartbeat's check run.
+      # for it; 120 leaves 10 for the harness's own clean-up. Expected with the default history: 65 to 85 for sixteen
+      # (report 5.30), nearly all of the 110 if every second one stalls. The step is red when Windows had a stop error in an
+      # attempt; the matrix is finished, the evidence uploaded and phase final run all the same. Each attempt is written to matrix.json at once and named in the heartbeat's check run.
       - name: "Phase 15, resume-matrix: hibernate and resume again and again, TUR's entry first and Windows' first in turn"
         id: resume_matrix
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.resume_matrix == 'yes' && steps.install.outputs.installed == 'yes' }}

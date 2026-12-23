@@ -134,6 +134,30 @@ def matrix_setup(fast_startup: bool) -> str:
 # What TUR's own agent wrote about itself (guest/agent.ps1): its starts, the serial port, why it stopped.
 AGENT_LOG = r'''
 (Get-Content C:\dualrun\agent.log -Tail 40 -ErrorAction SilentlyContinue) -join "`n"
+if (Test-Path C:\dualrun\agent-COM2.log) { 'COM2:'; (Get-Content C:\dualrun\agent-COM2.log -Tail 20 -ErrorAction SilentlyContinue) -join "`n" }
+'''
+
+# The stop errors (bug checks) Windows logged in the last hours, from three records of its event log and nothing else: no
+# dump file is opened, not even its header (it holds the same code and parameters, and no module's name).
+#   bugchecks  System, WER-SystemErrorReporting 1001: the code with its parameters, and the report's identifier
+#   power      System, Kernel-Power 41: BugcheckCode and its four parameters (0 after a plain power cut)
+#   reports    Application, Windows Error Reporting 1001 with the event name BlueScreen: the fault bucket and P1 to P10.
+#              The bucket names the module when Windows has worked one out, which may need Microsoft's server.
+STOP_ERRORS = r'''
+$ErrorActionPreference = 'SilentlyContinue'
+$since = (Get-Date).AddHours(-4)
+$cut = { param($value) $v = "$value"; if ($v.Length -gt 160) { $v.Substring(0, 160) } else { $v } }
+$bugchecks = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-WER-SystemErrorReporting'; Id=1001; StartTime=$since} -MaxEvents 30 | ForEach-Object {
+  @{ t=$_.TimeCreated.ToUniversalTime().ToString('o'); bugcheck=(& $cut $_.Properties[0].Value); report=(& $cut $_.Properties[2].Value) } })
+$power = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Power'; Id=41; StartTime=$since} -MaxEvents 30 | ForEach-Object {
+  $x = [xml]$_.ToXml(); $d = @{}
+  foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = $n.'#text' }
+  @{ t=$_.TimeCreated.ToUniversalTime().ToString('o'); code="$($d.BugcheckCode)"; parameters=@("$($d.BugcheckParameter1)", "$($d.BugcheckParameter2)", "$($d.BugcheckParameter3)", "$($d.BugcheckParameter4)") } })
+$reports = @(Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Windows Error Reporting'; Id=1001; StartTime=$since} -MaxEvents 60 | Where-Object { "$($_.Properties[2].Value)" -eq 'BlueScreen' } | ForEach-Object {
+  $p = $_.Properties
+  @{ t=$_.TimeCreated.ToUniversalTime().ToString('o'); bucket=(& $cut $p[0].Value); signature=@(5..14 | ForEach-Object { & $cut $p[$_].Value }) } })
+$crash = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
+@{ now=(Get-Date).ToUniversalTime().ToString('o'); restarts_after_stop_error=$crash.AutoReboot; bugchecks=$bugchecks; power=$power; reports=$reports } | ConvertTo-Json -Depth 5 -Compress
 '''
 
 

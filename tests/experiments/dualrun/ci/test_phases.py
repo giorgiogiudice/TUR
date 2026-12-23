@@ -279,9 +279,9 @@ def drive(case_path: str, phase: str) -> int:
             pass
 
     class FakeAgent:
-        def __init__(self, machine):
-            self.machine = machine
-            self.log = open(machine.out / "serial.log", "ab")
+        def __init__(self, machine, second=False):
+            self.machine, self.second = machine, second
+            self.log = open(machine.out / ("serial2.log" if second else "serial.log"), "ab")
 
         def wait_hello(self, timeout, alive=lambda: True):
             if self.machine.hello_again:              # Windows started again instead of going down
@@ -302,8 +302,10 @@ def drive(case_path: str, phase: str) -> int:
 
         def ps(self, script, timeout=180, alive=None):
             m = self.machine
-            if m.name in knobs.get("dead", []) + knobs.get("silent", []):
+            if m.name in knobs.get("dead", []) + knobs.get("silent", []) and not self.second:
                 return ""
+            if self.second and script.strip() == "'alive'":
+                return "alive\n"
             if script == gs.matrix_setup(False):
                 (tmp / "fast-startup-off").write_text("yes")
                 return "HiberbootEnabled before=1\nexit=0\nexit=0\nHiberbootEnabled=0\nHibernateEnabled=1\n"
@@ -340,8 +342,11 @@ def drive(case_path: str, phase: str) -> int:
                     record(f"restarted-on-end-{m.name}", True)
                     m.alive_, m.stay, m.reason, m.exited_at = False, False, "guest-reset", time.time()
                     return "exit=0\n"
-                if m.name in knobs.get("restart_on_shutdown", []) and not m.restarted:
+                if m.name in knobs.get("restart_on_shutdown", []) + knobs.get("stop_error", []) and not m.restarted:
                     m.restarted, m.stay, m.hello_again = True, True, True
+                    if m.name in knobs.get("stop_error", []):
+                        record("stop-errors", {"t": iso(m.boot + 330), "report": f"report {m.name}",
+                                               "bugcheck": "0x0000003b (0x00000000c0000096, 0xfffff806820c7f61, 0xfffff80614551900, 0x0)"})
                     return "ok\n"
                 m.stay = False
                 if not m.writes_the_disk:
@@ -376,15 +381,24 @@ def drive(case_path: str, phase: str) -> int:
                 old = [] if m.boot_type == "0x0" else [{"t": iso(m.windows_boot + 3), "type": "0x0"}]
                 return {"boot": iso(m.windows_boot), "now": iso(m.boot + 100),
                         "boot_types": [{"t": iso(m.boot + 3), "type": m.boot_type}] + old}
+            if script == gs.STOP_ERRORS:
+                found = lines("stop-errors")
+                return {"now": iso(m.boot + 400), "restarts_after_stop_error": 1, "bugchecks": found, "reports": [],
+                        "power": [{"t": iso(experiment.parse_utc(e["t"]) - 20), "code": "59", "parameters": ["3221225622"]} for e in found]
+                        + [{"t": iso(m.boot + 5), "code": "0", "parameters": ["0"] * 4}]}
             if script == gs.END_REASONS:
-                return {"boot": iso(m.boot), "events": [
+                earlier = [{"t": x["t"], "p": "Kernel-Boot", "id": 27, "m": f"The boot type was {x['type']}."}
+                           for x in lines("boot-types") if x["name"] != m.name] if phase == "resume-matrix" else []
+                resumed = bool(earlier) and not earlier[-1]["m"].endswith("0x0.")     # then it logged no new start
+                return {"boot": iso(m.boot), "events": earlier + [e for e in [
                     {"t": iso(m.boot + 3), "p": "Kernel-Boot", "id": 27, "m": f"The boot type was {m.boot_type}."},
                     {"t": iso(m.boot - 650), "p": "Kernel-General", "id": 12, "m": "The operating system started"},
                     {"t": iso(m.boot - 100), "p": "User32", "id": 1074,
                      "m": "The process C:\\Windows\\system32\\shutdown.exe has initiated the power off of computer "
                           "DUALRUN-PC on behalf of user DUALRUN-PC\\tester. Shutdown Type: power off"},
                     {"t": iso(m.boot - 90), "p": "EventLog", "id": 6006, "m": "The Event log service was stopped."},
-                    {"t": iso(m.boot + 2), "p": "Kernel-General", "id": 12, "m": "The operating system started"}]}
+                    {"t": iso(m.boot + 2), "p": "Kernel-General", "id": 12, "m": "The operating system started"}]
+                    if not (resumed and e["t"] == iso(m.boot - 650))]}
             if script == gs.PENDING_RESTART:
                 return {"servicing_reboot_pending": True, "pending_file_renames": 2}
             if script == gs.BOOT_TIMES:
@@ -412,6 +426,8 @@ def drive(case_path: str, phase: str) -> int:
             self.process = None
             self.qmp = None
             self.agent = FakeAgent(self)
+            self.agent2 = FakeAgent(self, second=True) if self.cfg.get("second_channel") and name in knobs.get(
+                "second_answers", []) else None
             self.started = 0.0
             self.hyperv_used = None
             self.oom = None
@@ -444,6 +460,8 @@ def drive(case_path: str, phase: str) -> int:
                     self.boot_type, self.windows_boot = session["type"], session["boot"]
                 if self.name in knobs.get("fresh", []):
                     left("invalidated")
+            if self.name not in knobs.get("dead", []) + knobs.get("logs_nothing", []):
+                record("boot-types", {"name": self.name, "type": self.boot_type, "t": iso(self.boot + 3)})
             if self.name in knobs.get("die_on_start", []):
                 os._exit(1)                                 # the step is stopped from outside: no cleanup at all
             # Windows writes into the firmware variables it starts with (OVMF's counter, at least), with the
@@ -490,7 +508,7 @@ def drive(case_path: str, phase: str) -> int:
             store.write_bytes(data)
             (tmp / f"store-{self.name}-{started_before}-end.fd").write_bytes(bytes(data))
             experiment.winvm.LIVE.append(self)
-            record("machines", {"phase": phase, "name": self.name, "no_reboot": bool(self.cfg.get("no_reboot")), "cpus": self.cfg.get("cpus"),
+            record("machines", {"phase": phase, "name": self.name, "second_port": bool(self.cfg.get("second_channel")), "no_reboot": bool(self.cfg.get("no_reboot")), "cpus": self.cfg.get("cpus"),
                                 "memory_mb": self.cfg.get("memory_mb"), "hyperv": flags,
                                 "hyperv_auto": bool(self.cfg.get("hyperv_auto")), "balloon": bool(self.cfg.get("balloon")),
                                 "disk": self.cfg["disk"], "uuid": (self.cfg.get("identity") or {}).get("uuid"),
@@ -598,6 +616,7 @@ def drive(case_path: str, phase: str) -> int:
     experiment.POWER_BUTTON_AFTER_REQUEST_S = 0.5
     experiment.watchdog.STALL_WINDOW_S = 0.1
     experiment.NO_AGENT_BUTTON_S = 1
+    experiment.SECOND_CHANNEL_AFTER_S = -1
     experiment.MATRIX_WAIT_S = knobs.get("matrix_wait", experiment.MATRIX_WAIT_S)
     experiment.NATIVE_TIMEOUT_S = knobs.get("native_wait", experiment.NATIVE_TIMEOUT_S)
     experiment.MATRIX_TOTAL_MINUTES = knobs.get("matrix_total", experiment.MATRIX_TOTAL_MINUTES)
@@ -1776,8 +1795,8 @@ class Phased(unittest.TestCase):
 
     def test_matrix_other_outcomes_and_too_few(self):
         # 1: the image discarded, a fresh start. 2: a silent agent at the cold start, once: recovered. 3: silent at the
-        # resume: not done. 4: the cold start silent twice: not done.
-        run = self.matrix({"fresh": ["pc-matrix-01-resume"], "silent": [
+        # resume, and Windows logged nothing of it: not done. 4: the cold start silent twice: not done.
+        run = self.matrix({"fresh": ["pc-matrix-01-resume"], "logs_nothing": ["pc-matrix-03-resume"], "silent": [
             "pc-matrix-02-cold", "pc-matrix-03-resume", "pc-matrix-04-cold", "pc-matrix-04-cold-again"]})
         self.assertEqual(self.code, 0)
         rows = json.loads((run.out / "matrix.json").read_text())["rows"]
@@ -1785,12 +1804,13 @@ class Phased(unittest.TestCase):
         self.assertEqual((rows[0]["boot_type"], rows[0]["image_afterwards"]["state"]), ("0x0", "none"))
         self.assertEqual(len(rows[1]["recoveries"]), 1)
         self.assertIn("no evidence of a stall", rows[2]["outcome"])
+        self.assertEqual(rows[2]["why"], "Windows logged no boot type for this power-on")
         self.assertIn("agent silent twice", rows[3]["outcome"])
         self.assertEqual(run.results()["phases"]["resume-matrix"]["status"], "not done: tur-first, windows-first")
         self.assertEqual(run.results()["scenarios"]["resume-matrix"]["matrix"]["reading"]["verdict"], "not enough")
         code, said = self.outcome(run, "resume-matrix")
         self.assertEqual(code, 1)
-        self.assertIn("1 of 2 attempts measured, 2 needed", said)
+        self.assertIn("1 of 2 power-ons from a saved session measured, 2 needed", said)
         self.assertEqual(self.order(run), ["0003", "0002", "0000"])
 
     def test_matrix_gives_up_when_nothing_is_measured_and_when_time_is_short(self):
@@ -1839,7 +1859,8 @@ class Phased(unittest.TestCase):
                            "shutdown_ignored": ["pc-matrix-03-start"],
                            "power_button_ignored": [*dead, "pc-matrix-03-start"]}, attempts=8, history="fast-startup")
         self.assertEqual(self.code, 0, run.stdout[-3000:])
-        rows = json.loads((run.out / "matrix.json").read_text())["rows"]
+        record = json.loads((run.out / "matrix.json").read_text())
+        rows = record["rows"]
         self.assertEqual([r["outcome"].split(":")[0] for r in rows],
                          ["Fast Startup resume failed", "Fast Startup resume failed", "Fast Startup shutdown failed",
                           "resumed", "stalled", "resumed", "resumed", "resumed"])
@@ -1850,13 +1871,98 @@ class Phased(unittest.TestCase):
         self.assertIsNone(rows[0]["image_verified"])                     # no hibernation was asked for
         self.assertEqual(len(rows[3]["recoveries"]), 1)
         self.assertIn("sessions/matrix-04-start-for-the-next/", rows[3]["files"])
-        # After a power cut the next attempt begins with a cleaning start.
-        self.assertEqual([bool(r.get("cleaning_starts")) for r in rows], [False, True, False, True, True, False, False, False])
+        # A stalled start from Fast Startup is cleaned up, and its log read, in its own attempt; after the hung shutdown's
+        # power cut (3) the next attempt begins with a cleaning start.
+        self.assertEqual(len(rows[0]["boot_types_logged_since_the_fast_startup_shutdown"]), 1)      # the cleaning start's own
+        self.assertEqual(rows[0]["fast_startup_image_afterwards"]["state"], "hibernated")
+        self.assertEqual([bool(r.get("cleaning_starts")) for r in rows], [True, False, False, True, True, False, False, False])
         parts = self.parts(run, "resume-matrix")                         # 2 counted with TUR's first, 3 with Windows'
-        self.assertIn("2 of 4 attempts measured, 3 needed; 2 failed at Fast Startup", parts["tur-first"]["result"])
+        # Report 5.30 counts the power-ons: 1 stalled, 3 none, 5 and 7 two each; 2 fresh, 4 (silent, then by the log), 6, 8.
+        self.assertEqual([[p["outcome"].split(":")[0] for p in r["power_ons"]] for r in rows],
+                         [["stalled"], ["fresh start"], [], ["resumed"] * 2, ["resumed", "stalled"], *[["resumed"] * 2] * 3])
+        self.assertEqual([p["agent"] for p in rows[3]["power_ons"]], ["silent", "answered"])
+        pooled = record["pooled"]["counts"]
+        self.assertEqual([(pooled[o]["measured"], pooled[o]["not resumed"]) for o in ("TUR first", "Windows first")], [(5, 2), (7, 1)])
+        self.assertIn("5 of 8 power-ons from a saved session measured, 6 needed; 2 failed at Fast Startup", parts["tur-first"]["result"])
         self.assertEqual(parts["windows-first"]["result"], "done")
         self.assertEqual(self.outcome(run, "resume-matrix")[0], 1)
         self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+
+    def test_matrix_a_silent_agent_and_the_second_channel(self):
+        # 1: silent at the resume, Windows' log says 0x2: counted, and not asked to shut down. 2: silent on the first port
+        # at the resume, 3: at the start from Fast Startup: the second port answers and the attempt goes on.
+        silent = ["pc-matrix-01-resume", "pc-matrix-02-resume", "pc-matrix-03-after-fast"]
+        run = self.matrix({"silent": silent, "second_answers": silent[1:]}, history="fast-startup")
+        self.assertEqual(self.code, 0, run.stdout[-3000:])
+        record = json.loads((run.out / "matrix.json").read_text())
+        rows = record["rows"]
+        self.assertEqual([r["outcome"] for r in rows], ["resumed: the agent silent, by Windows' own log"] + ["resumed"] * 3)
+        self.assertEqual([r["agent"] for r in rows], ["silent"] + ["answered"] * 3)
+        self.assertEqual([r.get("answered_on_the_second_port") for r in rows],
+                         [None, ["matrix-02-resume"], ["matrix-03-after-fast"], None])
+        self.assertNotIn("recoveries", rows[2])
+        self.assertEqual(record["pooled"]["counts"]["TUR first"]["measured"], 4)
+        self.assertEqual(record["stop_error_reading"]["table"]["TUR first"]["resumed and answered"], 1)
+        session = next(s for s in run.results()["sessions"] if s["tag"] == "matrix-02-resume")
+        self.assertTrue(session["second_channel"]["answered"])
+        self.assertEqual(session["agent_log"], ["2026-12-10T00:00:00Z pid 1 started"])
+        self.assertIsNone(session.get("forced_off"))
+        good = run.out / "sessions" / "matrix-02-resume" / "good-cpu.txt"
+        self.assertIn("RIP=", good.read_text())
+        self.assertNotIn("XMM", good.read_text())
+        self.assertIn("1T:R~", (run.out / "matrix.md").read_text())
+
+    def test_matrix_stop_errors_make_the_run_red_and_do_not_stop_it(self):
+        crash = ["pc-matrix-02-resume", "pc-matrix-03-resume", "pc-matrix-04-start"]
+        run = self.matrix({"stop_error": crash}, history="fast-startup")
+        self.assertEqual(self.code, 1)
+        record = json.loads((run.out / "matrix.json").read_text())
+        self.assertEqual(len(record["rows"]), 4)
+        self.assertEqual([[(e["code"], e["after"], e["restarted_by_itself"]) for e in r.get("stop_errors", [])] for r in record["rows"]],
+                         [[], *[[("0x0000003b", "hibernation", True)]] * 2, [("0x0000003b", "another start (start)", True)]])
+        self.assertEqual(record["rows"][1]["stop_errors"][0]["module_from"], "Windows logged no module")
+        self.assertEqual([record["stop_error_reading"]["table"][o]["stop error"] for o in ("TUR first", "Windows first")], [1, 1])
+        self.assertEqual(record["stop_error_reading"]["not_after_a_resume_from_hibernation"], 1)
+        phase = run.results()["phases"]["resume-matrix"]
+        self.assertIn("stop error in attempt 2, 3, 4 of 4", phase["status"])
+        self.assertTrue(all(p["result"] == "done" for p in phase["parts"]))
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+        self.assertEqual(run.phase("final"), 0)                         # and the phase after it still runs
+        code, said = self.outcome(run, "install,native0,resume-matrix,final")
+        self.assertEqual(code, 1)
+        self.assertIn("stop error in attempt 2, 3, 4", said)
+        self.assertIn("2W:R!", (run.out / "results.md").read_text())
+
+    def test_the_second_port_is_there_for_the_matrix_only(self):
+        from dualrunlib import qemu
+        import winvm
+        base = {"code": "c", "vars": "v", "disk": {"path": "d"}, "qmp": "q", "serial": "s"}
+        self.assertEqual(qemu.build(base).count("-serial"), 1)
+        built = qemu.build(dict(base, serial2="/r/serial2.sock"))
+        self.assertEqual([built[i + 1] for i, a in enumerate(built) if a == "-serial"], ["chardev:agent", "chardev:agent2"])
+        with tempfile.TemporaryDirectory() as folder:
+            one, two = (winvm.Machine("m", dict(base, **more), pathlib.Path(folder), pathlib.Path(folder))
+                        for more in ({}, {"second_channel": True}))
+            self.assertEqual((one.agent2, "serial2" in one.cfg, len(one.agents)), (None, False, 1))
+            self.assertEqual((pathlib.Path(two.cfg["serial2"]).name, len(two.agents), "second_channel" in two.cfg), ("serial2.sock", 2, False))
+            for agent in (*one.agents, *two.agents):
+                agent.log.close()
+        run = self.matrix({}, attempts=4)
+        self.assertEqual(run.phase("final"), 0)
+        ports = {m["name"]: m["second_port"] for m in run.lines("machines")}
+        self.assertEqual({n for n, there in ports.items() if not there}, {"pc-install", "pc-native-0"})
+        self.assertTrue(ports["pc-native-final"])
+
+    def test_the_agent_script_is_whole(self):
+        # No PowerShell here: brackets outside strings and comments balance, and what the harness relies on is there.
+        # ci/preflight.py has PowerShell's own parser read it on the runner, before the download.
+        text = (CI.parent / "guest" / "agent.ps1").read_text()
+        code = re.sub(r"'[^'\n]*'|\"(?:[^\"`\n]|`.)*\"|#[^\n]*", "", text)
+        for a, b in ("{}", "()", "[]"):
+            self.assertEqual(code.count(a), code.count(b), a)
+        for said in ("param([string]$PortName = 'COM1')", "Reset-Port 'a write failed'", "'-PortName', 'COM2'", "DiscardOutBuffer"):
+            self.assertIn(said, text)
+        self.assertLess(text.index("param("), text.index("$prefix ="))
 
     def test_matrix_stopped_from_outside_is_put_back_by_the_next_phase(self):
         run = self.make({"die_on_start": ["pc-matrix-01-resume"]}, matrix=[4, "tur", "cold"])

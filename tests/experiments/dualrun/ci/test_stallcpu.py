@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import pathlib
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -49,6 +50,23 @@ def registers(cpu: int, pc: str, halted: int) -> str:
             "EFER=0000000000000d00\n"
             f"FCW=037f FSW=0000 [ST=0] FTW=00 MXCSR=00001f80\nFPR0={SECRET}0000 0000\n"
             f"XMM00={SECRET}00000000 XMM01={SECRET}00000000\nYMM00={SECRET}\nCode={SECRET}\n")
+
+
+# As QEMU 8.2 prints them (the forms are from its source as remembered, not from a run), each with a line of a kind
+# not foreseen, which must be dropped.
+MACHINE = {
+    "info pic": "ioapic0: ver=0x20 id=0x00 sel=0x26 (redir[11])\r\n  pin 4  0x0000000000000941 dest=1 vec=65  active-hi edge"
+                "         fixed  logical\r\n  IRR      (none)\r\n  Remote IRR (none)\r\npic0: irr=00 imr=ff isr=00 hprio=0 "
+                f"irq_base=00 rr_sel=0 elcr=00 fnm=0\r\nmemory: {SECRET}\r\n",
+    "info irq": f"IRQ statistics for ioapic:\r\n 4: 1123\r\n{SECRET}\r\n",
+    "info block": "win (#block142): /work/vm/windows.img (raw)\r\n    Attached to:      /machine/peripheral-anon/device[2]\r\n"
+                  f"    Cache mode:       writeback, direct\r\n{SECRET}\r\n",
+    "info blockstats": f"win: rd_bytes=10 wr_bytes=20 rd_operations=3 wr_operations=4\r\n{SECRET}\r\n",
+    "info pci": "  Bus  0, device   3, function 0:\r\n    Class 0264: PCI device 1b36:0010\r\n      IRQ 11, pin A\r\n"
+                f"      BAR0: 64 bit memory at 0xc0000000 [0xc0003fff].\r\n      id \"\"\r\n{SECRET}\r\n",
+    "info qtree": "bus: main-system-bus\r\n  type System\r\n  dev: nvme, id \"\"\r\n    serial = \"PCNVME0001\"\r\n"
+                  f"    class Class 0108, addr 00:03.0, pci id 1b36:0010 (sub 1af4:1100)\r\n{SECRET}\r\n",
+}
 
 
 class Monitor:
@@ -125,7 +143,11 @@ class Capture(unittest.TestCase):
                 if cpu == 1 else "Cannot access memory\r\n"
         if line == "info lapic":
             return f"dumping local APIC state for CPU {cpu}\n\nLVTT\t 0x000000ef\nIRR\t 239\nunknown {SECRET}\n"
-        return "VM status: running\r\n"
+        if message["execute"] == "query-stats":
+            return [{"provider": "kvm", "qom-path": "/machine/unattached/device[0]", "stats": [
+                {"name": "halt_exits", "value": 7}, {"name": "irq_injections", "value": 9},
+                {"name": "halt_poll_fail_hist", "value": [1, 2]}, {"name": SECRET, "value": 1}]}]
+        return MACHINE.get(line, "VM status: running\r\n")
 
     def test_two_samples_say_where_every_processor_is(self):
         record, text, asked = self.capture(self.answer)
@@ -149,9 +171,39 @@ class Capture(unittest.TestCase):
         for word in ("XMM", "YMM", "FPR", "Code="):
             self.assertNotIn(word, text)
         self.assertEqual({m["arguments"]["command-line"] for m in asked if m["execute"] == "human-monitor-command"},
-                         {"info status", "info registers -a", "x /12i $pc", "info lapic"})
+                         {"info status", "info registers -a", "x /12i $pc", "info lapic", *MACHINE})
         self.assertEqual({m["execute"] for m in asked},
-                         {"qmp_capabilities", "query-cpus-fast", "human-monitor-command"})
+                         {"qmp_capabilities", "query-cpus-fast", "query-stats", "human-monitor-command"})
+
+    def test_the_machine_around_the_processors(self):
+        record, text, asked = self.capture(self.answer)
+        self.assertEqual(record["machine_files"], ["stall-machine-1.txt", "stall-machine-2.txt"])
+        for said in ("pin 4  0x0000000000000941", "4: 1123", "win: rd_bytes=10", "BAR0: 64 bit", "dev: nvme",
+                     "/machine/unattached/device[0]: halt_exits=7 irq_injections=9\n", "(1 other lines dropped)"):
+            self.assertIn(said, text)
+        self.assertNotIn(SECRET, text)
+        lines = [m["arguments"]["command-line"] for m in asked if m["execute"] == "human-monitor-command"]
+        self.assertEqual((lines.count("info qtree"), lines.count("info blockstats")), (1, 2))   # the tree once
+
+    def test_a_good_resume_is_sampled_once_without_instructions_and_the_guard_keeps_it(self):
+        monitor = Monitor(self.answer)
+        self.addCleanup(monitor.close)
+        with tempfile.TemporaryDirectory(prefix="good-test-") as folder:
+            out = pathlib.Path(folder)
+            qmp = Qmp(monitor.path, timeout=20)
+            self.addCleanup(qmp.close)
+            record = stallcpu.capture_good(Machine(qmp, out))
+            self.assertEqual((record["files"], record["errors"]), (["good-cpu.txt", "good-machine.txt"], []))
+            text = "".join((out / name).read_text() for name in record["files"])
+            self.assertIn("RIP=", text)
+            self.assertNotIn(SECRET, text)
+            self.assertFalse(any(m.get("arguments", {}).get("command-line", "").startswith("x ") for m in monitor.asked))
+            stallcpu.capture(Machine(qmp, out))
+            names = {p.name for p in out.iterdir()}
+            done = subprocess.run([sys.executable, "-B", str(CI / "artifact-guard.py"), folder], capture_output=True, text=True)
+            self.assertIn("0 file(s) removed", done.stdout)
+            self.assertEqual({p.name for p in out.iterdir()}, names | {"artifact-guard.json"})
+        self.assertTrue(stallcpu.capture_good(object())["errors"])
 
     def test_refused_commands_are_recorded(self):
         record, text, _ = self.capture(lambda message: {"error": {"desc": "no such command"}})

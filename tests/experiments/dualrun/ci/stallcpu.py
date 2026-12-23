@@ -19,6 +19,14 @@ Reading a virtual processor's registers makes KVM leave the guest for a moment. 
 processor that waits for an interrupt it missed, so the record says what QEMU's processor time was before and
 after, and whether the agent answers afterwards: a start that this capture woke is not credited to the key.
 
+Report 5.30 adds the rest of the machine as QEMU's monitor prints it (`_machine`, files stall-machine-1.txt and
+-2.txt): the interrupt controllers, each processor's interrupt and halt counters from KVM, the disk's request
+counters, the PCI devices with their windows, the device tree with its properties, and the size and hash of the
+picture. All of it is QEMU's own state; none of these commands prints guest memory, and each answer passes a list of
+allowed line forms all the same. QEMU has no monitor command for the state of its NVMe controller's queues: the
+request counters, read twice, say whether requests still complete, not whether one is stuck. `capture_good` takes one
+such sample, without instructions, of a start that did answer, to compare with.
+
 Every command is bounded (COMMAND_TIMEOUT_S, by the QMP client), the whole capture too (TOTAL_S), and
 nothing here raises: a failure is part of the record.
 """
@@ -27,7 +35,10 @@ from __future__ import annotations
 
 import pathlib
 import re
+import struct
 import time
+
+import watchdog
 
 INSTRUCTIONS = 12
 SAMPLES = 2
@@ -35,11 +46,27 @@ SAMPLE_GAP_S = 5
 COMMAND_TIMEOUT_S = 5
 TOTAL_S = 45
 VCPUS_MOST = 8
+GOOD_TOTAL_S = 15
+TREE_LINES = 500
 
 # `info registers` of an x86 processor, line by line (QEMU 8.2): what may be kept.
 _REGISTERS = re.compile(r"^(CPU#\d+$|[RE](AX|SI|IP)=|R8 ?=|R12=|(ES|CS|SS|DS|FS|GS|LDT|TR|GDT|IDT) ?=|CR0=|DR[06]=|EFER=)")
 _INSTRUCTION = re.compile(r"^(0x)?[0-9a-f]{4,16}:\s")
 _LAPIC = re.compile(r"^(dumping local APIC state|LVT|Timer|SPIV|ICR|ESR|ISR|IRR|APR|TPR)", re.I)
+
+# The machine's state (QEMU 8.2's monitor), line by line: what may be kept.
+_MACHINE = {
+    "info pic": re.compile(r"^(pic\d+: |ioapic\d*: |pin +\d+ |IRR\b|Remote IRR\b)"),
+    "info irq": re.compile(r"^(IRQ statistics |\d+: \d+$)"),
+    "info block": re.compile(r"^([\w#.-]+( \(#block\d+\))?: |Attached to: |Cache mode: |Removable device: |Backing file: )"),
+    "info blockstats": re.compile(r"^[\w#.-]+( \(#block\d+\))?: rd_bytes=\d+ "),
+    "info pci": re.compile(r"^(Bus +\d+, device|[A-Z][\w /.-]*: PCI device|PCI subsystem|IRQ \d|BAR\d: |BUS \d|secondary bus"
+                           r"|subordinate bus|IO range|memory range|prefetchable memory|id \")"),
+    "info qtree": re.compile(r"^(bus: |type |dev: |gpio-(in|out) |irq \d|mmio |class |bar \d+: |addr |[\w.\[\]-]+ = )"),
+}
+_VCPU_COUNTERS = {"exits", "halt_exits", "halt_wakeup", "halt_successful_poll", "irq_injections", "nmi_injections",
+                  "irq_exits", "irq_window_exits", "nmi_window_exits", "io_exits", "mmio_exits", "hypercalls",
+                  "signal_exits", "request_irq_exits", "blocking"}
 
 
 def keep(text: str, allowed: re.Pattern, most: int | None = None) -> tuple[list[str], int]:
@@ -104,8 +131,54 @@ class _Asker:
         return answer if isinstance(answer, str) else ""
 
 
-def _sample(ask: _Asker, number: int, at_s) -> tuple[list[str], dict]:
-    lines = [f"# sample {number}, {at_s} s after QEMU started. Registers and at most {INSTRUCTIONS} instructions per "
+def _picture(ask: _Asker, machine) -> str:
+    """The display: the picture's size (the mode the guest or its firmware set) and hash. The picture is deleted."""
+    folder = getattr(machine, "run", None)
+    if folder is None:
+        return "not asked"
+    path = pathlib.Path(folder) / "display-now.png"
+    try:
+        ask("screendump", filename=str(path), format="png")
+        head = path.read_bytes()[:24]
+        if head[:8] != b"\x89PNG\r\n\x1a\n":
+            return "no picture"
+        width, height = struct.unpack(">II", head[16:24])
+        return f"{width} x {height}, picture {str(watchdog.screen_hash(path))[:16]}"
+    except (OSError, struct.error) as error:
+        return f"no picture ({type(error).__name__})"
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _counters(answer) -> list[str]:
+    """QMP `query-stats` for the virtual processors: KVM's own counters, whole numbers of the names allowed only."""
+    lines = []
+    for entry in answer if isinstance(answer, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        numbers = [f"{s['name']}={int(s['value'])}" for s in entry.get("stats") or [] if isinstance(s, dict)
+                   and s.get("name") in _VCPU_COUNTERS and isinstance(s.get("value"), (int, bool))]
+        lines.append(f"{str(entry.get('qom-path'))[:80]}: {' '.join(numbers)}")
+    return lines[:VCPUS_MOST]
+
+
+def _machine(ask: _Asker, machine, number: int, at_s, tree: bool) -> list[str]:
+    """One look at the machine around the processors. `tree`: the device tree too, which hardly changes."""
+    lines = [f"# sample {number}, {at_s} s after QEMU started. QEMU's own device state; no guest memory (ci/stallcpu.py)",
+             "", "## the display", _picture(ask, machine)]
+    lines += ["", "## query-stats, virtual processors"] + (_counters(
+        ask("query-stats", target="vcpu", providers=[{"provider": "kvm"}])) or ["no answer"])
+    for command, allowed in _MACHINE.items():
+        if command == "info qtree" and not tree:
+            continue
+        kept, dropped = keep(ask.monitor(command), allowed, TREE_LINES)
+        lines += ["", f"## {command} ({dropped} other lines dropped)"] + (kept or ["no answer"])
+    return lines
+
+
+def _sample(ask: _Asker, number: int, at_s, instructions: bool = True) -> tuple[list[str], dict]:
+    what = f"Registers and at most {INSTRUCTIONS} instructions" if instructions else "Registers"
+    lines = [f"# sample {number}, {at_s} s after QEMU started. {what} per "
              "virtual processor; no memory contents (ci/stallcpu.py)"]
     status = " ".join(ask.monitor("info status").split())[:120]
     lines += ["", "## info status", status]
@@ -119,16 +192,18 @@ def _sample(ask: _Asker, number: int, at_s) -> tuple[list[str], dict]:
     lines += ["", f"## info registers -a ({dropped} other lines dropped: floating-point and vector registers)"] + registers
     where = positions(registers)
     for index in indexes or sorted(int(n) for n in where):
-        code, _ = keep(ask.monitor(f"x /{INSTRUCTIONS}i $pc", cpu=index), _INSTRUCTION, INSTRUCTIONS)
-        lines += ["", f"## cpu {index}: x /{INSTRUCTIONS}i $pc"] + (code or ["no instruction could be read"])
+        if instructions:
+            code, _ = keep(ask.monitor(f"x /{INSTRUCTIONS}i $pc", cpu=index), _INSTRUCTION, INSTRUCTIONS)
+            lines += ["", f"## cpu {index}: x /{INSTRUCTIONS}i $pc"] + (code or ["no instruction could be read"])
         lapic, _ = keep(ask.monitor("info lapic", cpu=index), _LAPIC)
         lines += ["", f"## cpu {index}: info lapic"] + (lapic or ["no answer"])
     return lines, where
 
 
 def capture(machine) -> dict:
-    """Two samples into OUT/sessions/<start>/stall-cpu-1.txt and -2.txt; returns the record. Never raises."""
-    record: dict = {"files": [], "vcpus": {}, "errors": []}
+    """Two samples into OUT/sessions/<start>/stall-cpu-1.txt and -2.txt, and the machine's state beside each into
+    stall-machine-1.txt and -2.txt; returns the record. Never raises."""
+    record: dict = {"files": [], "machine_files": [], "vcpus": {}, "errors": []}
     try:
         record["at_s"] = machine.seconds()
         record["qemu_cpu_s"] = [machine.cpu_seconds()]
@@ -147,6 +222,27 @@ def capture(machine) -> dict:
             record["qemu_cpu_s"].append(machine.cpu_seconds())
             if ask.stopped:
                 break
+            path = pathlib.Path(machine.out) / f"stall-machine-{number}.txt"
+            path.write_text("\n".join(_machine(ask, machine, number, at_s, number == 1)) + "\n")
+            record["machine_files"].append(path.name)
+    except Exception as error:  # noqa: BLE001
+        record["errors"].append(f"{type(error).__name__}: {error}"[:200])
+    return record
+
+
+def capture_good(machine) -> dict:
+    """One sample of a resumed start that answered, before it is asked to shut down: OUT/sessions/<start>/good-cpu.txt
+    (registers and the local interrupt controllers, no instructions) and good-machine.txt. Never raises."""
+    record: dict = {"files": [], "errors": []}
+    try:
+        began = time.monotonic()
+        ask = _Asker(machine.qmp, began + GOOD_TOTAL_S)
+        record["errors"], record["at_s"] = ask.errors, machine.seconds()
+        lines, _ = _sample(ask, 1, record["at_s"], instructions=False)
+        for name, text in (("good-cpu.txt", lines), ("good-machine.txt", _machine(ask, machine, 1, record["at_s"], True))):
+            (pathlib.Path(machine.out) / name).write_text("\n".join(text) + "\n")
+            record["files"].append(name)
+        record["took_s"] = round(time.monotonic() - began, 2)
     except Exception as error:  # noqa: BLE001
         record["errors"].append(f"{type(error).__name__}: {error}"[:200])
     return record

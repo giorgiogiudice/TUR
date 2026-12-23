@@ -26,6 +26,17 @@ while IFS= read -r f; do
 done < <(find "$here" -type f ! -name '*.pyc' ! -path '*/__pycache__/*')
 [ "$missing" = 0 ]
 
+echo "== PowerShell (the agent and the scripts sent to it, parsed only)"
+python3 -B - "$here/ci" <<'PY'
+import pathlib, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import preflight
+with tempfile.TemporaryDirectory() as folder:
+    result = preflight.check_powershell(pathlib.Path(folder))
+print(result)
+sys.exit(0 if result["ok"] else 1)
+PY
+
 echo "== unit tests (the hibernation file's states, the watchdog's decision, the medium comparison, the heartbeat,"
 echo "   the targeted cleanup, the run's last step, the resume matrix's bookkeeping, the register capture of a stalled start,"
 echo "   the phased run end to end with stand-ins for QEMU, the launcher and GitHub)"
