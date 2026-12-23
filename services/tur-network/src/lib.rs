@@ -15,6 +15,8 @@
 //! * [`encoding`]: hexadecimal and base32, with strict decoders.
 //! * [`identity`]: node identifiers, the secret key and its file.
 //! * [`envelope`]: the one signed container for every signed statement.
+//! * [`record`]: address records, grants and revocations.
+//! * [`trust`]: the trust list.
 //! * [`files`]: how state files are read and written.
 //! * [`codes`]: the `TUR-NETWORK-*` error-code registry.
 //!
@@ -84,6 +86,8 @@ pub mod encoding;
 pub mod envelope;
 pub mod files;
 pub mod identity;
+pub mod record;
+pub mod trust;
 
 #[cfg(test)]
 mod testing;

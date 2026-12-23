@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/giorgiogiudice/TUR/schemas/network-trust.schema.json",
+  "$comment": "SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0",
+  "title": "TUR Network trust list",
+  "description": "The nodes this node of TUR Network admits and what each may do, in trust.json of the state directory ($XDG_STATE_HOME/tur-network). Written only by tur-network, as a whole, readable by its owner only. A node that is not in the list is not admitted. A node that was revoked stays in the list with the time in revoked_at. The file holds no secret. The loader in services/tur-network (trust.rs) is authoritative and also enforces: no node is there twice, and a label has no control characters. A file it does not accept is refused as a whole.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "entries"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "kind": { "const": "tur-network-trust" },
+    "entries": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/entry" }
+    }
+  },
+  "$defs": {
+    "entry": {
+      "description": "One node.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node", "label", "role", "abilities", "added_at", "revoked_at"],
+      "properties": {
+        "node": {
+          "description": "The identifier of the node: its Ed25519 public key in lowercase base32 without padding.",
+          "type": "string",
+          "pattern": "^[a-z2-7]{52}$"
+        },
+        "label": {
+          "description": "A name for people.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "role": {
+          "description": "own-node: another computer of the same person. peer: a computer of somebody else.",
+          "enum": ["own-node", "peer"]
+        },
+        "abilities": {
+          "description": "What the node may do. Everything needs connect. blob-fetch, blob-store, sync and compute-run are reserved: not implemented.",
+          "type": "array",
+          "items": {
+            "enum": ["connect", "message", "blob-fetch", "blob-store", "sync", "compute-run"]
+          }
+        },
+        "added_at": {
+          "description": "When the node was added, in seconds since the Unix epoch.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "revoked_at": {
+          "description": "When the node was revoked, in seconds since the Unix epoch; null while it is trusted.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
