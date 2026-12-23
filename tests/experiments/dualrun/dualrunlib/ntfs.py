@@ -14,7 +14,9 @@ refuses. So the state is read straight from the volume, opened read-only:
   the volume: a power cut, a crash, a kill, or hibernation;
 - `hiberfil.sys` in the root directory: its first bytes. `hibr`/`HIBR` is a
   valid hibernation image (hibernation, or the kernel image Fast Startup
-  leaves); `wake`/`WAKE` or a zeroed header is a used one.
+  leaves); `wake`/`WAKE` is one that a resume has taken up; a header of zeros
+  is none; a header whose signature alone was zeroed is one that Windows
+  discarded (`hibernation_state`).
 
 Anything that cannot be read or understood gives `None` for that fact, and
 the check-list treats `None` as "unknown", which is never safe.
@@ -29,6 +31,48 @@ from .blockio import Dev
 VOLUME_DIRTY = 0x0001
 RESTART_VOLUME_IS_CLEAN = 0x0002
 NO_CLIENT = 0xFFFF
+
+# The states of hiberfil.sys that hold no saved session to resume (hibernation_state). Everything else is
+# "hibernated" (refusal 010) or "unknown" (refusal 013). The one list; the check-list and the harness use it.
+NO_SAVED_SESSION = ("none", "empty", "used", "invalidated")
+
+
+def hibernation_state(head: bytes) -> str:
+    """What the first bytes of hiberfil.sys (at most 4096 are looked at) say about a saved session.
+
+      empty         nothing but zeros (or no bytes): no image was written since the file was made
+      hibernated    `hibr`: an image Windows will resume
+      used          `wake` (or `rstr`): a resume has taken the image up
+      invalidated   the four signature bytes are zero and the rest of the header is not: an image that
+                    Windows discarded, by zeroing its signature and leaving the rest
+      unknown       any other signature: not understood, never safe
+
+    Why "invalidated" may be accepted, that is, why it does not let TUR attach a volume that Windows would
+    later resume from (the damage this check exists to prevent). Run 48697718409 (report 5.24) saw it made
+    and saw what Windows does with it:
+
+    - After a hibernation the header began `HIBR`; after a resume that stalled, `WAKE`, with the boot
+      configuration's resume element still set. The next start was a cold one (Kernel-Boot 27, boot type
+      0x0), and after its full shutdown the same 64 bytes were there with only the signature zeroed, the
+      resume element was off and the file was back to its ordinary size. Nothing but Windows had run.
+    - Windows then started twice more from a disk in exactly that state, and both were cold starts (boot type
+      0x0) with nothing unexpected in its log. It had the rest of the old header in front of it and did not
+      resume.
+
+    So the signature is what makes an image, and Windows removes it itself. That Windows would never resume
+    from such a header with the resume element SET was not observed. It need not be assumed: the check-list
+    reads that element separately and refuses while it is set (TUR-DUALRUN-011), whatever this function says.
+    """
+    magic = head[:4]
+    if not head.strip(b"\0"):
+        return "empty"
+    if magic.lower() == b"hibr":
+        return "hibernated"
+    if magic.lower() in (b"wake", b"rstr"):
+        return "used"
+    if magic == b"\0\0\0\0":
+        return "invalidated"
+    return "unknown"
 
 
 class NtfsError(Exception):
@@ -319,15 +363,7 @@ class Ntfs:
         size = data[0].real_size
         head = self.read_attribute(data[0], 0, min(size, 4096))
         magic = head[:4]
-        if size == 0 or not head.strip(b"\0"):
-            state = "empty"
-        elif magic.lower() == b"hibr":
-            state = "hibernated"
-        elif magic.lower() in (b"wake", b"rstr"):
-            state = "used"
-        else:
-            state = "unknown"
-        return {"present": True, "size": size, "state": state, "magic": magic.hex(),
+        return {"present": True, "size": size, "state": hibernation_state(head), "magic": magic.hex(),
                 "magic_text": "".join(chr(b) if 32 <= b < 127 else "." for b in magic),
                 "head_hex": head[:64].hex()}
 

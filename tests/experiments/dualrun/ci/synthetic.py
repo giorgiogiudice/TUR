@@ -235,6 +235,10 @@ def main() -> int:
             ("hiberfil.sys 'wake' (already resumed)", b"wake" + bytes(MIB - 4), [], "used"),
             ("hiberfil.sys all zeros", bytes(MIB), [], "empty"),
             ("hiberfil.sys of length 0", b"", [], "empty"),
+            # Exactly the 64 bytes run 48697718409 found after Windows discarded an image (report 5.24), then zeros.
+            ("hiberfil.sys with a zeroed signature (discarded by Windows)", bytes.fromhex(
+                "00000000090000008f4a0000f0040000e64f1200000000000010000000000000"
+                "08a32aba1b89dd01de5e2f9600000000ffbd9bbd7fa4df0601ca00000a000000") + bytes(MIB - 64), [], "invalidated"),
             ("hiberfil.sys with unknown content", b"\x13\x37\xbe\xef" * 1024, ["TUR-DUALRUN-013"], "unknown"),
         ):
             @case(label, f"hibernation '{state_name}'; refusals {expected or 'none'}")

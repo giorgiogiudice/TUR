@@ -339,12 +339,12 @@ def decide(facts: dict, *, mode: str = "direct", guest_mb: int = 4096, reserve_m
                         "TUR-DUALRUN-010",
                         f"{where}: hiberfil.sys begins with '{detail.get('magic_text')}' "
                         f"({detail.get('size')} bytes); journal clean: {state.get('journal_clean')}", part["index"]))
-            elif hibernation not in ("none", "empty", "used") and not (experiment_allow_hibernated and mode == "protected"):
+            elif hibernation not in ntfs.NO_SAVED_SESSION and not (experiment_allow_hibernated and mode == "protected"):
                 refusals.append(refusal(
                     "TUR-DUALRUN-013",
                     f"{where}: hibernation state '{hibernation}'; errors: {state.get('errors') or state.get('error')}",
                     part["index"]))
-            if state.get("journal_clean") is False and hibernation in ("none", "empty", "used"):
+            if state.get("journal_clean") is False and hibernation in ntfs.NO_SAVED_SESSION:
                 notes.append(f"{where} was not shut down properly; Windows will check it when it starts, "
                              "as it would by itself")
             if state.get("dirty"):

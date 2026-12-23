@@ -128,7 +128,7 @@ import guestscripts as gs  # noqa: E402
 import heartbeat  # noqa: E402
 import watchdog  # noqa: E402
 import winvm  # noqa: E402
-from dualrunlib import ovmfvars, qemu  # noqa: E402
+from dualrunlib import ntfs, ovmfvars, qemu  # noqa: E402
 from dualrunlib.qmp import QmpError  # noqa: E402
 from winvm import Agent, AgentError, Machine  # noqa: E402
 
@@ -2273,7 +2273,7 @@ class Experiment:
 
         def clean(look: dict | None) -> bool:
             return bool(look) and look["check"]["exit"] == 0 and \
-                self.system_hibernation(look["volume"]) in ("none", "empty", "used")
+                self.system_hibernation(look["volume"]) in ntfs.NO_SAVED_SESSION
 
         out["ends"] = [self.how_it_ended(s) for s in starts]
         forced = [s.tag for s in starts if s.info.get("forced_off")]
@@ -2319,7 +2319,7 @@ class Experiment:
     def clean_disk(look: dict | None) -> bool:
         """The check-list says "may start" and the hibernation file is not a saved session (states_leave_clean)."""
         return bool(look) and look["check"]["exit"] == 0 and \
-            Experiment.system_hibernation(look["volume"]) in ("none", "empty", "used")
+            Experiment.system_hibernation(look["volume"]) in ntfs.NO_SAVED_SESSION
 
     def scenario_faults(self, out: dict) -> None:
         """Power cuts: QEMU killed at chosen moments; the launcher killed; Windows' own check afterwards."""
