@@ -553,8 +553,7 @@ impl Network {
             if host.disk != Saved::default() {
                 host.store = Store::Restored;
             }
-            let witness =
-                Witness::new(secret, genesis, &host.disk, host.store).expect("a witness");
+            let witness = Witness::new(secret, genesis, &host.disk, host.store).expect("a witness");
             Engine::Witness(Box::new(witness))
         } else {
             let sources = genesis.witnesses().to_vec();
@@ -609,12 +608,9 @@ impl Network {
             _ => return,
         };
         let votes = actions.iter().any(is_vote);
-        let final_blocks = actions.iter().any(|action| {
-            matches!(
-                action,
-                witness::Action::Notify(witness::Notice::Final(_))
-            )
-        });
+        let final_blocks = actions
+            .iter()
+            .any(|action| matches!(action, witness::Action::Notify(witness::Notice::Final(_))));
         let trap = self
             .hosts
             .get_mut(&id)
@@ -711,12 +707,9 @@ impl Network {
             Some(Engine::Follower(follower)) => follower.handle(event, now),
             _ => return,
         };
-        let final_blocks = actions.iter().any(|action| {
-            matches!(
-                action,
-                follower::Action::Notify(follower::Notice::Final(_))
-            )
-        });
+        let final_blocks = actions
+            .iter()
+            .any(|action| matches!(action, follower::Action::Notify(follower::Notice::Final(_))));
         for (number, action) in actions.into_iter().enumerate() {
             if self.is_doomed(id, number) {
                 return;

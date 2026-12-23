@@ -303,7 +303,11 @@ impl Traders {
         for report in &self.reports {
             let state = &heights[report.height as usize];
             let owner = owner_in(state, report.subject);
-            assert_eq!(report.owner, owner, "{} at {}", report.subject, report.height);
+            assert_eq!(
+                report.owner, owner,
+                "{} at {}",
+                report.subject, report.height
+            );
         }
 
         for (transfer, race) in &self.races {
