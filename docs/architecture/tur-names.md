@@ -3,7 +3,8 @@
 
 > **Status, 23 December 2026: built and tested on single CI machines, used by
 > nobody.** The ledger's rules and agreement, `services/tur-names/`, pass 233 tests
-> with **simulated** witnesses (run 51267422379, commit `545dcf1`). The daemon `tur-networkd` carries the ledger, and 12 tests with whole daemons
+> with **simulated** witnesses (run 51267422379, commit `545dcf1`).
+> The daemon `tur-networkd` carries the ledger, and 12 tests with whole daemons
 > over QUIC on loopback, in one process, pass (run 51255306781, commit `05d20af`). The
 > owner's demonstration also ran once between **separate processes behind simulated
 > routers**, with one witness killed (run 51265837835, commit `07674d5`). All of that is

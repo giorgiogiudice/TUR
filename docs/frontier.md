@@ -298,8 +298,8 @@ done the same day:*
 
 **N7, later on 23 December 2026. It held again, and neither kill criterion was met.**
 
-*Simulated*, run 51267422379 at commit `545dcf1`, and before that run 51253287492 at `fef50d1`, the
-same but for formatting, with the same seeds. The 300
+*Simulated*, run 51267422379 at commit `545dcf1`, and before that run 51253287492 at
+`fef50d1`, the same but for formatting, with the same seeds. The 300
 schedules were replaced by 128 with trade; in 108 of them one witness of four is dishonest.
 In them two people want the same name, every offer is accepted and cancelled at the same
 moment, keys change and names are recovered, while messages get lost and nodes crash. At the

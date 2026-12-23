@@ -15,13 +15,13 @@ the ledger over QUIC, so far on single machines only.
 
 Status: an experiment, not in the image. No ledger exists outside the tests.
 **Proven by** `exp-network` run 51267422379 at commit 545dcf1: green as committed
-(Clippy, formatting, lockfile), 233 tests: 174 unit, 11 of the command line, 16 of the agreement,
-15 of the demonstration, 17 of names. All witnesses there are
-simulated, in one process. Whole daemons
-carry the ledger in runs 51255306781 (in one process, on loopback) and 51265837835
-(separate processes behind simulated routers, with this program signing); see
+(Clippy, formatting, lockfile), 233 tests: 174 unit, 11 of the command line, 16 of
+the agreement, 15 of the demonstration, 17 of names. All witnesses there are
+simulated, in one process. Whole daemons carry the ledger in runs 51255306781 (in
+one process, on loopback) and 51265837835 (separate processes behind simulated
+routers, with this program signing); see
 [the daemon's README](../tur-networkd/README.md#names).
-The three runs before those were red: 51238729662 (bd8b2b5) and 51242381003 (35a3fe6)
+The first three runs were red: 51238729662 (bd8b2b5) and 51242381003 (35a3fe6)
 for one test each that expected or prepared the wrong thing, 51244674312 (8c07e40)
 for one line that Clippy refused in a test. Nothing has run between two
 computers, and nobody from outside has read the code.
