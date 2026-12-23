@@ -396,6 +396,26 @@ impl TestNode {
         ask(port, "GET", &format!("{site}.localhost:{port}"), path).await
     }
 
+    /// What a browser here gets for a path in the site a name shows.
+    pub async fn browse_name(&self, name: &str, path: &str) -> Page {
+        let port = self.port();
+        ask(port, "GET", &format!("{name}.localhost:{port}"), path).await
+    }
+
+    /// From now on, listens on the address it has now, also after a restart.
+    /// Returns it.
+    pub fn keep_address(&mut self) -> String {
+        let listening = self.status().listening;
+        let address = listening.first().expect("it listens").clone();
+        self.config.bind = Some(address.parse().expect("an address"));
+        address
+    }
+
+    /// Whether the daemon was started and not stopped.
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// Sends a message and returns its identifier.
     pub fn send(&self, other: &TestNode, body: &str) -> Result<String, Failure> {
         let sent: Sent = self.call(&Call::Send(Send {
