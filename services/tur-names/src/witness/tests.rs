@@ -3,8 +3,7 @@
 use super::*;
 use crate::ids::Commitment;
 use crate::testing::{
-    EPOCH_MS, announce, block_after, certify, genesis, leader, note, owner, register, sign,
-    witness,
+    EPOCH_MS, announce, block_after, certify, genesis, leader, note, owner, register, sign, witness,
 };
 
 /// Operation `number` of those that are valid on an empty ledger.
@@ -152,9 +151,9 @@ fn a_vote_is_stored_before_it_leaves() {
     let id = block.id();
     let actions = give(&mut voter, from, proposal(block), epoch);
     assert_eq!(votes(&actions), vec![id]);
-    let stored = actions.iter().position(|action| {
-        matches!(action, Action::Persist(Stored::Votes(votes)) if votes.epoch == epoch)
-    });
+    let stored = actions.iter().position(
+        |action| matches!(action, Action::Persist(Stored::Votes(votes)) if votes.epoch == epoch),
+    );
     let sent = actions
         .iter()
         .position(|action| matches!(action, Action::Send { .. } | Action::Broadcast { .. }));
@@ -181,9 +180,7 @@ fn a_second_block_of_a_leader_gets_no_vote_and_is_reported() {
     let epoch = epoch_of_another(0, 100);
     let from = leader(&genesis(4), epoch);
     let root = voter.chain().final_id();
-    let make = |chain: &Chain, number: u8| {
-        block_after(chain, root, 1, epoch, vec![noted(number)])
-    };
+    let make = |chain: &Chain, number: u8| block_after(chain, root, 1, epoch, vec![noted(number)]);
     let first = make(voter.chain(), 1);
     let second = make(voter.chain(), 2);
     let third = make(voter.chain(), 3);
@@ -426,7 +423,13 @@ fn a_question_is_answered_with_blocks_and_a_statement() {
             _ => None,
         })
         .collect();
-    let [Message::Blocks { blocks, more: false }, Message::Head { head }] = to_asker.as_slice()
+    let [
+        Message::Blocks {
+            blocks,
+            more: false,
+        },
+        Message::Head { head },
+    ] = to_asker.as_slice()
     else {
         panic!("{to_asker:?}");
     };

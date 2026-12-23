@@ -155,7 +155,15 @@ mod tests {
     fn ordinary_names_are_accepted() {
         let label = "a".repeat(63);
         let long = format!("{label}.tur");
-        for text in ["a.b", "mycompany.ai", "0.1", "a-b.c-d.e", "a--b.tur", "abc--d.tur", long.as_str()] {
+        for text in [
+            "a.b",
+            "mycompany.ai",
+            "0.1",
+            "a-b.c-d.e",
+            "a--b.tur",
+            "abc--d.tur",
+            long.as_str(),
+        ] {
             assert_eq!(name(text).as_str(), text);
         }
         // Three labels of 63 and one of 61, with the dots, are 253.

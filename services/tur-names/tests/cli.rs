@@ -250,7 +250,10 @@ fn a_name_is_announced_and_registered_with_two_files() {
     apply(&mut state, &second, 160_000).expect("registered");
     let record = state.record(&support::name("mine.tur.alt")).expect("there");
     assert_eq!(record.owner, single(1));
-    assert_eq!(record.target.and_then(|shown| shown.pin).map(|pin| pin.seq), Some(7));
+    assert_eq!(
+        record.target.and_then(|shown| shown.pin).map(|pin| pin.seq),
+        Some(7)
+    );
 
     // The salt of one announcement is not overwritten by another.
     announce[3] = "again.json";
@@ -340,7 +343,9 @@ fn a_saved_state_is_shown_and_damage_is_noticed() {
     let other = ["state", "show", "state.json", "--name", "other.tur"];
     scratch.refused(&other, "TUR-NAMES-NAME-004");
 
-    let changed = scratch.read("state.json").replace("\"epoch\": 1", "\"epoch\": 2");
+    let changed = scratch
+        .read("state.json")
+        .replace("\"epoch\": 1", "\"epoch\": 2");
     std::fs::write(scratch.file("state.json"), changed).expect("written");
     let damaged = ["state", "show", "state.json"];
     scratch.refused(&damaged, "TUR-NAMES-LEDGER-005");

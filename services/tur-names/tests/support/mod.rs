@@ -187,12 +187,9 @@ pub fn registration(owner: OwnerSpec, target: Option<Target>) -> Action {
 /// Whether a state has an operation: on a name, or an announcement that waits
 /// for its registration.
 pub fn recorded(state: &State, subject: &str, operation: &OpId) -> bool {
-    let announced = state
-        .committed()
-        .any(|one| one.operation == *operation);
+    let announced = state.committed().any(|one| one.operation == *operation);
     announced
-        || Name::parse(subject)
-            .is_ok_and(|subject| state.applied_at(&subject, operation).is_some())
+        || Name::parse(subject).is_ok_and(|subject| state.applied_at(&subject, operation).is_some())
 }
 
 /// A name.
@@ -429,7 +426,9 @@ impl Network {
 
     /// Whether a node is running.
     pub fn is_up(&self, id: NodeId) -> bool {
-        self.hosts.get(&id).is_some_and(|host| host.engine.is_some())
+        self.hosts
+            .get(&id)
+            .is_some_and(|host| host.engine.is_some())
     }
 
     /// Puts a node into a group. All begin in group 0.
@@ -461,7 +460,11 @@ impl Network {
 
     fn witness_event(&mut self, id: NodeId, event: witness::Event) {
         let now = self.now_ms;
-        let actions = match self.hosts.get_mut(&id).and_then(|host| host.engine.as_mut()) {
+        let actions = match self
+            .hosts
+            .get_mut(&id)
+            .and_then(|host| host.engine.as_mut())
+        {
             Some(Engine::Witness(witness)) => witness.handle(event, now),
             _ => return,
         };
@@ -492,7 +495,11 @@ impl Network {
 
     fn follower_event(&mut self, id: NodeId, event: follower::Event) {
         let now = self.now_ms;
-        let actions = match self.hosts.get_mut(&id).and_then(|host| host.engine.as_mut()) {
+        let actions = match self
+            .hosts
+            .get_mut(&id)
+            .and_then(|host| host.engine.as_mut())
+        {
             Some(Engine::Follower(follower)) => follower.handle(event, now),
             _ => return,
         };
@@ -554,7 +561,8 @@ impl Network {
                 if to.len() > 1 && self.is_own_block(from, block) =>
             {
                 let other = self.other_block(from, block);
-                let other = other.map_or_else(|| message.clone(), |block| Message::Proposal { block });
+                let other =
+                    other.map_or_else(|| message.clone(), |block| Message::Proposal { block });
                 for (index, to) in to.into_iter().enumerate() {
                     let version = if index == 0 { &message } else { &other };
                     self.post(from, to, version.clone());
@@ -571,7 +579,14 @@ impl Network {
             {
                 for to in to {
                     let blocks = Vec::new();
-                    self.post(from, to, Message::Blocks { blocks, more: false });
+                    self.post(
+                        from,
+                        to,
+                        Message::Blocks {
+                            blocks,
+                            more: false,
+                        },
+                    );
                 }
             }
             (Some(Behaviour::ServesForgery), Message::Blocks { .. })

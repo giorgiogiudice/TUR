@@ -13,9 +13,7 @@ use support::{DAY_MS, EPOCH_MS, Network, name, owner, recorded, registration, sh
 use tur_names::codes::NamesCode;
 use tur_names::op::{Operation, Permission, Recovery, SubnameMode, TargetChoice};
 use tur_names::record::{Change, Mode, NameRecord};
-use tur_names::{
-    Action, LedgerId, OpId, OwnerSecret, OwnerSpec, SignedOperation,
-};
+use tur_names::{Action, LedgerId, OpId, OwnerSecret, OwnerSpec, SignedOperation};
 use tur_network::NodeId;
 
 const NAME: &str = "example.tur";
@@ -444,9 +442,7 @@ fn a_key_announces_only_so_many_names_in_a_day() {
 fn an_operation_counts_once_and_on_one_ledger() {
     let mut town = Town::with_name();
     let office = town.office;
-    let once = town
-        .network
-        .sign_on(office, NAME, target(2), &[&owner(1)]);
+    let once = town.network.sign_on(office, NAME, target(2), &[&owner(1)]);
     let id = town.network.submit(office, once.clone());
     let after = town
         .network

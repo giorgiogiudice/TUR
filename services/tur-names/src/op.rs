@@ -37,8 +37,8 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use tur_network::{ContentId, SiteId};
 use tur_network::encoding::{hex_decode_array, hex_encode};
+use tur_network::{ContentId, SiteId};
 
 use crate::codes::{NamesCode, NamesError};
 use crate::ids::{Commitment, Hasher, LedgerId, NoteHash, OpId, Salt, sha_256};
@@ -679,7 +679,11 @@ impl fmt::Display for Operation {
             writeln!(f, "{line}")?;
         }
         if self.action.answers_offer() {
-            writeln!(f, "made for epoch {} of the name and this offer", self.epoch)?;
+            writeln!(
+                f,
+                "made for epoch {} of the name and this offer",
+                self.epoch
+            )?;
         } else {
             writeln!(
                 f,
@@ -719,8 +723,7 @@ mod tests {
 
     #[test]
     fn an_operation_survives_the_journey() {
-        let signed =
-            SignedOperation::sign(&operation(), &[&owner(2), &owner(1)]).expect("signed");
+        let signed = SignedOperation::sign(&operation(), &[&owner(2), &owner(1)]).expect("signed");
         let text = serde_json::to_string(&signed).expect("written");
         let read: SignedOperation = serde_json::from_str(&text).expect("read");
         let verified = read.verify().expect("good");

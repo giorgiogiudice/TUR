@@ -166,7 +166,10 @@ impl FromStr for OwnerKey {
         // The checksum covers the scheme as it is meant to be, so another
         // scheme is looked at first.
         if bytes[0] != ED25519 {
-            return Err(invalid(format!("signature scheme {} is not known", bytes[0])));
+            return Err(invalid(format!(
+                "signature scheme {} is not known",
+                bytes[0]
+            )));
         }
         if bytes[33..] != key.checksum() {
             return Err(invalid("the checksum is wrong: a mistyped key".to_owned()));
@@ -344,11 +347,7 @@ impl OwnerSpec {
 
     /// The owner in words, with every key in full and its fingerprint.
     pub fn describe(&self) -> String {
-        let keys: Vec<String> = self
-            .keys
-            .iter()
-            .map(OwnerKey::describe)
-            .collect();
+        let keys: Vec<String> = self.keys.iter().map(OwnerKey::describe).collect();
         if keys.len() == 1 {
             keys.concat()
         } else {
@@ -434,10 +433,7 @@ pub fn load_owner_key(path: &Path) -> Result<OwnerSecret, NamesError> {
         )
     };
     let format = |detail: &str| {
-        NamesError::new(
-            NamesCode::KeyFormat,
-            format!("{} {detail}", path.display()),
-        )
+        NamesError::new(NamesCode::KeyFormat, format!("{} {detail}", path.display()))
     };
     let file = match File::open(path) {
         Ok(file) => file,
@@ -465,8 +461,7 @@ pub fn load_owner_key(path: &Path) -> Result<OwnerSecret, NamesError> {
     file.take(KEY_FILE_LIMIT)
         .read_to_string(&mut text)
         .map_err(|error| unreadable(&error))?;
-    let document: KeyFile =
-        serde_json::from_str(&text).map_err(|_| format("is not a key file"))?;
+    let document: KeyFile = serde_json::from_str(&text).map_err(|_| format("is not a key file"))?;
     if document.schema_version != SCHEMA_VERSION || document.kind != OWNER_KEY_KIND {
         return Err(format("has another version or kind"));
     }
@@ -490,7 +485,11 @@ mod tests {
         assert_eq!(text.parse::<OwnerKey>(), Ok(key));
         assert!(text.parse::<NodeId>().is_err());
         assert!(text.parse::<tur_network::SiteId>().is_err());
-        for wrong in [text[1..].to_owned(), format!("s{}", &text[1..]), text.to_uppercase()] {
+        for wrong in [
+            text[1..].to_owned(),
+            format!("s{}", &text[1..]),
+            text.to_uppercase(),
+        ] {
             let error = wrong.parse::<OwnerKey>().expect_err("not an owner key");
             assert_eq!(error.code, NamesCode::OwnerKeyInvalid);
         }
@@ -542,7 +541,10 @@ mod tests {
         let turned = OwnerSpec::new(vec![keys[2], keys[0], keys[1]], 2).expect("2 of 3");
         assert_eq!(spec, turned);
         let json = serde_json::to_string(&spec).expect("written");
-        assert_eq!(serde_json::from_str::<OwnerSpec>(&json).expect("read"), spec);
+        assert_eq!(
+            serde_json::from_str::<OwnerSpec>(&json).expect("read"),
+            spec
+        );
 
         let many: Vec<OwnerKey> = (1..=9).map(|number| owner(number).key()).collect();
         assert!(OwnerSpec::new(many[..8].to_vec(), 8).is_ok());

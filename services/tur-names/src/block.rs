@@ -649,11 +649,7 @@ impl CertifiedBlock {
             votes.push(vote);
         }
         if voters.len() < genesis.quorum() {
-            return uncertified(format!(
-                "{} of {} votes",
-                voters.len(),
-                genesis.quorum()
-            ));
+            return uncertified(format!("{} of {} votes", voters.len(), genesis.quorum()));
         }
         Ok((block, votes))
     }
@@ -715,7 +711,9 @@ mod tests {
             let error = Genesis::create(body).expect_err("outside the limits");
             assert_eq!(error.code, NamesCode::GenesisInvalid, "{number}");
         }
-        let more = genesis(4).text().replace("\"note\"", "\"more\": 1, \"note\"");
+        let more = genesis(4)
+            .text()
+            .replace("\"note\"", "\"more\": 1, \"note\"");
         assert!(Genesis::parse(&more).is_err());
         assert!(Genesis::parse("").is_err());
     }
@@ -762,7 +760,9 @@ mod tests {
 
         let code = |secret: &NodeSecret, block: &Block| {
             let signed = SignedBlock::sign(secret, block).expect("signed");
-            OpenBlock::open(&signed, &genesis).expect_err("refused").code
+            OpenBlock::open(&signed, &genesis)
+                .expect_err("refused")
+                .code
         };
         // Signed by another one, in the name of the leader or in its own.
         let other = witness((number + 1) % 4);
@@ -806,7 +806,10 @@ mod tests {
         let id = BlockId::from_bytes([1; 32]);
         let vote = SignedVote::sign(&witness(0), genesis.ledger(), 5, id).expect("signed");
         let open = vote.open(&genesis).expect("good");
-        assert_eq!((open.voter, open.epoch, open.block), (witness(0).node_id(), 5, id));
+        assert_eq!(
+            (open.voter, open.epoch, open.block),
+            (witness(0).node_id(), 5, id)
+        );
 
         let as_block = SignedBlock(vote.0.clone());
         assert!(OpenBlock::open(&as_block, &genesis).is_err());

@@ -89,7 +89,8 @@ impl Story {
     }
 
     fn by_bob(&mut self, action: Action) -> OpId {
-        self.network.done(self.bob, self.name, action, &[&bob_key()])
+        self.network
+            .done(self.bob, self.name, action, &[&bob_key()])
     }
 
     fn offer(&self, to: u8) -> Action {
@@ -136,7 +137,10 @@ fn show_step_1_alice_owns_the_name(subject: &'static str) {
     let story = Story::registered(subject);
     story.assert_owner(101, 1);
     for follower in story.followers() {
-        let answer = story.network.follower(follower).resolve(&support::name(subject));
+        let answer = story
+            .network
+            .follower(follower)
+            .resolve(&support::name(subject));
         assert_eq!(answer.value, Some(shows(1)));
         assert!(matches!(answer.standing, Standing::Current { .. }));
     }
@@ -241,12 +245,18 @@ fn show_steps_7_and_8_the_site_stays_until_bob_changes_it(subject: &'static str)
     let mut story = Story::registered(subject);
     story.transfer();
     for follower in story.followers() {
-        let answer = story.network.follower(follower).resolve(&support::name(subject));
+        let answer = story
+            .network
+            .follower(follower)
+            .resolve(&support::name(subject));
         assert_eq!(answer.value, Some(shows(1)));
     }
     story.by_bob(target(2));
     for follower in story.followers() {
-        let answer = story.network.follower(follower).resolve(&support::name(subject));
+        let answer = story
+            .network
+            .follower(follower)
+            .resolve(&support::name(subject));
         assert_eq!(answer.value, Some(shows(2)));
     }
 }
@@ -264,7 +274,10 @@ fn show_step_9_everybody_reads_the_same_history(subject: &'static str) {
     let name = support::name(subject);
     let history = story.network.follower(story.alice).history(&name).value;
     for follower in story.followers() {
-        assert_eq!(story.network.follower(follower).history(&name).value, history);
+        assert_eq!(
+            story.network.follower(follower).history(&name).value,
+            history
+        );
     }
     assert_eq!(history.len(), 4);
     assert!(matches!(history[0].change, Change::Registered { .. }));
@@ -299,10 +312,7 @@ fn it_works_with_one_witness_down_all_the_time() {
     story.register();
     story.transfer();
     story.by_bob(target(2));
-    assert_eq!(
-        story.network.record(story.carol, NAME).owner,
-        single(102)
-    );
+    assert_eq!(story.network.record(story.carol, NAME).owner, single(102));
     story.network.assert_consistent();
 }
 
@@ -439,9 +449,7 @@ fn a_name_is_offered_to_one_person_at_a_time() {
         target: TargetChoice::Keep,
     };
     let bob = story.bob;
-    story
-        .network
-        .done(bob, NAME, accept, &[&owner(recipient)]);
+    story.network.done(bob, NAME, accept, &[&owner(recipient)]);
     story.network.epochs(2);
     story.assert_owner(recipient, 2);
     assert_eq!(
@@ -465,7 +473,10 @@ fn a_follower_that_was_away_catches_up_by_itself() {
     let height = story.network.follower(bob).chain().final_height();
     assert!(height > 64, "{height}");
     story.network.restart(carol);
-    assert_eq!(story.network.follower(carol).standing(), Standing::Unconfirmed);
+    assert_eq!(
+        story.network.follower(carol).standing(),
+        Standing::Unconfirmed
+    );
     let caught_up = story.network.until(5, |network| {
         network.follower(carol).chain().final_height() >= height
     });

@@ -648,15 +648,17 @@ impl Change {
             ),
             Change::Removed => "removed by the name above".to_owned(),
             Change::Released { owner } => {
-                format!("released, now independent and owned by {}", owner.describe())
+                format!(
+                    "released, now independent and owned by {}",
+                    owner.describe()
+                )
             }
             Change::Rotated { owner, .. } => {
                 format!("the owner took new keys: {}", owner.describe())
             }
-            Change::Followed { owner, .. } => format!(
-                "went along with the name above to {}",
-                owner.describe()
-            ),
+            Change::Followed { owner, .. } => {
+                format!("went along with the name above to {}", owner.describe())
+            }
         }
     }
 }

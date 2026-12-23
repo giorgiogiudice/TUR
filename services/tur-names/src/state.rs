@@ -93,9 +93,7 @@ use crate::op::{
     Action, Operation, Permission, SubnameMode, Target, TargetChoice, VerifiedOperation, commitment,
 };
 use crate::owner::{OwnerKey, OwnerSpec};
-use crate::record::{
-    Admin, Change, HistoryEntry, Mode, NameRecord, PendingRecovery, Transfer,
-};
+use crate::record::{Admin, Change, HistoryEntry, Mode, NameRecord, PendingRecovery, Transfer};
 
 /// The most administrators of one name.
 pub const MAX_ADMINS: usize = 16;
@@ -368,10 +366,7 @@ impl State {
         committed: Vec<Committed>,
     ) -> Result<State, NamesError> {
         let mut state = State::new(genesis);
-        for (list, map) in [
-            (records, &mut state.records),
-            (removed, &mut state.removed),
-        ] {
+        for (list, map) in [(records, &mut state.records), (removed, &mut state.removed)] {
             for record in list {
                 let id = record.id;
                 if record.name.id(&state.rules.ledger) != id {
@@ -556,10 +551,10 @@ impl State {
             let day = at / DAY_MS;
             self.registrations.retain(|_, one| one.day == day);
             for &key in operation.signers() {
-                let one = self
-                    .registrations
-                    .entry(key)
-                    .or_insert(Registrations { key, day, count: 0 });
+                let one =
+                    self.registrations
+                        .entry(key)
+                        .or_insert(Registrations { key, day, count: 0 });
                 one.count = one.count.saturating_add(1);
             }
         }
@@ -578,15 +573,9 @@ impl State {
             if let Some(old) = self.removed.get(&id)
                 && operation.epoch <= old.record.epoch
             {
-                return refuse(
-                    NamesCode::OpWrongEpoch,
-                    format!("{name} was removed"),
-                );
+                return refuse(NamesCode::OpWrongEpoch, format!("{name} was removed"));
             }
-            return refuse(
-                NamesCode::NameUnknown,
-                format!("{name} is not registered"),
-            );
+            return refuse(NamesCode::NameUnknown, format!("{name} is not registered"));
         };
         let record = &kept.record;
         let ahead = |what: &str, made_for: u64, current: u64| {
@@ -633,12 +622,7 @@ impl State {
         Ok(record)
     }
 
-    fn plan(
-        &self,
-        verified: &VerifiedOperation,
-        at: u64,
-        height: u64,
-    ) -> Result<Plan, NamesError> {
+    fn plan(&self, verified: &VerifiedOperation, at: u64, height: u64) -> Result<Plan, NamesError> {
         let operation = verified.operation();
         if operation.ledger != self.rules.ledger {
             return refuse(
@@ -685,8 +669,7 @@ impl State {
         if let Some(late) = &overdue {
             step.write(&mut record, Change::TransferExpired { transfer: late.id });
         }
-        if record.mode == Mode::Delegated && !matches!(operation.action, Action::SetTarget { .. })
-        {
+        if record.mode == Mode::Delegated && !matches!(operation.action, Action::SetTarget { .. }) {
             return refuse(
                 NamesCode::DelegatedOnly,
                 format!("{} belongs to the name above it", record.name),
@@ -962,9 +945,10 @@ impl State {
         }
         let day = step.at / DAY_MS;
         for key in step.signers {
-            let full = self.registrations.get(key).is_some_and(|one| {
-                one.day == day && one.count >= self.rules.max_registrations
-            });
+            let full = self
+                .registrations
+                .get(key)
+                .is_some_and(|one| one.day == day && one.count >= self.rules.max_registrations);
             if full {
                 return refuse(
                     NamesCode::RegistrationLimit,

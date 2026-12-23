@@ -345,7 +345,11 @@ fn an_administrator_does_what_it_may_and_no_more() {
         assert_eq!(code, NamesCode::PermissionMissing);
     }
     // To give a name away for good is for the owner, whatever is permitted.
-    ledger.ok(NAME, admin(2, &[Permission::Target, Permission::Subnames]), &[&owner(1)]);
+    ledger.ok(
+        NAME,
+        admin(2, &[Permission::Target, Permission::Subnames]),
+        &[&owner(1)],
+    );
     ledger.ok(NAME, delegate(None), &[&owner(2)]);
     let child = name("mail.example.tur");
     let independent = Action::SubnameCreate {
@@ -405,7 +409,12 @@ fn an_appointment_has_to_make_sense() {
     let both = [Permission::Target, Permission::Subnames];
     ledger.ok(NAME, admin(10, &both), &[&owner(1)]);
     assert_eq!(ledger.record(NAME).admins.len(), MAX_ADMINS);
-    let keys: Vec<OwnerKey> = ledger.record(NAME).admins.iter().map(|one| one.key).collect();
+    let keys: Vec<OwnerKey> = ledger
+        .record(NAME)
+        .admins
+        .iter()
+        .map(|one| one.key)
+        .collect();
     assert!(keys.is_sorted());
 }
 
@@ -678,7 +687,10 @@ fn a_delegated_name_belongs_to_the_one_above() {
     let mut ledger = Ledger::with_name();
     ledger.ok(NAME, delegate(Some(3)), &[&owner(1)]);
     let child = ledger.record(CHILD);
-    assert_eq!((child.mode, child.epoch, child.version), (Mode::Delegated, 1, 1));
+    assert_eq!(
+        (child.mode, child.epoch, child.version),
+        (Mode::Delegated, 1, 1)
+    );
     assert_eq!(child.owner, single(1));
     assert_eq!(child.parent, Some(ledger.record(NAME).id));
     ledger.ok(CHILD, target(3), &[&owner(3)]);
@@ -690,7 +702,12 @@ fn a_delegated_name_belongs_to_the_one_above() {
         child: name("a.www.example.tur"),
         mode: SubnameMode::Delegated { manager: None },
     };
-    for action in [offer_to(2), recovery(2), admin(2, &[Permission::Target]), below] {
+    for action in [
+        offer_to(2),
+        recovery(2),
+        admin(2, &[Permission::Target]),
+        below,
+    ] {
         let code = ledger.refused(CHILD, action, &[&owner(1)]);
         assert_eq!(code, NamesCode::DelegatedOnly);
     }
@@ -1051,7 +1068,10 @@ fn an_owner_takes_other_keys_and_keeps_everything() {
         previous: single(1),
         owner: single(2),
     };
-    assert_eq!(record.history.last().map(|last| &last.change), Some(&expected));
+    assert_eq!(
+        record.history.last().map(|last| &last.change),
+        Some(&expected)
+    );
     let child = ledger.record(CHILD);
     assert_eq!((child.owner.clone(), child.epoch), (single(2), 2));
     assert_eq!(child.manager, Some(owner(3).key()));
@@ -1087,7 +1107,11 @@ fn an_answer_is_for_one_offer_and_states_no_version() {
     let mut ledger = Ledger::with_name();
     let first = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
     let accepted = signed(&ledger.state, NAME, accept(first), &[&owner(2)]);
-    ledger.ok(NAME, Action::TransferCancel { transfer: first }, &[&owner(1)]);
+    ledger.ok(
+        NAME,
+        Action::TransferCancel { transfer: first },
+        &[&owner(1)],
+    );
     // The same offer once more is another offer.
     ledger.ok(NAME, offer_to(2), &[&owner(1)]);
     let error = ledger.apply(&accepted).expect_err("for the first offer");

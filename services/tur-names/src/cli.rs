@@ -312,7 +312,11 @@ pub enum OpCommand {
         #[command(flatten)]
         common: Common,
         /// A recovery key; repeat it for several
-        #[arg(long = "by", value_name = "OWNER-KEY", required_unless_present = "none")]
+        #[arg(
+            long = "by",
+            value_name = "OWNER-KEY",
+            required_unless_present = "none"
+        )]
         by: Vec<String>,
         /// How many of the recovery keys have to sign
         #[arg(long, value_name = "N")]
@@ -675,8 +679,8 @@ fn output(error: &std::io::Error) -> Failure {
 }
 
 fn print_json<T: Serialize>(report: &T, out: &mut dyn Write) -> Result<(), Failure> {
-    let text = serde_json::to_string_pretty(report)
-        .map_err(|error| Failure::Output(error.to_string()))?;
+    let text =
+        serde_json::to_string_pretty(report).map_err(|error| Failure::Output(error.to_string()))?;
     writeln!(out, "{text}").map_err(|error| output(&error))
 }
 
@@ -889,8 +893,7 @@ fn genesis_warnings(genesis: &Genesis) -> Vec<String> {
         }
     }
     if genesis.tolerated() == 0 {
-        warnings
-            .push("WARNING: with fewer than 4 witnesses, none may be dishonest.".to_owned());
+        warnings.push("WARNING: with fewer than 4 witnesses, none may be dishonest.".to_owned());
     }
     warnings
 }
@@ -1012,7 +1015,11 @@ fn place(common: &Common, bound: Bound) -> Result<Place, Failure> {
                     format!("{name} is not in {}", path.display()),
                 )
             })?;
-            let version = if bound == Bound::Epoch { 0 } else { record.version };
+            let version = if bound == Bound::Epoch {
+                0
+            } else {
+                record.version
+            };
             (record.epoch, version)
         };
         return Ok(Place {
@@ -1195,7 +1202,11 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
         }
         OpCommand::RemoveAdmin { common, admin } => {
             let key = admin.parse::<OwnerKey>()?;
-            (common, place(common, Bound::Version)?, Action::RemoveAdmin { key })
+            (
+                common,
+                place(common, Bound::Version)?,
+                Action::RemoveAdmin { key },
+            )
         }
         OpCommand::SetRecovery {
             common,
@@ -1271,12 +1282,16 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             let action = Action::RecoveryStart { new_owner };
             (common, place(common, Bound::Version)?, action)
         }
-        OpCommand::RecoveryCancel { common } => {
-            (common, place(common, Bound::Version)?, Action::RecoveryCancel)
-        }
-        OpCommand::RecoveryFinish { common } => {
-            (common, place(common, Bound::Version)?, Action::RecoveryFinish)
-        }
+        OpCommand::RecoveryCancel { common } => (
+            common,
+            place(common, Bound::Version)?,
+            Action::RecoveryCancel,
+        ),
+        OpCommand::RecoveryFinish { common } => (
+            common,
+            place(common, Bound::Version)?,
+            Action::RecoveryFinish,
+        ),
         OpCommand::SubnameCreate {
             common,
             child,
@@ -1386,11 +1401,7 @@ fn state_show(
     print_lines(&lines, out)
 }
 
-fn print_names(
-    snapshot: &ReadSnapshot,
-    json: bool,
-    out: &mut dyn Write,
-) -> Result<(), Failure> {
+fn print_names(snapshot: &ReadSnapshot, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
     let ledger = snapshot.state.ledger();
     if json {
         let names = snapshot
@@ -1497,7 +1508,9 @@ mod tests {
 
     #[test]
     fn several_keys_need_a_threshold() {
-        let keys: Vec<String> = (1..=3).map(|number| owner(number).key().to_string()).collect();
+        let keys: Vec<String> = (1..=3)
+            .map(|number| owner(number).key().to_string())
+            .collect();
         assert!(matches!(parse_owner(&keys, None), Err(Failure::Usage(_))));
         let owner = parse_owner(&keys, Some(2)).expect("2 of 3");
         assert_eq!((owner.keys().len(), owner.threshold()), (3, 2));

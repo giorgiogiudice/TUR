@@ -12,9 +12,7 @@ use crate::block::{Block, CertifiedBlock, Genesis, GenesisBody, SignedBlock, Sig
 use crate::chain::Chain;
 use crate::ids::{BlockId, Commitment, Salt};
 use crate::name::Name;
-use crate::op::{
-    Action, Operation, SignedOperation, Target, VerifiedOperation, commitment,
-};
+use crate::op::{Action, Operation, SignedOperation, Target, VerifiedOperation, commitment};
 use crate::owner::{OwnerSecret, OwnerSpec};
 use crate::state::State;
 

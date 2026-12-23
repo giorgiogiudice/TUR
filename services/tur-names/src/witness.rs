@@ -447,8 +447,7 @@ impl Witness {
         self.votes.halted = true;
         out.votes = true;
         if let Some(conflict) = self.chain.conflict() {
-            out.notices
-                .push(Notice::Halted(Box::new(conflict.clone())));
+            out.notices.push(Notice::Halted(Box::new(conflict.clone())));
         }
     }
 
@@ -682,13 +681,7 @@ impl Witness {
         }
     }
 
-    fn blocks(
-        &mut self,
-        from: NodeId,
-        blocks: &[CertifiedBlock],
-        more: bool,
-        out: &mut Outbox,
-    ) {
+    fn blocks(&mut self, from: NodeId, blocks: &[CertifiedBlock], more: bool, out: &mut Outbox) {
         let mut new = false;
         for certified in blocks {
             match self.chain.add_certified(certified) {

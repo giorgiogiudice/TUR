@@ -321,11 +321,7 @@ fn an_undecided_operation_is_sent_again() {
 fn a_follower_goes_on_where_it_stopped() {
     let mut follower = fresh();
     let mut saved = Saved::default();
-    for action in give(
-        &mut follower,
-        0,
-        blocks(named()),
-    ) {
+    for action in give(&mut follower, 0, blocks(named())) {
         if let Action::Persist(stored) = action {
             saved.store(stored);
         }

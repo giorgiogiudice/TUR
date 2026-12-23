@@ -484,14 +484,16 @@ impl Chain {
         if epoch > self.horizon {
             return Err(NamesError::new(
                 NamesCode::BlockFuture,
-                format!("for epoch {epoch}, and {} is the last to count", self.horizon),
+                format!(
+                    "for epoch {epoch}, and {} is the last to count",
+                    self.horizon
+                ),
             ));
         }
         let parent = block.block().parent;
         let height = block.block().height;
-        let on_final = height > 0
-            && height <= self.root.height
-            && self.final_at(height - 1) == Some(parent);
+        let on_final =
+            height > 0 && height <= self.root.height && self.final_at(height - 1) == Some(parent);
         let beside = on_final || self.side.contains_key(&parent);
         if beside {
             self.add_side(&block, certified.clone())?;
@@ -689,11 +691,9 @@ impl Chain {
         let at = self.genesis.time_of(block.epoch);
         let mut state = State::clone(&parent.state);
         for operation in open.operations() {
-            state
-                .apply(operation, at, block.height)
-                .map_err(|error| {
-                    NamesError::new(NamesCode::BlockInvalidOperation, error.to_string())
-                })?;
+            state.apply(operation, at, block.height).map_err(|error| {
+                NamesError::new(NamesCode::BlockInvalidOperation, error.to_string())
+            })?;
         }
         if state.hash() != block.state {
             return Err(mismatch());

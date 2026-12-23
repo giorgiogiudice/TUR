@@ -1041,7 +1041,10 @@ mod tests {
         for &code in NamesCode::all() {
             assert_eq!(NamesCode::from_text(code.as_str()), Some(code));
             let json = serde_json::to_string(&code).expect("written");
-            assert_eq!(serde_json::from_str::<NamesCode>(&json).expect("read"), code);
+            assert_eq!(
+                serde_json::from_str::<NamesCode>(&json).expect("read"),
+                code
+            );
         }
         assert!(serde_json::from_str::<NamesCode>("\"TUR-NAMES-OP-999\"").is_err());
     }
