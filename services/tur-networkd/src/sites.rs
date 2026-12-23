@@ -672,9 +672,16 @@ impl Readable {
 /// published, fetched or imported here and that was not withdrawn. The node
 /// pins a version only when all of it is here. What is kept only for others
 /// is not among it.
+///
+/// A sealed site is never among it, whether this computer has its key or not:
+/// the gateway answers as for a site that is not here. Every user and every
+/// program of the computer can read what the gateway serves, and a sealed site
+/// was sealed against exactly those
+/// (`docs/architecture/tur-network-private-data.md`, section 7.6). Both the
+/// pin and the record are asked, so that one wrong mark is not enough.
 pub fn browsable(book: &SiteBook, pins: &Pins) -> BTreeMap<SiteId, Readable> {
     pins.iter()
-        .filter(|pin| !matches!(pin.reason, PinReason::Hosted { .. }))
+        .filter(|pin| !pin.sealed && !matches!(pin.reason, PinReason::Hosted { .. }))
         .filter_map(|pin| {
             let site = pin.reason.site();
             let (record, envelope) = book.current(&site)?;
@@ -685,7 +692,8 @@ pub fn browsable(book: &SiteBook, pins: &Pins) -> BTreeMap<SiteId, Readable> {
                 withdrawn: book.withdrawn_up_to(&site),
                 records: book.history(&site),
             };
-            (record.root == pin.root).then(|| (site, readable()))
+            let is_open = record.sealed.is_none();
+            (is_open && record.root == pin.root).then(|| (site, readable()))
         })
         .collect()
 }
@@ -855,6 +863,24 @@ mod tests {
         assert_eq!(package.record.root, root);
         assert_eq!(package.chain, book.history(&site));
         assert!(other.has(&root));
+    }
+
+    #[test]
+    fn a_sealed_site_is_not_among_what_the_gateway_shows() {
+        let mut store = MemoryStore::new();
+        let (mut book, mut pins) = (SiteBook::default(), Pins::default());
+        let site = secret(1).site_id();
+        let reason = PinReason::Fetched { site };
+        let root = version(1, "text", reason, &mut book, &mut pins, &mut store);
+        assert!(browsable(&book, &pins).contains_key(&site));
+        // The same pin with the mark that the pin of a sealed version has.
+        pins.replace(Pin {
+            root,
+            reason,
+            since: NOW,
+            sealed: true,
+        });
+        assert!(browsable(&book, &pins).is_empty());
     }
 
     #[test]
