@@ -29,6 +29,8 @@
 //! * [`site`]: sites, their keys, signed versions, withdrawals and names.
 //! * [`package`]: a whole site in a directory, to carry on any medium.
 //! * [`exchange`]: what nodes say to each other about blobs and sites.
+//! * [`fetch`]: fetching a site from whoever has it.
+//! * [`hosting`]: copies on other nodes, and how many are verified.
 //! * [`settings`]: the settings, all of which start switched off.
 //! * [`node`]: the node itself, which joins all of the above.
 //! * [`files`]: how state files are read and written.
@@ -105,7 +107,9 @@ pub mod content;
 pub mod encoding;
 pub mod envelope;
 pub mod exchange;
+pub mod fetch;
 pub mod files;
+pub mod hosting;
 pub mod identity;
 mod keys;
 pub mod message;
