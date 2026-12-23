@@ -65,11 +65,13 @@ included, and every assertion held.
 ## Run it
 
 By hand: workflow `exp-network`, scope `nat`. The results are in the artifact
-`exp-network-nat`. `run.py` says at its top how it is called.
+`exp-network-nat`. `run.py` says at its top how it is called. The input `names`
+is on; without it P10 and P10b are left out.
 
 | File | |
 |---|---|
 | `run.py` | builds the network, runs the phases, writes the results |
+| `rehearsal.py` | a part of `run.py --self-test`: P10 with invented programs and an invented clock, once without a fault and once with each of five faults. It tests the harness and is no evidence about TUR. |
 | `relay.rs` | the relay, `tur-test-relay`, built only with the feature `nat-test` |
 
 The daemon is built without any feature, so it is the program people get. The
@@ -89,6 +91,10 @@ the check of certificates is never off.
       192.168.1.10   .2.10      .3.10      .4.10
 ```
 
+The four witnesses of P10, w1 to w4, are on the bridge like the relay, without a
+router: 203.0.113.11 to .14, UDP port 4433. Their namespaces are there from P0
+on, and nothing runs in them before P10.
+
 Every box is a network namespace. None is connected to the runner's own
 network: only the nodes have a default route, and it ends at their router. IPv6
 is off.
@@ -105,7 +111,7 @@ before the hole exists. If the router accepted it, connection tracking would
 remember it and give the node behind it another port. P0 measures all of this
 before any daemon starts.
 
-A packet that leaves a router or the relay is delayed by 20 ms (`tc netem`), if
+A packet that leaves a router, the relay or a witness is delayed by 20 ms (`tc netem`), if
 the kernel of the runner can do it. `environment.delay` in the results says
 whether it did.
 
@@ -122,6 +128,8 @@ whether it did.
 | P5 | n1 and n3 pair | messages arrive exactly once; both sides report the path the capture shows |
 | P5b | n1 and n4 pair as nodes of one person | n4 gets no peer and no address record but n1's; it refuses to send n2 a message; no packet goes between their routers |
 | P9 | n1 publishes a site of about 2 MiB; n2 fetches it over the direct path and n3 through the relay | the gateway of each serves every file with the right bytes, and nothing under another name; in the capture the site went from router to router for n2 and through the relay for n3; no stream was given up |
+| P10 | a name is registered and changes hands; four witnesses, three followers | see [below](#p10-a-name-changes-hands) |
+| P10b | n1, n2 and n3 are started without names again, and n2 and n3 revoke each other | n1 is connected with both again; n2 and n3 are strangers; no packet goes to or from a witness for 5 s |
 | P6 | n2 is killed and started again | the 3 messages sent meanwhile arrive exactly once, in order |
 | P7 | r2 gets another address | nothing; it is measured whether and when messages arrive again |
 | P8 | silence | every packet has two ends in the test, or comes from one and cannot leave the link; no router saw a packet for elsewhere; no message of the whole run is lost or repeated |
@@ -145,6 +153,78 @@ they trust themselves. So n4 does not become a peer of n2. That n1 did send the
 record cannot be seen, because the connection is encrypted and n4 drops it
 without a line in its log. An own node that trusts the third node too is not
 tested.
+
+## P10: a name changes hands
+
+**Written, not yet run.** What follows was written down before the first run.
+
+> **Hypothesis.** A name changes hands between separate processes behind
+> routers with one witness down, and a follower that is cut off refuses rather
+> than serves what is stale.
+>
+> **Kill criteria.** Any follower reports an owner that was never final. The
+> gateway serves a name while its follower is beyond the limit for staleness.
+> The secret key of an owner is found outside the harness's directory for keys.
+> Any packet of the ledger goes to an address the test did not set up.
+
+Alice's daemon is n1, Bob's is n2, and n3, behind the router that randomises
+ports, belongs to somebody who only reads. All three are started again as
+followers of a ledger that is made in the run. The witnesses w1 to w4 are four
+more daemons with keys and directories of their own.
+
+| Genesis | | Why |
+|---|---|---|
+| witnesses | 4, so 3 have to agree | the smallest number that bears one failure |
+| suffix | `ai` | the name in the brief; a real ledger should not offer it |
+| epoch | 1000 ms | a proposal and its votes need 40 ms on the wire, and daemons look at the clock every 250 ms |
+| age of an announcement | 3 s to 1 h | at least one epoch is required; the options count in seconds and hours |
+| all others | as `tur-names genesis new` sets them | none of them runs out in this test |
+
+| Step | What happens | What is asserted |
+|---|---|---|
+| 0 | witnesses and followers start | each has its role |
+| 1 | | a quorum confirms what each follower has |
+| 2 | Alice announces and registers `mycompany.ai` through n1 | final; n2 and n3 name the same owner |
+| 3 | it shows a site of hers, which n3 fetches | the gateway of n3 answers under the name: 404 before the fetch, then the exact bytes and the four `TUR-` headers |
+| 4 | **w4 is killed.** Alice offers the name to Bob | n2 lists the offer with both keys; all three still say Alice |
+| 5 | Bob accepts through n2 | all three say Bob, epoch 2 |
+| 9 | w3 is stopped too, and Bob appoints an administrator | undecided for 12 s, and no follower reports it; final once w3 is back; then w4 comes back and has the same height |
+| 6 | Alice hands in what she signed before the transfer, and something signed now | `TUR-NAMES-OP-003` and `TUR-NAMES-OWNER-003`; the record is unchanged |
+| 7 | Bob's own site | n3 serves the kept site in epoch 2, and Bob's after a fetch from n2 |
+| 8 | | the same history at n1, n2 and n3, with the six steps in order |
+| 10 | r3 drops everything between n3 and the witnesses | `names resolve` answers as of a time that stands still; more than 15 s after that time the gateway says 503; without the block it serves again |
+| 11 | capture, logs and disks are looked at | the kill criteria, and who spoke with whom |
+
+Step 9 comes before step 6 so that w4 is down for no longer than the story
+needs. Step 11 is done also if the story breaks off, but not if the phase runs
+into its limit of 480 s; then no kill criterion is judged.
+
+- `measurements.steps` says for each step whether it `ran` to its end and
+  whether all it asserted `held`. If one did not run, the phase is not green.
+- `measurements.kill_criteria_met` has the four answers. `true` is a finding
+  about TUR. `not known` means that no witness could be asked any more.
+- Every owner that a follower told is compared with the final history at the
+  height it told. Every answer 200 under the name is compared with the time in
+  `TUR-Names-Verified-As-Of`, by a clock that is read before the question.
+- `bytes_of_each_witness` and `bytes_between` count whole packets. The classes in
+  `traffic` are `node-witness`, `witness-witness` and `witness-relay`; the last
+  must not appear.
+- The refusals in step 6 are decided by n1 itself, from the final blocks it has.
+  No witness is asked, so the step does not show that a witness refuses too.
+- A daemon uses one UDP port for everything, and all of it is encrypted. So the
+  capture cannot tell whether two *paired* followers speak about the ledger. It
+  can for n2 and n3, which had no packets for each other before they were paired
+  in step 7. For the others there is only the log: every connection for the
+  ledger was dialled by the follower and leads to a witness.
+
+The people's keys are made in the run, in the directory `owners` of the work
+directory, which is deleted at the end. If one is found in the results it is
+removed, and the run counts as a harness error.
+
+**P10 does not show, even if it is green:** that the witnesses are independent
+(one person started them all, on one computer); real routers or real distances;
+clocks that disagree, since all share one; a witness that lies; more than four
+witnesses; or a ledger that is older than some minutes.
 
 ## Reading the results
 
@@ -175,7 +255,7 @@ again after every step, so it is there even if the run is cut off.
 - `n2` and `n3` in P9 have the seconds from the command to the end of the fetch,
   and the bytes that programs sent each way meanwhile.
 - `traffic` has the packets and bytes for each pair of addresses. `class` is
-  `node-relay`, `router-router`, `harness` (the probes, and ARP),
+  `node-relay`, `router-router`, those of P10, `harness` (the probes, and ARP),
   `link-local, cannot be routed` (from a test address to 224.0.0.0/24 or a
   broadcast address), or `stranger`, which must not appear.
 - tcpdump drops what it has not read when it is told to end, so the capture says

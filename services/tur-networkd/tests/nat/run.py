@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 """Whole TUR Network daemons behind simulated home routers.
 
-    sudo /usr/bin/python3 run.py --output DIR --daemon FILE --core FILE --relay FILE
+    sudo /usr/bin/python3 run.py --output DIR --daemon FILE --core FILE --relay FILE --names FILE
     sudo /usr/bin/python3 run.py --output DIR --phases P0
     python3 run.py --verdict DIR
     python3 run.py --self-test
 
 README.md in this directory says what is measured and what it does not show.
-The first form is the whole experiment. The second checks only that this
+The first form is the whole experiment; with --without-names the phases about
+names are left out, and --names is not needed. The second checks only that this
 machine can simulate the network, and needs no program that has to be compiled.
 The third reads the results of a run again and answers with its exit code; the
 fourth checks the parts of this file that need no network.
@@ -24,6 +25,7 @@ tcpdump.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import dataclasses
 import http.client
@@ -59,7 +61,12 @@ ROUTERS = {f"203.0.113.{number}": f"r{number}" for number in NUMBERS}
 # What r2 is renumbered to in P7.
 SECOND_ADDRESS = "203.0.113.22"
 ROUTERS[SECOND_ADDRESS] = "r2"
-TEST_ADDRESSES = {RELAY, HOST_A, HOST_B, *ROUTERS}
+# The witnesses of the ledger of names (P10). Like the relay they have no router
+# in front. Their addresses are known here before anything is sent from them.
+WITNESS_NUMBERS = (1, 2, 3, 4)
+WITNESSES = {f"203.0.113.{10 + number}": f"w{number}" for number in WITNESS_NUMBERS}
+LEDGER_PORT = 4433
+TEST_ADDRESSES = {RELAY, HOST_A, HOST_B, *ROUTERS, *WITNESSES}
 RANDOMISING = {3}
 # Nobody has this address, and no router has a route to it: whoever asks for a
 # name is seen in the counter `outside` of the router.
@@ -77,13 +84,19 @@ ROUTER_KIND = {
 GATEWAY_PORT = 8088
 SITE_BYTES = 2 * 1024 * 1024
 
-CAPTURE_PACKETS = 150_000
+# The ledger of names alone is some hundred packets a second while it runs. If
+# the capture ended at this number, P8 would prove nothing.
+CAPTURE_PACKETS = 600_000
 SNAP = 96
 DEFAULT_DELAY_MS = 20
+# For all phases but those about names, which bring their own limits with them.
 TOTAL_SECONDS = 13 * 60
 
 RELAY_CONTACT = "node-relay"
 DIRECT = "router-router"
+LEDGER = "node-witness"
+AMONG_WITNESSES = "witness-witness"
+WITNESS_RELAY = "witness-relay"
 HARNESS = "harness"
 LINK_LOCAL = "link-local, cannot be routed"
 STRANGER = "stranger"
@@ -101,6 +114,14 @@ def node_ns(number: int) -> str:
     return f"{PREFIX}n{number}"
 
 
+def witness_ns(number: int) -> str:
+    return f"{PREFIX}w{number}"
+
+
+def witness_address(number: int) -> str:
+    return f"203.0.113.{10 + number}"
+
+
 def inside_address(number: int) -> str:
     return f"192.168.{number}.10"
 
@@ -109,7 +130,7 @@ def outside_address(number: int) -> str:
     return f"203.0.113.{number}"
 
 
-NAMESPACES = [INET, RELAY_NS, *map(router, NUMBERS), *map(node_ns, NUMBERS)]
+NAMESPACES = [INET, RELAY_NS, *map(router, NUMBERS), *map(node_ns, NUMBERS), *map(witness_ns, WITNESS_NUMBERS)]
 
 
 def ruleset(number: int) -> str:
@@ -155,6 +176,23 @@ def ruleset(number: int) -> str:
 """
 
 
+def cut_off_rules() -> str:
+    """Keeps the node behind a router from the witnesses and from nobody else.
+    A table of its own, so that it can be taken away as a whole. It comes before
+    the rule that lets in what belongs to a connection."""
+    addresses = ", ".join(WITNESSES)
+    return f"""table inet cutoff {{
+    counter withheld {{
+    }}
+    chain before_the_others {{
+        type filter hook forward priority -10; policy accept;
+        ip daddr {{ {addresses} }} counter name "withheld" drop
+        ip saddr {{ {addresses} }} counter name "withheld" drop
+    }}
+}}
+"""
+
+
 # ----- What can go wrong ---------------------------------------------------
 
 
@@ -176,8 +214,15 @@ class NotRun(Exception):
 TICKET = re.compile(r"tur-pair:[^\s\"',]+")
 
 
+# The secret keys of the people in P10, as their files have them. They are made
+# in the run and own nothing outside it, and are treated like real ones.
+OWNER_SECRETS: set[str] = set()
+
+
 def redact(text: str) -> str:
-    """Tickets are secrets until they are used."""
+    """Tickets are secrets until they are used, and the keys of owners always."""
+    for secret in OWNER_SECRETS:
+        text = text.replace(secret, "OWNER-KEY-REDACTED")
     return TICKET.sub("tur-pair:REDACTED", text)
 
 
@@ -390,6 +435,11 @@ def classify(packet: Packet) -> str:
         return STRANGER
     if packet.protocol == "arp" or ends & {HOST_A, HOST_B}:
         return HARNESS
+    if ends & WITNESSES.keys():
+        # A witness is given no relay, so the first of these must not happen.
+        if RELAY in ends:
+            return WITNESS_RELAY
+        return AMONG_WITNESSES if ends <= WITNESSES.keys() else LEDGER
     if RELAY in ends:
         return RELAY_CONTACT
     return DIRECT
@@ -602,34 +652,41 @@ class Node(Program):
     """One daemon with a state directory of its own. It is asked and told
     things only through the program's own commands."""
 
-    def __init__(self, lab: Lab, number: int, life: int):
-        self.name = f"n{number}" if life == 1 else f"n{number}-{life}"
+    kind = "n"
+    settings = (("enabled", "true"), ("listen", "true"), ("relays", RELAY_URL))
+
+    def __init__(self, lab: Lab, number: int, life: int = 1):
+        self.name = f"{self.kind}{number}" if life == 1 else f"{self.kind}{number}-{life}"
         home = lab.work / self.name
         home.mkdir(mode=0o700)
-        super().__init__(node_ns(number), lab.output / f"{self.name}.log", home)
+        super().__init__(f"{PREFIX}{self.kind}{number}", lab.output / f"{self.name}.log", home)
         self.lab = lab
         self.number = number
         self.binary = str(lab.options.daemon)
         self.state = home / "state"
         self.control = home / "run" / "control.sock"
         self.control.parent.mkdir(mode=0o700)
-        self.id = ""
         self.fingerprint = ""
+        # What it is started with to follow the ledger of names (P10).
+        self.names: list[str] = []
         # How many messages the others have sent to it.
         self.expected = 0
-        self.core("identity", "init")
-        for setting, value in ("enabled", "true"), ("listen", "true"), ("relays", RELAY_URL):
+        self.id: str = json.loads(self.core("identity", "init", "--json"))["node"]
+        for setting, value in self.settings:
             self.core("settings", "set", setting, value)
 
-    def core(self, *arguments: str) -> None:
-        run(str(self.lab.options.core), "--state-dir", str(self.state), *arguments,
-            environment=clean_environment(self.home))
+    def core(self, *arguments: str) -> str:
+        return run(str(self.lab.options.core), "--state-dir", str(self.state), *arguments,
+                   environment=clean_environment(self.home)).stdout
+
+    def network(self) -> list[str]:
+        """The options about the network it is in."""
+        return ["--relay-ca", str(self.lab.relay.certificate), "--gateway", f"127.0.0.1:{GATEWAY_PORT}"]
 
     def start(self) -> float:
         began = time.time()
         self.launch(self.binary, "run", "--state-dir", str(self.state), "--control", str(self.control),
-                    "--label", self.name, "--allow-root", "--relay-ca", str(self.lab.relay.certificate),
-                    "--gateway", f"127.0.0.1:{GATEWAY_PORT}")
+                    "--label", self.name, "--allow-root", *self.network(), *self.names)
 
         def answers():
             if not self.alive():
@@ -650,6 +707,17 @@ class Node(Program):
             return json.loads(done.stdout)
         except ValueError as error:
             raise HarnessError(f"{self.name}: the answer to {arguments[0]} is not JSON") from error
+
+    def decision(self, *arguments: str) -> dict:
+        """What became of an operation on a name. These commands print it, and
+        then end with a failure if it was refused or is not decided."""
+        done = run(self.binary, "--control", str(self.control), "names", *arguments, "--json",
+                   check=False, environment=clean_environment(self.home))
+        try:
+            return json.loads(done.stdout)["submission"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise HarnessError(f"{self.name}: names {arguments[0]} says nothing about the operation: "
+                               f"{redact(done.stderr).strip()[:400]}") from error
 
     def status(self) -> dict:
         return self.ask("status")
@@ -693,6 +761,17 @@ class Node(Program):
         return [line for line in self.events(since) if line.get("peer") == other.fingerprint]
 
 
+class Witness(Node):
+    """A daemon that is a witness of the ledger of names. It is on the internet
+    without a router, and has no relay and no gateway."""
+
+    kind = "w"
+    settings = (("enabled", "true"), ("listen", "true"))
+
+    def network(self) -> list[str]:
+        return ["--bind", f"{witness_address(self.number)}:{LEDGER_PORT}"]
+
+
 @dataclasses.dataclass
 class Sent:
     """A message that was handed to a daemon."""
@@ -724,6 +803,9 @@ class Lab:
         self.paired_at = 0.0
         # What n1 and n2 sent each other as soon as they were paired.
         self.first: dict = {}
+        self.story: Story | None = None
+        self.seconds = TOTAL_SECONDS + sum(limit for name, _, limit, _ in PHASES
+                                           if name in NAMES_PHASES and name in options.phases)
         self.phase = ""
         self.record: dict = {}
         self.results = {
@@ -746,7 +828,7 @@ class Lab:
         temporary.replace(path)
 
     def left(self) -> float:
-        return TOTAL_SECONDS - (time.monotonic() - self.began)
+        return self.seconds - (time.monotonic() - self.began)
 
     # What a phase writes down.
 
@@ -783,6 +865,8 @@ class Lab:
             run("ip", "-n", INET, "addr", "add", f"{address}/24", "dev", "br0")
         run("ip", "-n", INET, "link", "set", "br0", "up")
         self.plug(RELAY_NS, "eth0", "p-relay", RELAY)
+        for number in WITNESS_NUMBERS:
+            self.plug(witness_ns(number), "eth0", f"p-w{number}", witness_address(number))
         for number in NUMBERS:
             self.plug(router(number), "wan", f"p-r{number}", outside_address(number))
             run("ip", "link", "add", "eth0", "netns", node_ns(number), "type", "veth",
@@ -805,19 +889,20 @@ class Lab:
         run("ip", "-n", namespace, "link", "set", name, "up")
 
     def delay(self) -> str:
-        """Every packet that leaves a router or the relay is late. Not every
+        """Every packet that leaves a router, the relay or a witness is late. Not every
         kernel of the runners has the module; the experiment works without."""
         milliseconds = self.options.delay_ms
         if milliseconds == 0:
             return "none"
-        for namespace, name in [(RELAY_NS, "eth0"), *((router(number), "wan") for number in NUMBERS)]:
+        for namespace, name in [(RELAY_NS, "eth0"), *((router(number), "wan") for number in NUMBERS),
+                                *((witness_ns(number), "eth0") for number in WITNESS_NUMBERS)]:
             done = within(namespace, "tc", "qdisc", "add", "dev", name, "root", "netem",
                           "delay", f"{milliseconds}ms", check=False)
             if done.returncode != 0:
                 if namespace != RELAY_NS:
                     raise HarnessError(f"the delay works only in some places: {done.stderr.strip()}")
                 return f"none: {done.stderr.strip()[:200]}"
-        return f"{milliseconds} ms on leaving each router and the relay, one way"
+        return f"{milliseconds} ms on leaving each router, the relay and each witness, one way"
 
     def remove(self) -> None:
         """Ends everything. Nothing here may keep the rest from being done."""
@@ -1011,8 +1096,11 @@ def links_in_use(namespace: str) -> set[str]:
 
 def check_isolation(lab: Lab) -> None:
     """No namespace has a way out of the test."""
-    expected = {INET: {"lo", "br0", "p-relay", *(f"p-r{number}" for number in NUMBERS)},
+    expected = {INET: {"lo", "br0", "p-relay", *(f"p-r{number}" for number in NUMBERS),
+                       *(f"p-w{number}" for number in WITNESS_NUMBERS)},
                 RELAY_NS: {"lo", "eth0"}}
+    for number in WITNESS_NUMBERS:
+        expected[witness_ns(number)] = {"lo", "eth0"}
     for number in NUMBERS:
         expected[router(number)] = {"lo", "lan", "wan"}
         expected[node_ns(number)] = {"lo", "eth0"}
@@ -1099,6 +1187,12 @@ def p0(lab: Lab) -> None:
     check_isolation(lab)
     answer = within(node_ns(1), "ping", "-c", "1", "-W", "3", RELAY, check=False)
     lab.check("n1 reaches the address of the relay", answer.returncode == 0, answer.stdout[-300:])
+    # Later only daemons speak from the addresses of the witnesses.
+    reached = {name: within(namespace, "ping", "-c", "1", "-W", "3", address, check=False).returncode == 0
+               for name, namespace, address in [
+                   *((f"n1 to w{number}", node_ns(1), witness_address(number)) for number in WITNESS_NUMBERS),
+                   ("w1 to w2", witness_ns(1), witness_address(2))]}
+    lab.check("n1 reaches the address of every witness, and one witness another", all(reached.values()), reached)
     with (udp(node_ns(1), inside_address(1), 43001) as one, udp(node_ns(2), inside_address(2), 43002) as two):
         for _ in range(3):
             send_to(one, b"private", (inside_address(2), 43002))
@@ -1128,9 +1222,12 @@ def p0(lab: Lab) -> None:
     lab.check("the capture sees packets between two routers and to the relay",
               frozenset((outside_address(1), outside_address(2))) in seen
               and frozenset((outside_address(1), RELAY)) in seen)
+    lab.check("the capture sees packets between a router and a witness and between two witnesses",
+              frozenset((outside_address(1), witness_address(1))) in seen
+              and frozenset((witness_address(1), witness_address(2))) in seen)
 
 
-# ----- P1 to P9 ------------------------------------------------------------
+# ----- P1 to P9, and P10 further down --------------------------------------
 
 
 def p1(lab: Lab) -> None:
@@ -1534,10 +1631,725 @@ def p8(lab: Lab) -> None:
               packets and not strangers, strangers[:20])
 
 
+# ----- P10: a name changes hands -------------------------------------------
+
+# The name in the owner's brief. No real ledger should offer `.ai`.
+NAME = "mycompany.ai"
+NAME_HOST = f"{NAME}.localhost:{GATEWAY_PORT}"
+# A proposal and the votes for it take two ways of 20 ms each, and a daemon looks
+# at the clock four times in an epoch. The rest is for a slow disk.
+EPOCH_MS = 1000
+COMMIT_SECONDS = 3
+FOLLOWERS = (1, 2, 3)
+# For how many seconds after the last confirmation the gateway of each still
+# answers for a name. n3 is the one that is cut off.
+MAX_STALE = {1: 600, 2: 600, 3: 15}
+# How long an operation has to stay undecided while two of four witnesses run.
+HOLD_SECONDS = 12
+FINAL_SECONDS = 60
+STEPS = {
+    0: "the witnesses start, and n1, n2 and n3 follow the ledger",
+    1: "every follower is confirmed by a quorum",
+    2: "Alice registers the name",
+    3: "the name shows her site",
+    4: "Alice offers the name to Bob, with one witness killed",
+    5: "Bob accepts, still with three of four witnesses",
+    6: "what Alice signed before and what she signs now is refused",
+    7: "the kept site, and then Bob's",
+    8: "one history",
+    9: "a second witness stops, and both come back",
+    10: "n3 is cut off from the witnesses",
+    11: "what went over the network, and what is on the disks",
+}
+CHANGES = ["registered", "target-set", "transfer-started", "transferred", "admin-set", "target-set"]
+
+
+def change_of(entry: dict) -> tuple[str, dict]:
+    """The kind of a step in the history of a name, and what belongs to it."""
+    change = entry["change"]
+    return next(iter(change.items())) if isinstance(change, dict) else (change, {})
+
+
+def owner_at(entries: list[dict], height: int) -> tuple[str | None, int | None]:
+    """Who owned a name after the block of this height, and in which ownership
+    epoch, by its history."""
+    owner, epoch = None, None
+    for entry in entries:
+        if entry["height"] > height:
+            break
+        kind, what = change_of(entry)
+        if kind == "registered":
+            owner = what["owner"]["keys"][0]
+        elif kind == "transferred":
+            owner = what["transfer"]["to"]["keys"][0]
+        epoch = entry["epoch"]
+    return owner, epoch
+
+
+def forms_of(seed: str) -> list[bytes]:
+    """The forms in which a secret key could have been written down."""
+    raw = bytes.fromhex(seed)
+    base32 = base64.b32encode(raw).rstrip(b"=")
+    return [seed.encode(), seed.upper().encode(), raw, base64.b64encode(raw).rstrip(b"="),
+            base64.urlsafe_b64encode(raw).rstrip(b"="), base32, base32.lower()]
+
+
+def files_with(directory: pathlib.Path, seeds: list[str], leave_out: pathlib.Path | None = None) -> list[str]:
+    """The files below a directory in which one of the secret keys is."""
+    needles = [form for seed in seeds for form in forms_of(seed)]
+    found = []
+    for path in sorted(directory.rglob("*")):
+        if (leave_out and leave_out in path.parents) or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            # A daemon that runs replaces its files.
+            continue
+        if any(needle in data for needle in needles):
+            found.append(str(path.relative_to(directory)))
+    return found
+
+
+class Owners:
+    """The people who own names. Their keys are in one directory, and only the
+    program `tur-names` reads them. No daemon is told where it is."""
+
+    def __init__(self, lab: Lab):
+        self.binary = str(lab.options.names)
+        self.keys = lab.work / "owners"
+        self.files = lab.work / "operations"
+        self.files.mkdir(mode=0o700)
+        self.genesis = self.files / "genesis.json"
+        self.public: dict[str, str] = {}
+        self.seeds: list[str] = []
+
+    def tool(self, *arguments: str) -> dict:
+        done = run(self.binary, *arguments, "--json", environment=clean_environment(self.files))
+        try:
+            return json.loads(done.stdout)
+        except ValueError as error:
+            raise HarnessError(f"the answer of tur-names {arguments[0]} is not JSON") from error
+
+    def new_key(self, person: str) -> None:
+        file = self.keys / f"{person}.json"
+        self.public[person] = self.tool("key", "new", str(file))["key"]
+        seed = json.loads(file.read_text())["seed"]
+        self.seeds.append(seed)
+        OWNER_SECRETS.add(seed)
+
+    def sign(self, person: str, label: str, command: str, *arguments: str,
+             node: Node | None = None) -> tuple[pathlib.Path, str]:
+        """Makes and signs an operation in a file, for the epoch and version a
+        node tells. Returns the file and the identifier."""
+        position = []
+        if node:
+            following = node.ask("names", "show", NAME)["next"]
+            if not following:
+                raise HarnessError(f"{node.name} does not know {NAME}, so nothing can be signed for it")
+            position = ["--epoch", str(following["epoch"]), "--record-version", str(following["version"])]
+        file = self.files / f"{label}.json"
+        report = self.tool("op", command, "--name", NAME, "--key", str(self.keys / f"{person}.json"),
+                           "--genesis", str(self.genesis), "--out", str(file), *position, *arguments)
+        return file, report["id"]
+
+
+class Story:
+    """What P10 tells, one method for each step or two."""
+
+    def __init__(self, lab: Lab):
+        self.lab = lab
+        self.began = time.time()
+        self.followers = {number: lab.nodes[number] for number in FOLLOWERS}
+        self.witnesses: dict[int, Witness] = {}
+        self.owners = Owners(lab)
+        self.started: dict[str, float] = {}
+        self.steps = [{"step": number, "title": title, "ran": False, "held": None, "seconds": None}
+                      for number, title in STEPS.items()]
+        self.seconds: dict = {}
+        # Every owner a follower ever told: node, height, owner, epoch.
+        self.told: set[tuple] = set()
+        # Every answer 200 of a gateway under the name: how old what it relied on
+        # was at least, in milliseconds, and how old it may be.
+        self.served: list[tuple[str, int | None, int]] = []
+        # When n2 and n3 began to pair. Before that they have nothing to say to
+        # each other.
+        self.befriended: float | None = None
+        self.current = 0
+        lab.measure("steps", self.steps)
+
+    # What is written down.
+
+    @contextlib.contextmanager
+    def step(self, number: int):
+        """A step has `ran` only if it came to its end, and `held` only if it
+        asserted something and all of that was so."""
+        entry = self.steps[number]
+        self.current = number
+        assertions = self.lab.record["assertions"]
+        before, began = len(assertions), time.monotonic()
+        print(f"  step {number}: {entry['title']}", flush=True)
+        try:
+            yield
+            entry["ran"] = True
+        finally:
+            new = assertions[before:]
+            entry["held"] = bool(new) and all(one["held"] for one in new)
+            entry["seconds"] = round(time.monotonic() - began, 1)
+            self.lab.save()
+
+    def check(self, name: str, held, measured=None) -> bool:
+        return self.lab.check(f"step {self.current}: {name}", bool(held), measured)
+
+    def need(self, name: str, held, measured=None) -> None:
+        """An assertion without which the rest of the story means nothing."""
+        if not self.check(name, held, measured):
+            raise NotRun(f"the story ended in step {self.current}: not so: {name}")
+
+    def measure(self, name: str, seconds: float) -> None:
+        self.seconds[name] = round(seconds, 2)
+        self.lab.measure("seconds", self.seconds)
+
+    # What the programs are asked.
+
+    def show(self, node: Node) -> dict:
+        shown = node.ask("names", "show", NAME)
+        owner = shown["owner"]["keys"][0]["key"] if shown["owner"] else None
+        epoch = shown["record"]["epoch"] if shown["record"] else None
+        self.told.add((node.name, shown["freshness"]["height"], owner, epoch))
+        return shown
+
+    def owner(self, node: Node) -> tuple[str | None, int | None]:
+        """Whose name it is, and in which ownership epoch, by one node."""
+        shown = self.show(node)
+        if not shown["record"]:
+            return None, None
+        owner = shown["owner"]["keys"][0]["key"]
+        people = {key: person for person, key in self.owners.public.items()}
+        return people.get(owner, owner), shown["record"]["epoch"]
+
+    def target(self, node: Node) -> str | None:
+        found = node.ask("names", "resolve", NAME)["target"]
+        return found["site"] if found else None
+
+    def standing(self, node: Node) -> dict | None:
+        fresh = node.ask("names", "status")["freshness"]
+        return fresh if fresh["standing"] == "current" else None
+
+    def page(self, node: Node) -> tuple[int, dict, bytes]:
+        """What a browser at a node gets under the name. The clock is read before
+        the question, so the daemon looks at it later: an answer 200 whose
+        confirmation is older than the limit by this clock is a broken rule and
+        not a matter of precision."""
+        before = time.time_ns() // 1_000_000
+        status, headers, body = browse(node.namespace, NAME_HOST, "/")
+        if status == 200:
+            as_of = headers.get("TUR-Names-Verified-As-Of", "")
+            age = before - int(as_of) if as_of.isdigit() else None
+            self.served.append((node.name, age, MAX_STALE[node.number] * 1000))
+        return status, headers, body
+
+    # What people do.
+
+    def hand_in(self, node: Node, signed: tuple[pathlib.Path, str]) -> dict:
+        submission = node.decision("submit", str(signed[0]))
+        if submission["operation"] != signed[1]:
+            raise HarnessError("the daemon and tur-names give one operation two identifiers")
+        return submission
+
+    def recorded(self, node: Node, signed: tuple[pathlib.Path, str], what: str, since: float) -> None:
+        """Waits until an operation is final at a node."""
+        def ended():
+            submission = node.decision("wait", signed[1], "--timeout", "0")
+            return submission if submission["state"] in ("final", "refused") else None
+
+        found = poll(FINAL_SECONDS, ended, 0.1)
+        took = time.time() - since
+        self.need(f"{what} is final at {node.name} within {FINAL_SECONDS} s", found and found["state"] == "final",
+                  found or node.decision("wait", signed[1], "--timeout", "0"))
+        self.measure(f"{what}, final at {node.name}", took)
+
+    def all_know(self, what: str, look, since: float | None = None, seconds: float = 20) -> None:
+        """Waits until something is so at every follower."""
+        waiting, took = list(self.followers.values()), {}
+        end = time.monotonic() + seconds
+        while waiting:
+            for node in list(waiting):
+                if look(node):
+                    waiting.remove(node)
+                    took[node.name] = round(time.time() - since, 2) if since else None
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.1)
+        self.need(f"{what} at n1, n2 and n3 within {seconds} s", not waiting,
+                  {"not_at": [node.name for node in waiting]} | ({"seconds": took} if since else {}))
+        if since:
+            for name, value in took.items():
+                self.measure(f"{what}, at {name}", value)
+
+    def publish(self, node: Node, label: str, page: bytes) -> str:
+        source = self.lab.work / f"site-of-{label}"
+        source.mkdir()
+        (source / "index.html").write_bytes(page)
+        site = node.ask("site", "create", f"of-{label}", "--title", f"Of {label}")["site"]
+        published = node.ask("site", "publish", str(source), "--site", f"of-{label}", "--wait")
+        self.need(f"{node.name} published the site of {label}", published["state"] == "done", published)
+        return site
+
+    def fetch(self, node: Node, source: Node, site: str) -> None:
+        source.ask("peer", "set", node.id, "--abilities", "connect,message,blob-fetch")
+        fetch = node.ask("site", "fetch", site, "--from", source.id)["id"]
+
+        def ended():
+            found = next((entry for entry in node.ask("operations")["operations"] if entry["id"] == fetch), {})
+            return found if found.get("state") != "running" else None
+
+        found = poll(30, ended, 0.1) or {"state": "still running"}
+        self.need(f"{node.name} fetched the site from {source.name} within 30 s", found["state"] == "done", found)
+
+    def missing(self, node: Node, site: str) -> None:
+        status, _, body = self.page(node)
+        text = body.decode(errors="replace")
+        self.check(f"{node.name} knows what the name shows and does not have it: 404 with the site to fetch",
+                   status == 404 and "TUR-NETWORK-NAMES-011" in text and site in text, [status, text[:300]])
+
+    def serves(self, node: Node, site: str, page: bytes, epoch: int, whose: str) -> None:
+        found = poll(15, lambda: (answer := self.page(node))[0] == 200 and answer, 0.2) or self.page(node)
+        status, headers, body = found
+        self.need(f"the gateway of {node.name} serves {whose} under http://{NAME_HOST}/, byte for byte",
+                  (status, body) == (200, page), [status, body[:300].decode(errors="replace")])
+        lines = {name: headers.get(name) for name in
+                 ("TUR-Name", "TUR-Site", "TUR-Name-Epoch", "TUR-Names-Verified-As-Of")}
+        self.check(f"with the name, the site, epoch {epoch} and the time of the confirmation in the answer",
+                   lines["TUR-Name"] == NAME and lines["TUR-Site"] == site and lines["TUR-Name-Epoch"] == str(epoch)
+                   and (lines["TUR-Names-Verified-As-Of"] or "").isdigit(), lines)
+
+    # The story.
+
+    def tell(self) -> None:
+        for part in (self.start, self.confirmed, self.register, self.first_site, self.offer, self.accept,
+                     self.two_down, self.refused, self.second_site, self.one_history, self.cut_off):
+            part()
+
+    def start(self) -> None:
+        with self.step(0):
+            for number in WITNESS_NUMBERS:
+                witness = Witness(self.lab, number)
+                self.lab.programs.append(witness)
+                self.witnesses[number] = witness
+            document = ["genesis", "new", "--suffix", "ai", "--epoch-ms", str(EPOCH_MS),
+                        "--min-commit-seconds", str(COMMIT_SECONDS), "--max-commit-hours", "1",
+                        "--note", "a test of P10", "--out", str(self.owners.genesis)]
+            for witness in self.witnesses.values():
+                document += ["--witness", witness.id]
+            self.lab.measure("genesis", self.owners.tool(*document))
+            shutil.copyfile(self.owners.genesis, self.lab.output / "genesis.json")
+            ledger = ["--names-ledger", str(self.owners.genesis)]
+            contact = {number: f"{witness.id}@{witness_address(number)}:{LEDGER_PORT}"
+                       for number, witness in self.witnesses.items()}
+
+            def contacts(but: int = 0) -> list[str]:
+                return [part for number, text in contact.items() if number != but
+                        for part in ("--names-contact", text)]
+
+            for number, witness in self.witnesses.items():
+                witness.names = [*ledger, "--names-witness", *contacts(number)]
+                witness.start()
+            for node in self.followers.values():
+                node.end(signal.SIGTERM)
+            for number, node in self.followers.items():
+                node.names = [*ledger, "--names-max-stale", str(MAX_STALE[number]), *contacts()]
+                self.started[node.name] = node.start()
+            roles = {node.name: node.ask("names", "status")["role"]
+                     for node in (*self.witnesses.values(), *self.followers.values())}
+            self.need("four daemons are witnesses and three are followers",
+                      roles == {f"w{number}": "witness" for number in WITNESS_NUMBERS}
+                      | {f"n{number}": "follower" for number in FOLLOWERS}, roles)
+
+    def confirmed(self) -> None:
+        with self.step(1):
+            for node in self.followers.values():
+                fresh = poll(30, lambda node=node: self.standing(node), 0.1)
+                now = time.time()
+                self.need(f"a quorum confirmed what {node.name} has, within 30 s", fresh,
+                          fresh or node.ask("names", "status"))
+                self.measure(f"from the start of {node.name} until it was seen to be confirmed",
+                             now - self.started[node.name])
+            self.lab.measure("seconds_note", "n1, n2 and n3 are started and then looked at one after the other, "
+                                             "so the numbers of step 1 are upper limits")
+            # The sites go over these connections, the ledger does not.
+            one, second, third = self.followers.values()
+            self.need("n1 is connected with n2 and with n3 again within 90 s",
+                      poll(90, lambda: connected(one, second) and connected(one, third)),
+                      [one.peer(second).get("link"), one.peer(third).get("link")])
+
+    def register(self) -> None:
+        with self.step(2):
+            for person in "alice", "bob", "helper":
+                self.owners.new_key(person)
+            one = self.followers[1]
+            salt = str(self.owners.files / "salt.txt")
+            announced = self.owners.sign("alice", "announce", "register-commit", "--salt-file", salt)
+            registration = self.owners.sign("alice", "register", "register", "--salt-file", salt)
+            began = time.time()
+            states = [self.hand_in(one, announced)["state"], self.hand_in(one, registration)["state"]]
+            self.check("n1 passes on the announcement, and keeps the registration to itself for now",
+                       states == ["pending", "held"], states)
+            self.recorded(one, announced, "the announcement", began)
+            self.recorded(one, registration, "the registration", began)
+            self.all_know("the name is Alice's", lambda node: self.owner(node) == ("alice", 1), began)
+
+    def first_site(self) -> None:
+        with self.step(3):
+            one, third = self.followers[1], self.followers[3]
+            self.first_page = b"<h1>from Alice</h1>" + random.Random(10).randbytes(5000).hex().encode()
+            self.first = self.publish(one, "alice", self.first_page)
+            shown = self.owners.sign("alice", "alice-target", "set-target", "--target", self.first, node=one)
+            began = time.time()
+            self.hand_in(one, shown)
+            self.recorded(one, shown, "her target", began)
+            self.all_know("the name shows Alice's site", lambda node: self.target(node) == self.first, began)
+            self.missing(third, self.first)
+            self.fetch(third, one, self.first)
+            self.serves(third, self.first, self.first_page, 1, "Alice's site")
+
+    def offer(self) -> None:
+        with self.step(4):
+            one, second = self.followers[1], self.followers[2]
+            # Signed now and kept: clears the target.
+            self.kept = self.owners.sign("alice", "alice-before", "set-target", "--none", node=one)
+            self.witnesses[4].end(signal.SIGKILL)
+            self.need("w4 was killed", not self.witnesses[4].alive())
+            bob = self.owners.public["bob"]
+            offered = self.owners.sign("alice", "offer", "transfer-start", "--to", bob, "--expires-hours", "1",
+                                       node=one)
+            began = time.time()
+            self.hand_in(one, offered)
+            self.recorded(one, offered, "the offer", began)
+            offers = poll(20, lambda: second.ask("names", "offers", bob)["offers"], 0.1) or []
+            self.need("n2 lists the offer, from Alice's key and to Bob's",
+                      len(offers) == 1 and offers[0]["name"] == NAME and offers[0]["transfer"] == offered[1]
+                      and [key["key"] for key in offers[0]["to"]["keys"]] == [bob]
+                      and [key["key"] for key in offers[0]["from"]["keys"]] == [self.owners.public["alice"]], offers)
+            self.measure("the offer, listed at n2", time.time() - began)
+            self.offered = offered[1]
+            self.all_know("the offer is known", lambda node: self.show(node)["offer"])
+            owners = {node.name: self.owner(node) for node in self.followers.values()}
+            self.check("all three still say that the name is Alice's",
+                       all(owner == ("alice", 1) for owner in owners.values()), owners)
+
+    def accept(self) -> None:
+        with self.step(5):
+            second = self.followers[2]
+            accepted = self.owners.sign("bob", "accept", "transfer-accept", "--transfer", self.offered, node=second)
+            began = time.time()
+            self.hand_in(second, accepted)
+            self.recorded(second, accepted, "the transfer", began)
+            self.all_know("the name is Bob's, in epoch 2", lambda node: self.owner(node) == ("bob", 2), began)
+            alive = [witness.name for witness in self.witnesses.values() if witness.alive()]
+            self.check("only w1, w2 and w3 ran meanwhile", alive == ["w1", "w2", "w3"], alive)
+
+    def two_down(self) -> None:
+        with self.step(9):
+            second = self.followers[2]
+            helper = self.owners.public["helper"]
+            until = str(time.time_ns() // 1_000_000 + 86_400_000)
+            waits = self.owners.sign("bob", "helper", "set-admin", "--admin", helper, "--may", "target",
+                                     "--until", until, node=second)
+            self.witnesses[3].end(signal.SIGTERM)
+            alive = [witness.name for witness in self.witnesses.values() if witness.alive()]
+            self.need("only w1 and w2 are left", alive == ["w1", "w2"], alive)
+
+            def appointed(node: Node) -> bool:
+                record = self.show(node)["record"] or {"admins": []}
+                return any(admin["key"] == helper for admin in record["admins"])
+
+            began = time.time()
+            states, early = Counter([self.hand_in(second, waits)["state"]]), []
+            while time.time() - began < HOLD_SECONDS:
+                states[second.decision("wait", waits[1], "--timeout", "0")["state"]] += 1
+                early += [node.name for node in self.followers.values() if appointed(node)]
+                time.sleep(0.5)
+            self.measure("undecided with two of four witnesses", time.time() - began)
+            self.need(f"with two of four witnesses the operation stays undecided for {HOLD_SECONDS} s",
+                      set(states) == {"pending"} and states["pending"] >= 5, dict(states))
+            self.check("meanwhile no follower reports it", not early, dict(Counter(early)))
+            back = self.witnesses[3].start()
+            self.recorded(second, waits, "what waited, from the start of w3", back)
+            self.all_know("what waited is known", appointed, back)
+            back = self.witnesses[4].start()
+
+            def heights() -> dict:
+                return {witness.name: witness.ask("names", "status")["freshness"]["height"]
+                        for witness in self.witnesses.values()}
+
+            same = poll(FINAL_SECONDS, lambda: len(set(heights().values())) == 1, 0.2)
+            self.need(f"w4 has the same final height as the others within {FINAL_SECONDS} s", same, heights())
+            self.measure("w4 caught up, from its start", time.time() - back)
+            roles = {witness.name: witness.ask("names", "status")["witness"] for witness in self.witnesses.values()}
+            self.check("all four vote again, and none saw another contradict itself",
+                       all(role["running"] and role["evidence"] == 0 for role in roles.values()), roles)
+            self.all_know("a quorum confirms again", self.standing, back, 60)
+
+    def refused(self) -> None:
+        with self.step(6):
+            one = self.followers[1]
+            before = self.show(one)["record"]
+            late = self.owners.sign("alice", "alice-after", "set-target", "--none", node=one)
+            codes = {}
+            for what, signed, code in (("before the transfer", self.kept, "TUR-NAMES-OP-003"),
+                                       ("after it", late, "TUR-NAMES-OWNER-003")):
+                self.hand_in(one, signed)
+                found = poll(15, lambda signed=signed: (now := one.decision("wait", signed[1], "--timeout", "0"))
+                             ["state"] in ("final", "refused") and now, 0.1) or {}
+                codes[what] = found.get("code")
+                self.check(f"what Alice signed {what} is refused with {code}",
+                           found.get("state") == "refused" and found.get("code") == code, found)
+            self.lab.measure("codes_of_the_refusals", codes)
+            self.lab.measure("refused_by", "n1 itself, from the final blocks it has: it does not hand such an "
+                                           "operation to a witness")
+            after = {node.name: self.show(node)["record"] == before for node in self.followers.values()}
+            self.check("the record of the name is unchanged, and the same at all three", all(after.values()), after)
+
+    def second_site(self) -> None:
+        with self.step(7):
+            second, third = self.followers[2], self.followers[3]
+            self.serves(third, self.first, self.first_page, 2, "the kept site of Alice")
+            self.second_page = b"<h1>from Bob</h1>" + random.Random(11).randbytes(5000).hex().encode()
+            self.second = self.publish(second, "bob", self.second_page)
+            self.befriended = time.time()
+            self.lab.pair(second, third)
+            shown = self.owners.sign("bob", "bob-target", "set-target", "--target", self.second, node=second)
+            began = time.time()
+            self.hand_in(second, shown)
+            self.recorded(second, shown, "his target", began)
+            self.all_know("the name shows Bob's site", lambda node: self.target(node) == self.second, began)
+            self.missing(third, self.second)
+            self.fetch(third, second, self.second)
+            self.serves(third, self.second, self.second_page, 2, "Bob's site")
+
+    def one_history(self) -> None:
+        with self.step(8):
+            self.all_know(f"{len(CHANGES)} steps are in the history",
+                          lambda node: node.ask("names", "history", NAME)["count"] == len(CHANGES))
+            histories = {node.name: node.ask("names", "history", NAME)["entries"]
+                         for node in self.followers.values()}
+            self.check("the history is the same at n1, n2 and n3",
+                       histories["n1"] == histories["n2"] == histories["n3"],
+                       {name: [entry["operation"] for entry in entries] for name, entries in histories.items()})
+            kinds = [change_of(entry)[0] for entry in histories["n1"]]
+            self.check("it has the steps of this story in their order", kinds == CHANGES, kinds)
+            self.lab.measure("history", histories["n1"])
+
+    def cut_off(self) -> None:
+        with self.step(10):
+            third, limit = self.followers[3], MAX_STALE[3]
+            self.serves(third, self.second, self.second_page, 2, "Bob's site, before the cut")
+            within(router(3), "nft", "-f", "-", text=cut_off_rules())
+            began = time.time()
+            # What was on its way has arrived after this.
+            time.sleep(2)
+            stands = third.ask("names", "resolve", NAME)["freshness"]["verified_as_of"]
+            statuses, wrong = [], []
+
+            def refusal() -> bytes | None:
+                found = third.ask("names", "resolve", NAME)
+                if (found["freshness"]["verified_as_of"] != stands
+                        or (found["target"] or {}).get("site") != self.second):
+                    wrong.append(found)
+                status, _, body = self.page(third)
+                statuses.append((round(time.time() - began, 1), status))
+                return body if status == 503 else None
+
+            stale = poll(limit + 20, refusal, 0.25)
+            took = time.time() - began
+            again = third.ask("names", "resolve", NAME)
+            own = browse(third.namespace, f"{self.second}.localhost:{GATEWAY_PORT}", "/")
+            count = re.search(r"packets (\d+)", within(router(3), "nft", "list", "counter", "inet", "cutoff",
+                                                       "withheld").stdout)
+            self.mend()
+            mended = time.time()
+            self.lab.measure("cut_off", {"statuses": statuses, "limit_seconds": limit, "last_answer": again,
+                                         "packets_withheld": int(count.group(1)) if count else None})
+            self.need("the router of n3 withheld packets to or from the witnesses", count and int(count.group(1)))
+            self.need("names resolve goes on answering with Bob's site, as of a time that stands still",
+                      stands and not wrong and again["freshness"]["verified_as_of"] == stands, wrong[:3])
+            self.need(f"the gateway of n3 refuses the name with 503 within {limit + 20} s", stale, statuses[-5:])
+            self.measure("from the cut until the gateway refuses the name", took)
+            self.check("it says why (TUR-NETWORK-NAMES-009) and sends nothing of the site",
+                       b"TUR-NETWORK-NAMES-009" in stale and b"from Bob" not in stale,
+                       stale[:300].decode(errors="replace"))
+            self.check("until then it served the name", all(status == 200 for _, status in statuses[:-1]), statuses)
+            self.check("under its own identifier the site was still served then",
+                       (own[0], own[2]) == (200, self.second_page), own[0])
+            well = poll(60, lambda: self.standing(third) and self.page(third)[0] == 200, 0.2)
+            self.need("n3 is confirmed and serves the name again within 60 s", well, third.ask("names", "status"))
+            self.measure("from the end of the cut until n3 is well again", time.time() - mended)
+
+    def mend(self) -> None:
+        """Ends the cut, if there is one."""
+        within(router(3), "nft", "delete", "table", "inet", "cutoff", check=False)
+
+    # What is looked at when the story is over, also if it broke off.
+
+    def describe(self) -> None:
+        """How every daemon was when the story broke off."""
+        found = {}
+        for node in (*self.witnesses.values(), *self.followers.values()):
+            if node.alive():
+                found[node.name] = {"names": node.ask("names", "status", check=False),
+                                    "tracked": node.ask("names", "tracked", check=False)}
+            else:
+                found[node.name] = "not running"
+        self.lab.measure("status_when_it_broke_off", found)
+
+    def facts(self) -> None:
+        with self.step(11):
+            end = time.time()
+            packets = [packet for packet in self.lab.capture.between(self.began, end) if packet.protocol != "arp"]
+            # What the kernel says about multicast stays on the link and is not of
+            # the ledger. P8 lists it.
+            ledger = [packet for packet in packets if {packet.source, packet.target} & WITNESSES.keys()
+                      and classify(packet) != LINK_LOCAL]
+            homes = {outside_address(number): f"n{number}" for number in FOLLOWERS}
+            strange = pairs([packet for packet in ledger
+                             if not {packet.source, packet.target} <= WITNESSES.keys() | homes.keys()])
+            self.check("the witnesses exchanged packets with each other and with the routers of n1, n2 and n3, "
+                       "and with nobody else", ledger and not strange, strange)
+            size: Counter = Counter()
+            for packet in ledger:
+                size[packet.source, packet.target] += packet.length
+            amounts = {}
+            for address, name in WITNESSES.items():
+                amounts[name] = {"from_followers": sum(size[home, address] for home in homes),
+                                 "to_followers": sum(size[address, home] for home in homes),
+                                 "to_other_witnesses": sum(size[address, other] for other in WITNESSES)}
+            self.lab.measure("bytes_of_each_witness", amounts)
+            self.lab.measure("bytes_between", {f"{homes[home]} and {name}": [size[home, address], size[address, home]]
+                                               for home in homes for address, name in WITNESSES.items()})
+            silent = [f"{homes[home]} and {name}" for home in homes for address, name in WITNESSES.items()
+                      if not (size[home, address] and size[address, home])]
+            self.check("every follower exchanged packets with every witness", not silent, silent)
+            # n1 has other business with n2 and n3, and nobody can tell what is
+            # in a packet. But n2 and n3 had none before they paired.
+            strangers = {outside_address(2), outside_address(3)}
+            met = pairs([packet for packet in packets if {packet.source, packet.target} == strangers
+                         and packet.time < (self.befriended or end)])
+            self.check("no packet went between the routers of n2 and n3 before those two were paired, "
+                       "though both followed the ledger", not met, met)
+            known = {witness.fingerprint for witness in self.witnesses.values()}
+            links = {node.name: [line for line in node.events(self.began) if line["event"] == "names_connected"]
+                     for node in self.followers.values()}
+            self.check("by its log, each follower dialled only witnesses for the ledger, and nobody dialled it",
+                       all(lines and all(line["peer"] in known and line["dialled_here"] for line in lines)
+                           for lines in links.values()),
+                       {name: len(lines) for name, lines in links.items()})
+
+            false = None
+            witness = next((one for one in self.witnesses.values() if one.alive() and one.names), None)
+            if witness:
+                entries = witness.ask("names", "history", NAME)["entries"]
+                false = sorted(map(str, (one for one in self.told if owner_at(entries, one[1]) != one[2:])))
+                self.lab.measure("different_answers_about_the_owner", len(self.told))
+            self.check("no follower ever told an owner that was not the final one at the height it told",
+                       false == [] and self.told, false)
+            old = [one for one in self.served if one[1] is None or one[1] > one[2]]
+            self.lab.measure("answers_of_a_gateway_under_the_name", {
+                "count": len(self.served),
+                "oldest_confirmation_ms": {name: max((age or 0 for node, age, _ in self.served if node == name),
+                                                     default=None) for name in ("n1", "n2", "n3")}})
+            self.check("no gateway served the name on a confirmation older than its limit",
+                       self.served and not old, old[:5])
+
+            keys, seeds = self.owners.keys, self.owners.seeds
+            self.check("the search for the secret keys of the owners finds them where they belong",
+                       len(seeds) == 3 and len(files_with(keys, seeds)) == 3)
+            leaked = files_with(self.lab.work, seeds, keys) + files_with(self.lab.output, seeds)
+            self.check("and nowhere else: in no state directory, no operation and no log", not leaked, leaked)
+            self.lab.measure("kill_criteria_met", {
+                "an owner that was never final": bool(false) if false is not None else "not known",
+                "a name served beyond the limit": bool(old),
+                "a secret key outside its directory": bool(leaked),
+                "a packet of the ledger to somebody else": bool(strange)})
+
+
+def connected(one: Node, other: Node) -> bool:
+    return all(side.get("link") == "connected" for side in (one.peer(other), other.peer(one)))
+
+
+def names(lab: Lab) -> None:
+    """Alice registers a name, it shows her site, and it becomes Bob's. The
+    people, the witnesses and the reader have a daemon each."""
+    one, second = lab.need_pair()
+    third = lab.nodes.get(3)
+    if not (third and third.alive() and connected(one, third)):
+        raise NotRun("n1 and n3 are not connected")
+    story = lab.story = Story(lab)
+    trouble: Exception | None = None
+    try:
+        story.tell()
+    except Exception as error:
+        trouble = error
+    # What must never happen is looked for also if the story broke off.
+    try:
+        if trouble:
+            story.mend()
+            story.describe()
+        story.facts()
+    finally:
+        if trouble:
+            raise trouble
+    behind = [entry["step"] for entry in story.steps if not entry["ran"]]
+    if behind:
+        raise HarnessError(f"steps that did not run: {behind}")
+
+
+def names_over(lab: Lab) -> None:
+    """Puts back what P9 left: n1, n2 and n3 without a ledger, n1 connected with
+    both others, n2 and n3 strangers. A phase of its own, so that it is done also
+    if P10 used up its time."""
+    story = lab.story
+    if not story:
+        raise NotRun("P10 changed nothing")
+    story.mend()
+    one, second, third = story.followers.values()
+    if story.befriended:
+        for node, other in (second, third), (third, second):
+            if node.alive():
+                node.ask("revoke", other.id, check=False)
+    for program in (*story.followers.values(), *story.witnesses.values()):
+        program.end(signal.SIGTERM)
+    began = time.time()
+    for node in story.followers.values():
+        node.names = []
+        node.start()
+    back = poll(90, lambda: connected(one, second) and connected(one, third), 0.25)
+    lab.check("n1 is connected with n2 and with n3 again within 90 s", back,
+              [one.peer(second).get("link"), one.peer(third).get("link")])
+    lab.measure("seconds_to_connection", round(time.time() - began, 1) if back else None)
+    lab.check("n2 and n3 do not trust each other and are not connected",
+              not (second.trusts(third) or third.trusts(second) or second.peer(third) or third.peer(second)))
+    answer = run(one.binary, "--control", str(one.control), "names", "status", "--json", check=False,
+                 environment=clean_environment(one.home))
+    lab.check("n1 follows no ledger any more (TUR-NETWORK-NAMES-001)",
+              answer.returncode != 0 and "TUR-NETWORK-NAMES-001" in answer.stderr, answer.stderr[:200])
+    poll(30, lambda: one.path(second) == second.path(one) == "direct")
+    lab.measure("path_afterwards", {"n1 and n2": [one.path(second), second.path(one)],
+                                    "n1 and n3": [one.path(third), third.path(one)]})
+    quiet = time.time()
+    time.sleep(5)
+    late = pairs([packet for packet in lab.capture.between(quiet, quiet + 5)
+                  if packet.protocol != "arp" and {packet.source, packet.target} & WITNESSES.keys()])
+    lab.check("no packet goes to or from an address of a witness for 5 s", not late, late)
+
+
 # ----- Phases --------------------------------------------------------------
 
 # In the order they run. P9 is before P6 because n1 and n2 have a direct path
-# then, and before P7 because r2 has another address after that.
+# then, and before P7 because r2 has another address after that. P10 comes after
+# P9 and before P6 for the same reasons. It starts n1, n2 and n3 as followers of
+# a ledger, and P10b starts them without it again, so that P6, P7 and P8 are
+# about the same daemons as without P10.
 # Name, what it is, its limit in seconds, and what it does.
 PHASES = [
     ("P0", "the network", 90, p0),
@@ -1549,12 +2361,15 @@ PHASES = [
     ("P5", "a router that randomises ports", 130, p5),
     ("P5b", "own nodes", 110, own_nodes),
     ("P9", "a site across routers", 170, p9),
+    ("P10", "a name changes hands", 480, names),
+    ("P10b", "the same nodes without names again", 180, names_over),
     ("P6", "restart of a node", 270, p6),
     ("P7", "another address outside (optional)", 270, p7),
-    ("P8", "silence", 60, p8),
+    ("P8", "silence", 90, p8),
 ]
+NAMES_PHASES = ("P10", "P10b")
 # How long the last phase needs. The others leave it that much.
-RESERVE = 40
+RESERVE = 60
 
 HELD, FAILED, HARNESS_ERROR, NOT_RUN = "assertions held", "assertion failed", "harness error", "not run"
 
@@ -1628,7 +2443,7 @@ def verdict(results: dict) -> tuple[int, str]:
     empty = [name for name in selected if outcomes[name] == HELD
              and not phases[name]["assertions"] and name != "P7"]
     if results.get("secret_found"):
-        return 2, "harness error: a ticket was in the evidence (it was removed)"
+        return 2, "harness error: a ticket or the key of an owner was in the evidence (it was removed)"
     if broken or empty:
         return 2, f"harness error in {', '.join(broken + empty)}: no result there"
     if failed:
@@ -1651,6 +2466,8 @@ def summary(results: dict) -> str:
         "P6": ["seconds_to_connection", "seconds_to_the_last_message", "path_afterwards"],
         "P7": ["seconds_until_messages_arrive_both_ways", "seconds_until_direct_again", "path_afterwards"],
         "P2b": ["codes_of_the_failures"], "P5b": ["path_between_n1_and_n4"], "P9": ["site", "n2", "n3"], "P8": ["packets", "capture", "link_local"],
+        "P10": ["seconds", "kill_criteria_met", "bytes_of_each_witness"],
+        "P10b": ["seconds_to_connection", "path_afterwards"],
     }
     lines = ["| Phase | Status | Outcome | Numbers |", "|---|---|---|---|"]
     details = []
@@ -1664,6 +2481,10 @@ def summary(results: dict) -> str:
             numbers.append(f"way by capture {measured['exchange']['way_by_capture']}")
         lines.append(f"| {record['phase']} {record['title']} | {cell(record['status'])} "
                      f"| {record['outcome']} | {'<br>'.join(numbers)} |")
+        for step in measured.get("steps", []):
+            if not (step["ran"] and step["held"]):
+                details.append(f"- {record['phase']}, step {step['step']} ({step['title']}): "
+                               + ("ran to its end" if step["ran"] else "**did not get to its end**"))
         details += [f"- {record['phase']}: **assertion failed**: {entry['name']}: {cell(entry['measured'])}"
                     for entry in record["assertions"] if not entry["held"]]
         if record.get("error"):
@@ -1676,14 +2497,16 @@ def summary(results: dict) -> str:
 
 
 def remove_secrets(directory: pathlib.Path) -> bool:
-    """No ticket may be in what is published. Returns whether one was."""
+    """No ticket and no key of an owner may be in what is published. Returns
+    whether one was."""
     found = False
     for path in directory.rglob("*"):
         if path.is_file() and path.suffix != ".pcap":
             text = path.read_text(errors="replace")
-            if TICKET.search(text.replace("tur-pair:REDACTED", "")):
+            clean = redact(text)
+            if clean != text:
                 found = True
-                path.write_text(redact(text))
+                path.write_text(clean)
     return found
 
 
@@ -1791,6 +2614,9 @@ def self_test() -> int:
     names = [name for name, *_ in PHASES]
     assert names[-1] == "P8" and len(set(names)) == len(names)
     assert names.index("P5") < names.index("P9") < names.index("P6") < names.index("P7")
+    at = names.index("P9") + 1
+    assert tuple(names[at:at + 2]) == NAMES_PHASES and names[at + 2] == "P6"
+    self_test_of_names(one_packet, ip_frame)
 
     def record(name: str, status: str, outcome: str | None, held: bool = True) -> dict:
         return {"phase": name, "title": "", "status": status, "outcome": outcome, "measurements": {},
@@ -1817,9 +2643,62 @@ def self_test() -> int:
         assert remove_secrets(place)
         assert (place / "b.log").read_text() == "tur-pair:REDACTED and more"
         assert not remove_secrets(place)
+        OWNER_SECRETS.add("5ec7e7" * 10 + "0000")
+        try:
+            (place / "c.log").write_text(f'{{"seed":"{next(iter(OWNER_SECRETS))}"}}')
+            assert remove_secrets(place)
+            assert (place / "c.log").read_text() == '{"seed":"OWNER-KEY-REDACTED"}'
+            assert not remove_secrets(place)
+        finally:
+            OWNER_SECRETS.clear()
     assert poll(0, lambda: 3) == 3 and poll(0, lambda: 0) is None
     print("self-test: all checks held")
     return 0
+
+
+def self_test_of_names(one_packet, ip_frame) -> None:
+    """The parts of P10 that need no network."""
+    def between(source: str, target: str) -> str:
+        return classify(one_packet(ip_frame(source, target, 17)))
+
+    assert list(WITNESSES) == [witness_address(number) for number in WITNESS_NUMBERS]
+    assert len(TEST_ADDRESSES) == 3 + len(ROUTERS) + len(WITNESSES)
+    assert len(set(NAMESPACES)) == len(NAMESPACES) and set(map(witness_ns, WITNESS_NUMBERS)) <= set(NAMESPACES)
+    first, other = witness_address(1), witness_address(2)
+    assert between("203.0.113.3", first) == between(first, "203.0.113.3") == LEDGER
+    assert between(first, other) == AMONG_WITNESSES
+    assert between(RELAY, first) == between(first, RELAY) == WITNESS_RELAY
+    assert between(HOST_A, first) == HARNESS and between(first, "224.0.0.22") == LINK_LOCAL
+    assert between("203.0.113.15", first) == between(first, "192.168.1.10") == STRANGER
+    rules = cut_off_rules()
+    assert rules.count("{") == rules.count("}") and rules.count("203.0.113.") == 2 * len(WITNESSES)
+
+    def entry(height: int, epoch: int, change) -> dict:
+        return {"height": height, "epoch": epoch, "change": change}
+
+    history = [entry(3, 1, {"registered": {"owner": {"keys": ["alice"], "threshold": 1}, "target": None}}),
+               entry(5, 1, {"target-set": {"before": None, "after": None}}),
+               entry(8, 2, {"transferred": {"transfer": {"to": {"keys": ["bob"], "threshold": 1}}}}),
+               entry(9, 2, "removed")]
+    assert [owner_at(history, height) for height in (2, 3, 7, 8, 20)] == [
+        (None, None), ("alice", 1), ("alice", 1), ("bob", 2), ("bob", 2)]
+    assert [change_of(one)[0] for one in history] == ["registered", "target-set", "transferred", "removed"]
+    assert list(STEPS) == list(range(12)) and set(MAX_STALE) == set(FOLLOWERS)
+
+    seed = bytes(range(100, 132)).hex()
+    with tempfile.TemporaryDirectory() as directory:
+        place = pathlib.Path(directory)
+        (place / "keys").mkdir()
+        (place / "keys" / "a.json").write_text(f'{{"seed":"{seed}"}}')
+        (place / "clean.log").write_text("nothing")
+        assert files_with(place, [seed]) == ["keys/a.json"]
+        assert files_with(place, [seed], place / "keys") == []
+        for number, form in enumerate(forms_of(seed)):
+            (place / f"leak-{number}").write_bytes(b"before " + form + b" after")
+        assert len(files_with(place, [seed], place / "keys")) == len(forms_of(seed))
+    # Beside this file. Only the self-test needs it.
+    import rehearsal
+    rehearsal.rehearsal(sys.modules[__name__])
 
 
 # ----- Command line --------------------------------------------------------
@@ -1833,8 +2712,11 @@ def main() -> int:
     parser.add_argument("--daemon", type=pathlib.Path, help="the program tur-networkd")
     parser.add_argument("--core", type=pathlib.Path, help="the program tur-network")
     parser.add_argument("--relay", type=pathlib.Path, help="the program tur-test-relay")
+    parser.add_argument("--names", type=pathlib.Path, help="the program tur-names, for P10")
+    parser.add_argument("--without-names", action="store_true",
+                        help=f"leave out {' and '.join(NAMES_PHASES)}")
     parser.add_argument("--delay-ms", type=int, default=DEFAULT_DELAY_MS,
-                        help="how late packets are that leave a router or the relay")
+                        help="how late packets are that leave a router, the relay or a witness")
     parser.add_argument("--verdict", metavar="DIR", type=pathlib.Path, help="only read the results there")
     parser.add_argument("--self-test", action="store_true", help="only check this file")
     options = parser.parse_args()
@@ -1852,8 +2734,13 @@ def main() -> int:
     options.phases = options.phases.split(",")
     if not options.output or not set(options.phases) <= set(names):
         parser.error("--output is needed, and --phases takes the names of phases")
+    if options.without_names:
+        options.phases = [name for name in options.phases if name not in NAMES_PHASES]
     if options.phases != ["P0"]:
-        for name in "daemon", "core", "relay":
+        needed = ["daemon", "core", "relay"]
+        if set(options.phases) & set(NAMES_PHASES):
+            needed.append("names")
+        for name in needed:
             program = getattr(options, name)
             if program is None or not os.access(program, os.X_OK):
                 parser.error(f"--{name} does not name a program")
