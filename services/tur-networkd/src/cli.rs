@@ -84,6 +84,10 @@ pub struct RunArgs {
     /// address, on a port the system chooses]
     #[arg(long, value_name = "ADDRESS")]
     pub bind: Option<SocketAddr>,
+    /// A PEM file with certificates to accept for relays, in addition to those
+    /// of the public authorities. For a relay with a certificate of its own
+    #[arg(long, value_name = "FILE")]
+    pub relay_ca: Option<PathBuf>,
     /// What this node calls itself when it pairs
     #[arg(long, value_name = "NAME", default_value = "")]
     pub label: String,
@@ -257,6 +261,7 @@ fn run_daemon(arguments: RunArgs, control: PathBuf) -> Result<(), Failure> {
         })?;
     let mut config = Config::new(state_dir, control);
     config.bind = arguments.bind;
+    config.relay_ca = arguments.relay_ca;
     config.label = arguments.label;
     config.allow_loopback = arguments.allow_loopback;
     config.allow_root = arguments.allow_root;
@@ -545,6 +550,8 @@ mod tests {
             "/c/control.sock",
             "--bind",
             "127.0.0.1:0",
+            "--relay-ca",
+            "/r.pem",
             "--allow-loopback",
         ])
         .expect("understood");
@@ -554,6 +561,7 @@ mod tests {
         };
         assert_eq!(arguments.state_dir, Some(PathBuf::from("/s")));
         assert_eq!(arguments.bind, "127.0.0.1:0".parse().ok());
+        assert_eq!(arguments.relay_ca, Some(PathBuf::from("/r.pem")));
         assert!(arguments.allow_loopback);
         assert!(!arguments.allow_root);
         assert!(!arguments.verbose_ids);
@@ -569,6 +577,19 @@ mod tests {
             vec!["tur-networkd", "mailbox", "--limit", "1001"],
         ] {
             assert!(Cli::try_parse_from(&arguments).is_err(), "{arguments:?}");
+        }
+    }
+
+    /// With every feature this crate has, too.
+    #[test]
+    fn no_option_switches_the_check_of_certificates_off() {
+        let command = Cli::command();
+        let run = command.find_subcommand("run").expect("there is run");
+        for argument in run.get_arguments() {
+            let name = argument.get_id().as_str();
+            for word in ["insecure", "testing", "verify", "relay_only"] {
+                assert!(!name.contains(word), "{name}");
+            }
         }
     }
 

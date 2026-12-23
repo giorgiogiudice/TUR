@@ -34,12 +34,30 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 # Random bytes: invitation secrets, message identifiers and the jitter of
 # ticks.
 ring = "0.17"
+# Reads the certificate file of a relay that is signed by nobody known
+# (`run --relay-ca`). iroh has it already.
+rustls-pki-types = { version = "1.16", features = ["std"] }
+# Only for `tur-test-relay`, with the feature `nat-test`. The daemon is never
+# built with them.
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-ring"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 
 [dev-dependencies]
 # The same version, with a relay server that runs inside the test process.
 # `test-utils` is also what makes the insecure TLS setting for that relay
 # exist at all, so the real program cannot contain it.
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "test-utils"] }
+
+[features]
+# Builds the relay of the experiment in tests/nat, and changes nothing in the
+# daemon's own code. The daemon that is tested there is built without it.
+nat-test = ["dep:iroh-relay", "dep:rcgen", "dep:rustls"]
+
+[[bin]]
+name = "tur-test-relay"
+path = "tests/nat/relay.rs"
+required-features = ["nat-test"]
 
 [lints.rust]
 unsafe_code = "forbid"

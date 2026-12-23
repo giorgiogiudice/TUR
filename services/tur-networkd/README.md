@@ -23,6 +23,9 @@ Status: written without a compiler (ADR-0005); CI is the first to build it.
   servers. A relay another node names is used only if it is in the settings
   here too. The name of a relay in the settings is looked up with the name
   servers of the system.
+- **It accepts no relay whose certificate it cannot check.** For a relay with a
+  certificate no public authority signed, `run --relay-ca FILE` names the
+  certificate (PEM). It is accepted in addition to the public authorities.
 - **It logs no secret and no message.** Nodes are written as fingerprints
   unless `--verbose-ids` is given.
 - **It does not run as root**, except with `--allow-root`, which is there for
@@ -112,8 +115,9 @@ a new ticket helps.
 - Finding nodes anywhere else, other than through addresses that were exchanged.
 - The gateway for websites.
 - systemd units, and a place in the system image.
-- Evidence that hole punching works through real routers. That needs a test of
-  its own with network namespaces.
+- Evidence that hole punching works through real routers. An experiment with
+  simulated ones is in [`tests/nat`](tests/nat/README.md); it is started by
+  hand.
 
 ## Tests
 
@@ -122,3 +126,5 @@ a new ticket helps.
 process. The setting that accepts the certificate of that relay exists only if
 iroh is built with its feature `test-utils`, which is a dependency for tests
 only, and nothing on the command line or in the settings leads to it.
+`tests/nat` is a separate experiment on network namespaces, with a relay of its
+own (`tur-test-relay`, built only with the feature `nat-test`).

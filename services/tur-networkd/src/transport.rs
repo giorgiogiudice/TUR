@@ -21,13 +21,21 @@
 //!   off, so the name of a relay is looked up only where this computer looks
 //!   up every name.
 //! * No router is asked to forward a port.
+//!
+//! The certificate of a relay is always checked. A relay whose certificate no
+//! public authority signed is accepted if the certificate is in the file the
+//! daemon was started with ([`Config::relay_ca`]).
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use iroh::dns::DnsResolver;
 use iroh::endpoint::{Connection, PortmapperConfig, QuicTransportConfig, VarInt, presets};
+use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey, Watcher};
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::{Error as PemError, PemObject};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::timeout;
@@ -96,6 +104,9 @@ impl Transport {
             .dns_resolver(resolver())
             .portmapper_config(PortmapperConfig::Disabled)
             .transport_config(quic_config());
+        if let Some(file) = &config.relay_ca {
+            builder = builder.ca_tls_config(relay_authorities(file)?);
+        }
         if let Some(tls) = &config.testing.relay_tls {
             builder = builder.ca_tls_config(tls.clone());
         }
@@ -188,6 +199,25 @@ fn parse_relays(relays: &[String]) -> Result<Vec<RelayUrl>, Failure> {
     Ok(parsed)
 }
 
+/// The public authorities, and the certificates in this file.
+fn relay_authorities(file: &Path) -> Result<CaTlsConfig, Failure> {
+    let unusable = |detail: String| {
+        Failure::new(
+            ShellCode::RelayUnusable,
+            format!("{}: {detail}", file.display()),
+        )
+    };
+    let certificates = read_certificates(file).map_err(|error| unusable(error.to_string()))?;
+    if certificates.is_empty() {
+        return Err(unusable("there is no certificate in it".to_owned()));
+    }
+    Ok(CaTlsConfig::embedded().with_extra_roots(certificates))
+}
+
+fn read_certificates(file: &Path) -> Result<Vec<CertificateDer<'static>>, PemError> {
+    CertificateDer::pem_file_iter(file)?.collect()
+}
+
 /// Looks up names where this computer looks them up, and nowhere else.
 fn resolver() -> DnsResolver {
     DnsResolver::builder()
@@ -247,6 +277,7 @@ async fn watch_addresses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Scratch;
 
     #[test]
     fn relays_are_checked_before_anything_is_opened() {
@@ -255,6 +286,26 @@ mod tests {
         assert_eq!(parse_relays(&[]), Ok(Vec::new()));
         let failure = parse_relays(&["not a relay".to_owned()]).expect_err("no relay");
         assert_eq!(failure.code, ShellCode::RelayUnusable.as_str());
+    }
+
+    #[test]
+    fn a_file_without_a_certificate_is_refused() {
+        let scratch = Scratch::new("relay-ca");
+        let file = scratch.path().join("relay.pem");
+        let refused = |file: &Path| relay_authorities(file).expect_err("refused").code;
+        let code = ShellCode::RelayUnusable.as_str();
+        assert_eq!(refused(&file), code);
+        for text in [
+            "",
+            "no certificate",
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        ] {
+            std::fs::write(&file, text).expect("written");
+            assert_eq!(refused(&file), code, "{text}");
+        }
+        let text = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        std::fs::write(&file, text.repeat(2)).expect("written");
+        assert_eq!(read_certificates(&file).expect("read").len(), 2);
     }
 
     /// The names of the presets and modes that contact servers nobody chose
