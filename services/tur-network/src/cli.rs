@@ -10,13 +10,19 @@
 //!   an invitation, and its ticket, which is printed once.
 //! * `ticket inspect <ticket>`: who made a ticket and until when it is valid.
 //! * `trust list`, `trust revoke <node>`: the trust list.
+//! * `trust set <node> [--abilities <a,b>] [--domain <text>]`: what a trusted
+//!   node may do, and the failure domain the person knows it to be in.
+//! * `site create|publish|list|show|name|export|import|cat`: sites.
+//! * `site key export|import`: the secret key of a site, to publish from
+//!   another computer.
+//! * `store status`, `store gc`: the stored blobs.
 //! * `settings show`, `settings set <name> <value>`: the settings.
 //! * `codes`: the error-code registry.
 //!
 //! The state directory is `--state-dir`, or `$XDG_STATE_HOME/tur-network`, or
 //! `$HOME/.local/state/tur-network`.
 //!
-//! No command prints the secret key. The secret of an invitation is printed
+//! No command prints a secret key. The secret of an invitation is printed
 //! only as part of its ticket, by the command that creates it.
 //!
 //! Exit status: 0 on success, 1 when a condition with an error code stopped
@@ -33,6 +39,10 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use zeroize::Zeroize;
 
+mod sites;
+
+pub use sites::{SiteCommand, SiteKeyCommand, StoreCommand};
+
 use crate::SCHEMA_VERSION;
 use crate::codes::{CodeEntry, NetworkCode, NetworkError, registry};
 use crate::files::read_optional;
@@ -48,8 +58,8 @@ use crate::trust::{Role, TrustEntry, TrustStore};
 #[command(
     name = "tur-network",
     version,
-    about = "TUR Network: the identity, invitations and trusted nodes of this computer. This \
-             version works on local files only and contacts no other computer."
+    about = "TUR Network: the identity, trusted nodes and sites of this computer. This version \
+             works on local files only and contacts no other computer."
 )]
 pub struct Cli {
     /// The command to run.
@@ -90,6 +100,18 @@ pub enum Command {
         /// What to do.
         #[command(subcommand)]
         command: TrustCommand,
+    },
+    /// Sites: static content published under a key
+    Site {
+        /// What to do.
+        #[command(subcommand)]
+        command: SiteCommand,
+    },
+    /// The stored content
+    Store {
+        /// What to do.
+        #[command(subcommand)]
+        command: StoreCommand,
     },
     /// The settings
     Settings {
@@ -170,6 +192,20 @@ pub enum TicketCommand {
 pub enum TrustCommand {
     /// List the trusted and the revoked nodes
     List,
+    /// Change what a trusted node may do, or where it is
+    Set {
+        /// The identifier of the node, as printed by the list
+        node: String,
+        /// Everything it may do from now on, separated by commas: connect,
+        /// message, blob-fetch (fetch sites from here), blob-store (have
+        /// sites kept here)
+        #[arg(long, value_name = "LIST")]
+        abilities: Option<String>,
+        /// What it shares its fate with, such as home. Copies of a site on
+        /// nodes with the same text count as one. An empty text removes it
+        #[arg(long, value_name = "TEXT")]
+        domain: Option<String>,
+    },
     /// Stop trusting a node
     Revoke {
         /// The identifier of the node, as printed by the list
@@ -184,7 +220,8 @@ pub enum SettingsCommand {
     Show,
     /// Change one setting
     Set {
-        /// enabled, listen, lan_discovery, relays or max_peers
+        /// enabled, listen, lan_discovery, relays, max_peers, hosting_enabled,
+        /// hosting_quota_bytes or hosting_quota_per_peer_bytes
         name: String,
         /// true or false; addresses separated by commas; or a number
         value: String,
@@ -340,9 +377,23 @@ fn dispatch(cli: &Cli, out: &mut dyn Write) -> Result<(), Failure> {
             let path = state_directory(cli)?.join(StateFile::Trust.as_str());
             match command {
                 TrustCommand::List => trust_list(&path, json, out),
+                TrustCommand::Set {
+                    node,
+                    abilities,
+                    domain,
+                } => trust_set(
+                    &path,
+                    node,
+                    abilities.as_deref(),
+                    domain.as_deref(),
+                    json,
+                    out,
+                ),
                 TrustCommand::Revoke { node } => trust_revoke(&path, node, json, out),
             }
         }
+        Command::Site { command } => sites::site(&state_directory(cli)?, command, json, out),
+        Command::Store { command } => sites::store(&state_directory(cli)?, command, json, out),
         Command::Settings { command } => {
             let path = state_directory(cli)?.join(StateFile::Settings.as_str());
             match command {
@@ -534,7 +585,60 @@ fn ticket_inspect(text: &str, json: bool, out: &mut dyn Write) -> Result<(), Fai
 }
 
 fn trust_list(path: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
-    let store = TrustStore::load(path)?;
+    print_trust(&TrustStore::load(path)?, json, out)
+}
+
+fn trust_set(
+    path: &Path,
+    node: &str,
+    abilities: Option<&str>,
+    domain: Option<&str>,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let node: NodeId = node.parse::<NodeId>()?;
+    let mut store = TrustStore::load(path)?;
+    let present = store.get(&node);
+    let abilities = match abilities {
+        Some(text) => parse_abilities(text)?,
+        None => present
+            .map(|entry| entry.abilities.clone())
+            .unwrap_or_default(),
+    };
+    let domain = match domain {
+        Some("") => None,
+        Some(text) => Some(text.to_owned()),
+        None => present.and_then(|entry| entry.domain.clone()),
+    };
+    store.change(&node, abilities, domain)?;
+    store.save(path)?;
+    print_trust(&store, json, out)
+}
+
+fn parse_abilities(text: &str) -> Result<Vec<Ability>, Failure> {
+    let mut abilities: Vec<Ability> = Vec::new();
+    for word in text.split(',').map(str::trim) {
+        if word.is_empty() {
+            continue;
+        }
+        match Ability::from_text(word) {
+            Some(ability) => abilities.push(ability),
+            None => {
+                let known: Vec<&str> = Ability::all()
+                    .iter()
+                    .map(|ability| ability.as_str())
+                    .collect();
+                return Err(Failure::Usage(format!(
+                    "{word:?} is no ability; the abilities are {}",
+                    known.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(abilities)
+}
+
+fn print_trust(store: &TrustStore, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
     let entries: Vec<&TrustEntry> = store.iter().collect();
     if json {
         return emit_json(
@@ -565,6 +669,9 @@ fn trust_list(path: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failur
             "{}\n  {} [{}] {standing}\n",
             entry.node, entry.label, entry.role
         ));
+        if let Some(domain) = &entry.domain {
+            text.push_str(&format!("  fails together with: {domain}\n"));
+        }
     }
     emit(out, &text)
 }
@@ -619,8 +726,15 @@ fn print_settings(settings: &Settings, json: bool, out: &mut dyn Write) -> Resul
         out,
         &format!(
             "enabled:       {}\nlisten:        {}\nlan_discovery: {}\nrelays:        {relays}\n\
-             max_peers:     {}\n",
-            settings.enabled, settings.listen, settings.lan_discovery, settings.max_peers
+             max_peers:     {}\nhosting_enabled:              {}\n\
+             hosting_quota_bytes:          {}\nhosting_quota_per_peer_bytes: {}\n",
+            settings.enabled,
+            settings.listen,
+            settings.lan_discovery,
+            settings.max_peers,
+            settings.hosting_enabled,
+            settings.hosting_quota_bytes,
+            settings.hosting_quota_per_peer_bytes
         ),
     )
 }

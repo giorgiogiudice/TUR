@@ -33,6 +33,12 @@ impl Scratch {
         self.path.join("state")
     }
 
+    /// A path in the scratch directory, as an argument.
+    fn argument(&self, name: &str) -> String {
+        let path = self.path.join(name);
+        path.to_str().expect("the path is UTF-8").to_owned()
+    }
+
     fn run(&self, args: &[&str]) -> Run {
         let output = Command::new(BINARY)
             .args(args)
@@ -196,11 +202,32 @@ fn the_trust_list_is_shown_and_changed() {
     std::fs::write(scratch.state().join("trust.json"), list).expect("written");
     let shown = scratch.ok(&["trust", "list"]);
     assert!(shown.contains("laptop [own-node] may: connect"), "{shown}");
+
+    // Each part is changed alone, and an empty text removes the domain.
+    let set = ["trust", "set", &node];
+    let changed = scratch.json(&[&set[..], &["--abilities", "connect,blob-store"]].concat());
+    assert_eq!(
+        changed["entries"][0]["abilities"].to_string(),
+        "[\"connect\",\"blob-store\"]"
+    );
+    let changed = scratch.json(&[&set[..], &["--domain", "home"]].concat());
+    assert_eq!(text(&changed["entries"][0], "domain"), "home");
+    let abilities = changed["entries"][0]["abilities"].as_array();
+    assert_eq!(abilities.map(Vec::len), Some(2));
+    let changed = scratch.json(&[&set[..], &["--domain", ""]].concat());
+    assert_eq!(changed["entries"][0]["domain"], Value::Null);
+    let wrong = scratch.run(&[&set[..], &["--abilities", "fly"]].concat());
+    assert_eq!(wrong.status, 2);
+
     scratch.ok(&["trust", "revoke", &node]);
     let shown = scratch.ok(&["trust", "list"]);
     assert!(shown.contains("laptop [own-node] revoked"), "{shown}");
     let after = scratch.json(&["trust", "list"]);
     assert!(after["entries"][0]["revoked_at"].is_u64());
+    scratch.refused(
+        &["trust", "set", &node, "--domain", "home"],
+        "TUR-NETWORK-PEER-002",
+    );
 }
 
 #[test]
@@ -254,4 +281,115 @@ fn usage_errors_version_and_codes() {
         .output()
         .expect("the tur-network binary starts");
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn a_site_is_published_carried_and_read_elsewhere() {
+    let scratch = Scratch::new("site");
+    assert_eq!(scratch.ok(&["site", "list"]), "No site is known.\n");
+    let created = scratch.json(&["site", "create", "--title", "Our bees"]);
+    let site = text(&created, "site");
+    assert!(site.starts_with('s'), "{site}");
+    let key = scratch.state().join("sites").join(format!("{site}.key"));
+    assert_eq!(mode(&key), 0o600);
+    scratch.ok(&["site", "name", "bees", site]);
+    scratch.refused(&["site", "show", "bees"], "TUR-NETWORK-SITE-013");
+    scratch.refused(&["site", "show", "wasps"], "TUR-NETWORK-SITE-001");
+
+    let pages = scratch.path.join("pages");
+    std::fs::create_dir_all(pages.join("img")).expect("created");
+    std::fs::write(pages.join("index.html"), "<h1>Bees</h1>\n").expect("written");
+    std::fs::write(pages.join("img").join("bee.txt"), "bzz").expect("written");
+    std::fs::write(pages.join("empty.txt"), "").expect("written");
+    let pages_argument = scratch.argument("pages");
+    let publish = ["site", "publish", "bees", &pages_argument];
+    let first = scratch.json(&publish);
+    assert_eq!(first["seq"], 1);
+    assert_eq!(text(&first, "title"), "Our bees");
+    assert_eq!(scratch.ok(&["site", "cat", "bees", "img/bee.txt"]), "bzz");
+    assert_eq!(scratch.ok(&["site", "cat", "bees", "empty.txt"]), "");
+    scratch.refused(
+        &["site", "cat", "bees", "../sites"],
+        "TUR-NETWORK-SITE-018",
+    );
+
+    std::fs::write(pages.join("index.html"), "<h1>More bees</h1>\n").expect("written");
+    let second = scratch.json(&publish);
+    assert_eq!(second["seq"], 2);
+    assert_ne!(second["root"], first["root"]);
+    let shown = scratch.json(&["site", "show", "bees"]);
+    assert_eq!(shown["root"], second["root"]);
+    assert_eq!(shown["history"], 2);
+    assert_eq!(shown["complete"], Value::Bool(true));
+    let files = shown["files"].as_array().expect("a list");
+    let paths: Vec<&str> = files.iter().map(|file| text(file, "path")).collect();
+    assert_eq!(paths, ["empty.txt", "img/bee.txt", "index.html"]);
+    let listed = scratch.ok(&["site", "list"]);
+    assert!(listed.contains("version 2; own; named bees"), "{listed}");
+
+    // The old page, its manifest and the old tree are not needed any more.
+    let before = scratch.json(&["store", "status"]);
+    assert_eq!(before["pins"].as_array().map(Vec::len), Some(1));
+    let collected = scratch.json(&["store", "gc"]);
+    assert!(collected["freed_bytes"].as_u64() > Some(0));
+    let after = scratch.json(&["store", "status"]);
+    let blobs = |status: &Value| status["blobs"].as_u64().expect("a number");
+    assert_eq!(blobs(&after) + 3, blobs(&before));
+    assert_eq!(scratch.json(&["store", "gc"])["freed_bytes"], 0);
+
+    let package = scratch.argument("package");
+    scratch.ok(&["site", "export", "bees", &package]);
+    scratch.refused(
+        &["site", "export", "bees", &package],
+        "TUR-NETWORK-SITE-020",
+    );
+    let other = Scratch::new("site-elsewhere");
+    let imported = other.json(&["site", "import", &package]);
+    assert_eq!(imported["site"], created["site"]);
+    assert_eq!(imported["root"], second["root"]);
+    let page = other.ok(&["site", "cat", site, "index.html"]);
+    assert_eq!(page, "<h1>More bees</h1>\n");
+
+    // Reading a site gives no right to publish it. The key does, and it is
+    // moved by a command of its own.
+    let publish_there = ["site", "publish", site, &pages_argument];
+    other.refused(&publish_there, "TUR-NETWORK-SITE-002");
+    let key_file = scratch.argument("bees.key");
+    let printed = scratch.ok(&["site", "key", "export", "bees", &key_file]);
+    let stored: Value =
+        serde_json::from_str(&std::fs::read_to_string(&key_file).expect("read")).expect("JSON");
+    assert!(!printed.contains(text(&stored, "seed")));
+    other.ok(&["site", "key", "import", &key_file]);
+    let third = other.json(&publish_there);
+    assert_eq!(third["seq"], 3);
+    assert_eq!(text(&third, "title"), "Our bees");
+}
+
+#[test]
+fn what_must_not_be_published_is_named() {
+    let scratch = Scratch::new("site-refused");
+    let created = scratch.json(&["site", "create"]);
+    let site = text(&created, "site");
+    let pages = scratch.path.join("pages");
+    std::fs::create_dir_all(&pages).expect("created");
+    std::os::unix::fs::symlink("/etc/hostname", pages.join("link")).expect("linked");
+    let result = scratch.run(&["site", "publish", site, &scratch.argument("pages")]);
+    assert_eq!(result.status, 1);
+    assert!(result.stderr.starts_with("TUR-NETWORK-SITE-016"));
+    assert!(result.stderr.contains("pages/link"), "{}", result.stderr);
+
+    // The state directory holds the keys.
+    for directory in ["", "state", "state/sites"] {
+        let directory = scratch.argument(directory);
+        scratch.refused(
+            &["site", "publish", site, &directory],
+            "TUR-NETWORK-SITE-016",
+        );
+    }
+    scratch.refused(
+        &["site", "publish", site, &scratch.argument("nowhere")],
+        "TUR-NETWORK-SITE-020",
+    );
+    let shown = scratch.json(&["site", "list"]);
+    assert_eq!(shown["sites"][0]["seq"], Value::Null);
 }
