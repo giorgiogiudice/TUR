@@ -1613,8 +1613,8 @@ impl Node {
         now_ms: u64,
         out: &mut Vec<Action>,
     ) {
-        let is_known = Budget::of_code(code)
-            .is_some_and(|budget| !self.budgets.report(&peer, budget, now_ms));
+        let is_known =
+            Budget::of_code(code).is_some_and(|budget| !self.budgets.report(&peer, budget, now_ms));
         if !is_known {
             out.push(Action::Notify(Notice::Refused { peer, code }));
         }
@@ -2095,7 +2095,12 @@ impl Node {
         };
         let is_active = entry.revoked_at.is_none();
         let own_node = entry.role == Role::OwnNode;
-        if is_active && !self.state.revocations.is_current(revocation, entry.added_at) {
+        if is_active
+            && !self
+                .state
+                .revocations
+                .is_current(revocation, entry.added_at)
+        {
             out.push(Action::Notify(Notice::Refused {
                 peer: by,
                 code: NetworkCode::RevocationOld,

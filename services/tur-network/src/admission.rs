@@ -76,11 +76,7 @@ pub fn decide(
         Some(Protocol::Blob) => Ability::BlobFetch,
         Some(Protocol::Host) => Ability::BlobStore,
         Some(
-            Protocol::Ping
-            | Protocol::Address
-            | Protocol::Site
-            | Protocol::Revoke
-            | Protocol::Pair,
+            Protocol::Ping | Protocol::Address | Protocol::Site | Protocol::Revoke | Protocol::Pair,
         ) => Ability::Connect,
         None => return Admission::Refuse(NetworkCode::ProtocolUnknown),
     };
