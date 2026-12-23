@@ -33,7 +33,7 @@ const DEFAULT_MAX_PEERS: u32 = 64;
 const DEFAULT_PEER_MESSAGES: u32 = 120;
 const DEFAULT_PEER_STREAMS: u32 = 4;
 const DEFAULT_PEER_BLOB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-const DEFAULT_PEER_QUESTIONS: u32 = 600;
+const DEFAULT_PEER_QUESTIONS: u32 = 1200;
 
 /// The names of the settings, as [`Settings::set`] takes them.
 pub const SETTING_NAMES: [&str; 12] = [
@@ -97,7 +97,9 @@ pub struct Settings {
     #[serde(default = "default_peer_blob_bytes")]
     pub peer_blob_bytes_per_hour: u64,
     /// How many requests about sites and hosting such a node may make in a
-    /// minute.
+    /// minute. A publisher audits a host at most once a second, with
+    /// [`crate::hosting::AUDIT_BLOBS`] requests, so with less than 480 one
+    /// that has many sites here may fail to finish its audits.
     #[serde(default = "default_peer_questions")]
     pub peer_site_questions_per_minute: u32,
 }

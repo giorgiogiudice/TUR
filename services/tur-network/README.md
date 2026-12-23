@@ -7,26 +7,108 @@ their owners trust each other and nobody else.
 
 This component is a library, `tur_network`, and a command-line program,
 `tur-network`. The library does no input or output of its own besides reading
-and writing its state files, site packages and stored blobs: time, random bytes and everything that happens on
-the network are passed in. `src/node.rs` is the place to begin.
+and writing its state files, site packages and stored
+blobs: time, random bytes and everything that happens on the network are passed
+in. `src/node.rs` is the place to begin.
 
 ## What is implemented
 
 - The identity of a node (Ed25519), and signed statements.
 - Pairing with a ticket: single use, ten minutes by default, void after three
-  wrong attempts, and a six-digit code for the two people to compare.
-- The trust list, revocation, the admission rules and a rate limit for
-  strangers.
+  wrong attempts. The inviting node trusts nobody until its person has compared
+  a six-digit code and confirmed.
+- The trust list, the admission rules, a rate limit for strangers and budgets
+  for trusted nodes.
+- Revocation, passed on to the other nodes of the same person.
 - Address records, passed on between the nodes of one person only.
-- Messages that survive restarts and are delivered once.
+- Messages that survive restarts and are delivered once to the application, as
+  long as the receiver remembers them (below).
 - Sites: a directory of files published under a key of its own. Every version
   is a signed record that names the hash of everything in it, so a site can be
   fetched from anybody and verified from its identifier (`s…`) alone.
 - Copies on other nodes. The person asks for a number, and the node reports how
-  many hosts have *proved* within the last day that they can read a randomly
-  chosen part, for example "3 asked, 2 verified".
+  many hosts have *answered* an audit within the last day, for example "3 asked,
+  2 answered".
 - Site packages: a site in a directory, to carry on any medium.
 - The node that joins these, and offline commands for a person.
+
+### Pairing
+
+```text
+joiner                                 inviter
+  | -- request (proof, label) ---------> |  the invitation is spent
+  | <- waiting (proof, label) ---------- |  both people see the six digits
+  |                                      |  ... the inviter's person decides ...
+  | <- accept (proof) ------------------ |  confirmed: the inviter trusts, then
+  |                                      |  the joiner does
+  | <- reject -------------------------- |  or rejected, or out of time
+```
+
+Whoever has the ticket can present it, so the ticket alone gives no trust. The
+person at the inviting node compares the six digits and the name with what the
+other person reads to them, and confirms or rejects.
+
+- **If a thief is first**, the inviter sees a name or digits that do not fit and
+  rejects. The ticket is spent all the same, and the rightful person needs a new
+  one. A person who confirms without comparing lets the thief in.
+- A second node with the same ticket is refused, also while the first one waits.
+- It waits until the invitation expires and at most ten minutes. It does not
+  survive a restart of the inviting node; the person starts again.
+- `invite create --no-confirm` (`confirm: false`) trusts whoever has the ticket,
+  at once. That is for set-ups that nobody attends.
+
+### Revoking a node
+
+A revocation is signed and given to every other node of the same person, at once
+or when they are connected next. Each of them drops the revoked node. A
+revocation signed by a node of anybody else is not acted on and is reported. Pairing
+again ends a revocation, and an older one that arrives later does not undo it.
+
+`trust revoke` on the command line signs it as well. It is sent when a node runs
+with that state.
+
+**A stolen computer.** If it was one of the person's own nodes, it is trusted
+like any other until it is revoked, and no node can tell which of two has the
+thief. It can revoke the others first. Then the nodes may have revoked each
+other. What is certain is that every node that drops another one *of the same
+person* says so prominently (`Notice::RevokedByOwnNode`). The person settles it at
+a computer they have in their hands: revoke the stolen one there, and pair the
+others again. To prevent it would take a key that ranks above the nodes, kept
+somewhere else, and there is none yet.
+
+### Budgets
+
+A trusted node of another person may do this much. A node of the same person
+gets ten times as much.
+
+| Setting | Default | Above it |
+|---|---|---|
+| `peer_messages_per_minute` | 120 | not acknowledged, so they come again later, perhaps in another order |
+| `peer_streams_per_protocol` | 4 | the stream is refused |
+| `peer_blob_bytes_per_hour` | 4 GiB | the blob is said to be missing |
+| `peer_site_questions_per_minute` | 1200 | the stream is closed |
+
+The person is told once in each window. Pings, address records and revocations
+are not counted, and connections and bytes on the wire are for the surrounding
+program to limit. Windows are fixed, so a node can use two budgets within a short
+time, at the end of one window and the beginning of the next.
+
+### Protocols
+
+| Name | Messages |
+|---|---|
+| `tur/pair/1` | request; then waiting, accept or reject. After waiting comes accept or reject |
+| `tur/msg/1` | message; acknowledgement |
+| `tur/ping/1` | ping; the same back |
+| `tur/addr/1` | signed address record |
+| `tur/blob/1` | want; have and the bytes, or missing |
+| `tur/site/1` | latest, providers, announce, withdraw; record, unknown, providers |
+| `tur/host/1` | offer, challenge; accept, refuse, stored, proof, missing |
+| `tur/revoke/1` | signed revocation; acknowledgement, with whether it was applied |
+
+Nothing that speaks these has been released, so `waiting` was added to
+`tur/pair/1` without a new number. A joiner that does not know it ends the
+pairing and trusts nobody.
 
 ### A site by hand
 
@@ -53,8 +135,46 @@ other node may do:
   `hosting_enabled`. `hosting_quota_bytes` and `hosting_quota_per_peer_bytes`
   limit what is stored.
 
-`trust set <node> --domain home` notes what a node shares its fate with. Copies
+`trust set <node> --domain home` notes what a node shares its fate with. Hosts
 in one such place count as one.
+
+Each host is **audited** once an hour. It is asked for the hash of a new random
+number and a blob, for up to 8 different random blobs of the site, or all if
+there are fewer, and it has to answer all of them. The first audit after it
+stored a version includes the tree manifest. One audit makes a host read at most
+4 MiB.
+
+An audit **cannot** prove that two hosts keep separate copies: a host can fetch
+the bytes from another holder when it is asked. It cannot prove that the copy
+will still exist tomorrow, that a part it did not ask for is there, or where a
+host is. A host that lost 1 % of a large site passes 92 % of the audits; in a
+day of 24 audits it is found with a probability of about 85 %.
+
+**Updates.** A host keeps the old version complete until the new one is, and its
+limits hold at every moment. So what is *new* in an update has to fit next to the
+old version; what both share is counted once. A host at 60 % takes an update that
+changes a few files and refuses one that changes most of the site
+(`TUR-NETWORK-HOST-006`). It keeps the old version then, and is asked again an
+hour later. Lowering the limits deletes nothing that is complete.
+
+### Deletion, honestly
+
+`WithdrawSite` signs that versions of a site are withdrawn. An honest node that
+hears of it
+
+- gives those versions to nobody any more, at once, and does not announce them;
+- deletes a copy that it only **hosted** for somebody;
+- **keeps** a copy that its person fetched or imported. It is marked as withdrawn
+  in `site list`, `site show` and `store status`, no later version takes its place
+  by itself, and it goes when that person says `site unpin` (`UnpinSite`).
+
+So neither a publisher nor a thief of the site key can delete what a reader has
+by withdrawing it. What a thief of the key **can** do is publish a new version,
+and a node that follows the site replaces the copy it fetched by that version, as
+with any update. To keep a version for certain, export it.
+
+Nobody can take public content back from a computer that has copied it. A node
+that is not honest, or never connected again, keeps what it has.
 
 ## What is not
 
@@ -71,7 +191,8 @@ in one such place count as one.
   serving a site to unknown nodes, erasure coding, files above 1 GiB, chunks cut
   by content, any global system of names, and sites that run a program. Version
   numbers in every format let them arrive.
-- Signed grants and revocations have a format and are not exchanged.
+- Signed grants have a format and are not exchanged.
+- No key above the nodes of a person, which a stolen computer calls for.
 
 Participation is switched off by default, and no relay or bootstrap server is
 built in.
@@ -83,23 +204,24 @@ built in.
   Nobody is paired wrongly by that; a new invitation is needed. The other
   choice, to allow more attempts, would let a stranger guess for longer, and a
   failure that is seen is better than a pairing that is wrong.
-- **Deleting is local.** A withdrawal asks every node to give up its copy, and
-  an honest one does. Nobody can take public content back from a computer that
-  has copied it.
-- **A passed check is no promise.** It shows that a host could read one part at
-  that moment. It does not show that two hosts are two computers, nor where
-  they are (`src/exchange.rs`).
+- **A message can come twice.** The receiver remembers the last 4096 messages of
+  all senders together, and a message that is sent again after that is delivered
+  again. So is one if the receiver crashes between the delivery and the writing
+  of its inbox. Both have the identifier of the first (`src/message.rs`).
+- If the connection breaks between the confirmation of a pairing and its last
+  message, the inviter trusts the joiner and not the other way round. A new
+  invitation repairs it.
 - **A lost site key cannot be replaced**, and whoever copies it can publish in
   the site's name for ever. It is not in a site package;
   `site key export` copies it.
 - A file has at most 1 GiB, a site at most 4096 files and 16 GiB. The last 256
   records of a site are kept.
-- While a host changes to a new version it holds both, and its quota needs room
-  for both.
 - A download that is not finished is not remembered across a restart. What it
   has stored is used again only if it is asked for before the next clean-up.
-- The program does not lock its files. Once there is a daemon, the two must not
-  write at the same time.
+- **One writer.** A command that changes the state holds a lock (`daemon.lock`)
+  and fails with `TUR-NETWORK-NODE-013` while a daemon or another such command
+  has it. Commands that only read do not take it, and may see one file from
+  before a change and another from after it.
 
 ## State directory
 
@@ -113,6 +235,7 @@ every file in it with mode 0600.
 | `invitations.json` | Invitations, with the secrets of their tickets | yes |
 | `trust.json` | Trusted and revoked nodes (`schemas/network-trust.schema.json`) | no |
 | `settings.json` | The settings | no |
+| `revocations.json` | Signed revocations that other nodes of this person have not heard of, and which were dealt with | no |
 | `address-book.json` | Signed address records of trusted nodes | no |
 | `outbox.json` | Messages that wait to be acknowledged, with their text | private |
 | `inbox.json` | Identifiers of delivered messages | no |
@@ -120,6 +243,7 @@ every file in it with mode 0600.
 | `sites/<site>.key` | The secret key of a site of this person. Never replaced | yes |
 | `pins.json` | Which sites are kept, and why | no |
 | `replication.json` | Copies asked for, and what is known of each host | no |
+| `daemon.lock` | Empty. Locked by whatever changes the state | no |
 | `blobs/` | The content, each piece named by its hash | no |
 
 Each file is written to a temporary file, synchronised and renamed. A file that
@@ -135,6 +259,7 @@ request changes it:
 - unit tests in each module;
 - `tests/cli.rs`: the built program in a state directory of its own;
 - `tests/simulated_network.rs`: whole nodes on a simulated network;
+- `tests/simulated_budgets.rs`: trusted nodes that ask for too much;
 - `tests/simulated_sites.rs`: publishing, fetching, copies and lying nodes on
   the same network;
 - `tests/trust_schema.rs`: the trust list against its schema.
