@@ -94,10 +94,7 @@ const SUBSCRIBER_QUEUE: usize = 256;
 /// # Errors
 ///
 /// Whatever keeps it from starting, or from saving its state at the end.
-pub async fn run(
-    config: Config,
-    shutdown: impl Future<Output = ()> + Send,
-) -> Result<(), Failure> {
+pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> Result<(), Failure> {
     let uid = effective_uid()?;
     refuse_root(uid, config.allow_root)?;
     create_private_directory(&config.state_dir)?;
@@ -326,8 +323,7 @@ impl Daemon {
             Action::Notify(notice) => self.notify(notice, outcome),
             _ => {
                 let fields = [("detail", Field::Text("not handled by this shell version"))];
-                self.logger
-                    .write(Level::Warning, "action_unknown", &fields);
+                self.logger.write(Level::Warning, "action_unknown", &fields);
             }
         }
     }
@@ -523,7 +519,8 @@ impl Daemon {
 
     async fn tick(&mut self) {
         while self.link_tasks.try_join_next().is_some() {}
-        self.subscribers.retain(|subscriber| !subscriber.is_closed());
+        self.subscribers
+            .retain(|subscriber| !subscriber.is_closed());
         for file in self.unsaved.clone() {
             let _ = self.save(file);
         }
@@ -855,7 +852,8 @@ impl Daemon {
     }
 
     fn subscribe(&mut self) -> Result<Reply, Failure> {
-        self.subscribers.retain(|subscriber| !subscriber.is_closed());
+        self.subscribers
+            .retain(|subscriber| !subscriber.is_closed());
         if self.subscribers.len() >= MAX_SUBSCRIBERS {
             return Err(Failure::new(
                 ShellCode::RequestInvalid,
@@ -932,9 +930,9 @@ impl Daemon {
             parameters.label,
             u64::from(minutes),
         );
-        let ticket = self.command(event)?.ok_or_else(|| {
-            Failure::new(ShellCode::Internal, "the node returned no ticket")
-        })?;
+        let ticket = self
+            .command(event)?
+            .ok_or_else(|| Failure::new(ShellCode::Internal, "the node returned no ticket"))?;
         result(&control::Invitation {
             ticket: ticket.to_text()?,
             expires_at: ticket.expires_at,

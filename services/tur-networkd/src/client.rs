@@ -62,9 +62,9 @@ impl Client {
             .get_mut()
             .write_all(line.as_bytes())
             .map_err(|error| gone(&error))?;
-        let answer = self.read_line()?.ok_or_else(|| {
-            Failure::new(ShellCode::Unavailable, "it closed the connection")
-        })?;
+        let answer = self
+            .read_line()?
+            .ok_or_else(|| Failure::new(ShellCode::Unavailable, "it closed the connection"))?;
         let response: Response = parse(&answer)?;
         if response.id != id {
             return Err(Failure::new(

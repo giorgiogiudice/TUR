@@ -211,7 +211,10 @@ mod tests {
         let bound: Vec<SocketAddr> = (1..=40u16)
             .map(|port| SocketAddr::from(([192, 0, 2, 7], port)))
             .collect();
-        assert_eq!(hints(&EndpointAddr::new(id), &bound, false).len(), MAX_HINTS);
+        assert_eq!(
+            hints(&EndpointAddr::new(id), &bound, false).len(),
+            MAX_HINTS
+        );
     }
 
     #[test]

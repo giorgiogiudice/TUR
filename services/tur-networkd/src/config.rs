@@ -135,7 +135,8 @@ mod tests {
 
     #[test]
     fn the_effective_user_is_the_second_number() {
-        let status = "Name:\ttur-networkd\nUmask:\t0022\nUid:\t1000\t0\t1000\t1000\nGid:\t5\t6\t7\t8\n";
+        let status =
+            "Name:\ttur-networkd\nUmask:\t0022\nUid:\t1000\t0\t1000\t1000\nGid:\t5\t6\t7\t8\n";
         assert_eq!(parse_effective_uid(status), Some(0));
         let status = "Uid:\t0\t1000\t0\t0\n";
         assert_eq!(parse_effective_uid(status), Some(1000));

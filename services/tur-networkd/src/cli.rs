@@ -460,7 +460,11 @@ fn status_text(status: control::Status) -> String {
             "  {} {} {}: {link}, {} waiting\n",
             peer.fingerprint,
             plain(&peer.label),
-            if peer.trusted { "(trusted)" } else { "(not trusted)" },
+            if peer.trusted {
+                "(trusted)"
+            } else {
+                "(not trusted)"
+            },
             peer.outbox
         );
     }
@@ -480,7 +484,8 @@ fn status_text(status: control::Status) -> String {
 fn invitation_text(invitation: control::Invitation) -> String {
     let mut text = format!("{}\n", invitation.ticket);
     if invitation.addresses == 0 {
-        text += "This node has no address to put into the ticket, so the other one cannot find it.\n";
+        text +=
+            "This node has no address to put into the ticket, so the other one cannot find it.\n";
     }
     text
 }

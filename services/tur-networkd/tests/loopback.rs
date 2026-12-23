@@ -223,9 +223,7 @@ async fn a_stranger_is_turned_away() {
     if let Ok(connection) = connected {
         if let Ok((mut send, _recv)) = connection.open_bi().await {
             let body = encode_body(&Open::new(Protocol::Message)).expect("encodes");
-            let _ = send
-                .write_all(&encode_frame(&body).expect("encodes"))
-                .await;
+            let _ = send.write_all(&encode_frame(&body).expect("encodes")).await;
         }
         let end = timeout(PATIENCE, connection.closed())
             .await
@@ -278,7 +276,10 @@ async fn there_is_one_daemon_with_a_private_socket() {
 
     // The first one is not disturbed, and stops when asked.
     assert!(a.status().enabled);
-    assert_eq!(a.call::<Nothing>(&Call::Shutdown(Nothing {})), Ok(Nothing {}));
+    assert_eq!(
+        a.call::<Nothing>(&Call::Shutdown(Nothing {})),
+        Ok(Nothing {})
+    );
     a.ended().await;
     assert!(!a.config.control.exists());
 }
