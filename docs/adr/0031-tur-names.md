@@ -38,12 +38,18 @@ What is known:
   when nobody pays for the group** (evaluation, sections 1.0 and 1.11).
 - **A name that looks like one of the DNS is a different name,** and only software
   that knows the ledger can tell.
-- **A first implementation is written.** `services/tur-names/` on the branch
-  `feat/tur-names`, commit `bd8b2b5`. No result of compiling it is known yet.
+- **An implementation exists and passes its tests in CI.** The ledger,
+  `services/tur-names/`: 222 tests with simulated witnesses (run 51245346235,
+  commit `12aedd4`). The daemon that carries it, `services/tur-networkd/`: 8 tests
+  with whole daemons on loopback, in one process on one machine (run 51249210086,
+  commit `a0d2296`).
 
 What is not known:
 
-- Whether the implementation is right. No test has run.
+- Whether it works between computers, over a real network or between independent
+  operators. None of that has been tried.
+- Whether the implementation is right beyond what its tests ask. Nobody from outside
+  has read it.
 - Who would be witnesses, and how their group would change.
 - The legal position of witnesses, of the project, and of a permanent public
   record of people's keys. Eighteen questions for a lawyer are open (evaluation,
@@ -125,7 +131,7 @@ In detail:
 7. **Registration is in two steps** (announce, then reveal).
 8. **No real ledger before:** N7 has held; the owner has chosen a suffix, and not
    one of the internet; expiry and the guard for stolen keys are in the format or
-   refused; a way to change the witnesses exists; there are at least seven
+   refused (*both are in it now*); a way to change the witnesses exists; there are at least seven
    independent ones; and a lawyer has answered the questions. Until then every
    ledger is a test and is called one.
 9. **What may be claimed.** Not "decentralised", "censorship-resistant",
@@ -153,39 +159,56 @@ Harder, and what must now be true elsewhere:
 - **The project owns a consensus implementation.** A fault there can lose names.
   It needs review by somebody from outside before anybody relies on it.
 - **ADR-0030's "no blockchain" needs this exception** wherever it is quoted.
-- **A stolen single key means a lost name.** Documents and programs have to say
-  so, and offer several keys.
+- **A stolen single key means a lost name,** unless the owner chose several keys, or
+  a guard and recovery keys that somebody watches. Neither is the default. Documents
+  and programs have to say so.
+- **Protection needs somebody who watches, and nothing tells them.** Offers,
+  recoveries and guarded changes are on the ledger. No program looks for them and no
+  notice reaches a person.
+- **Names expire.** An owner who forgets to renew loses the name, and old links then
+  lead to whoever registers it next.
 - **Names are taken early by whoever is quick,** unless the owner chooses a policy.
 - **Personal data becomes public and stays so.** That may be reason enough to stop.
-- **Being a witness serves strangers.** The daemon has no such role today. It needs
-  limits for strangers that TUR Network has avoided needing.
-- Expiry and stronger recovery change the format. A ledger begun before them is
-  thrown away.
-- A new family of error codes, `TUR-NAMES-*`, is to be registered with the others.
+- **Being a witness serves strangers.** The daemon has this role now, off by
+  default, with a protocol of its own and limits for guests. The limits do not stop
+  somebody with many keys (threat model, 4.2).
+- **A browser keeps what a site stored under a name,** and shows it to the site of
+  the next owner. Not solved.
+- The format is not frozen. A change means a new ledger, and today's are thrown away.
+- Two new families of error codes: `TUR-NAMES-*` in the ledger, and
+  `TUR-NETWORK-NAMES-*` in the daemon.
 
 ## Verification
 
-**Nothing is shown yet.** The first CI run of the code, 51238729662 at commit
-`bd8b2b5`, had been started and had given no result when this was written.
+Shown on 23 December 2026, **on single CI machines only**, by the workflow
+`exp-network`. S is run 51245346235, commit `12aedd4`: the ledger with simulated
+witnesses, green as committed, 222 tests. D is run 51249210086, commit `a0d2296`:
+whole daemons over QUIC on loopback in one process, green as committed, 119 tests, 8
+of them about names.
 
 | To be shown | By | State |
 |---|---|---|
-| The brief's demonstration | `tests/demonstration.rs`, 13 tests, each step also with a name below `.alt` | Written, not run |
-| No contradiction between honest nodes | `tests/consensus.rs`: 300 schedules from fixed seeds, five of six with one dishonest witness of four | Written, not run |
-| Every rule and every refusal | 137 unit tests; `tests/names.rs`, 14 tests | Written, not run |
-| The command line | `tests/cli.rs`, 8 tests | Written, not run |
-| Four daemons as witnesses | roadmap, step 13 | Not started |
-| Independent operation | four operators | Not possible with what the project has |
+| The brief's demonstration | S: `tests/demonstration.rs`, 13 tests, each step also with a name below `.alt`. D: `the_demonstration_of_the_brief`, and once more with one witness that is never there | Passed. Independent operation is not part of it |
+| No contradiction between honest nodes | S: `tests/consensus.rs`, 300 schedules from fixed seeds, five of six with one dishonest witness of four | No counter-example. Not a proof. The schedules contain announcements only |
+| Every rule and every refusal | S: 169 unit tests; `tests/names.rs`, 17 tests | Passed |
+| The command line of the ledger | S: `tests/cli.rs`, 11 tests | Passed. The text commands of the daemon and of the ledger have not been used together |
+| Four daemons as witnesses | D: with one missing it goes on; with two missing nothing becomes final; a witness that is stopped and started; a follower that restarts or is cut off; a stranger; a flood | Passed. No daemon lied |
+| Recovery, the guard, sub-names, other keys, expiry | S only | Passed. Not tried with daemons |
+| Real networks, routers | roadmap, step 13 | Not started |
+| Independent operation | several operators | Not possible with what the project has |
 
 The kill criterion is that of N7: any counter-example in the safety test, or any
-step that needs trust in a single witness's word.
+step that needs trust in a single witness's word. **Neither was found**
+([outcome](../frontier.md#what-came-out-of-n7-23-december-2026)). That says that the
+technique held as far as it was tried. It is no answer to the questions of the owner.
 
 To check before or while implementing:
 
 - That the rules in the code are those of the paper. The evaluation could not open
   the paper itself and used a textbook chapter by one of its authors.
 - That the silence rule and the reading of time do not weaken the published proof.
-- That all witnesses judge every signature alike.
+- That all witnesses judge every signature alike. *One rule in the code, tested on one
+  kind of machine.*
 - The state of the libraries in option 5b, whenever the choice is looked at again.
 - RFC 9476 and ICANN's position on names outside the DNS, before a suffix is
   chosen.

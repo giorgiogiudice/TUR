@@ -409,7 +409,7 @@ Shown on 23 December 2026, **on single CI runners only**, by the workflow
 | 6, signed statements | Unit tests of `src/envelope.rs` and `src/record.rs` | Passed |
 | 8, admission | `nodes_that_never_paired_open_nothing_to_each_other`, `a_revoked_node_is_out_at_once_and_is_not_told_why`; `a_revocation_reaches_the_persons_other_computer` | Passed |
 | 9, addresses | `my_nodes_tell_each_other_where_my_peers_are`; `two_nodes_meet_at_the_relay_of_their_settings` | Passed |
-| 10, 11, daemon and socket | The daemon's 90 tests | Passed. No unit, no D-Bus |
+| 10, 11, daemon and socket | The daemon's 90 tests, and again among the 119 of run 51249210086, commit `a0d2296`, after the ledger of [ADR-0031](0031-tur-names.md) was added to it | Passed. No unit, no D-Bus |
 | Messages | `messages_arrive_exactly_once_in_both_directions`, `messages_wait_for_a_node_that_is_cut_off`, `a_restart_loses_nothing_that_waits`, `a_restart_repeats_nothing_whose_acknowledgement_was_lost`; `kill -9` in the router experiment | Passed |
 | P1 to P3 | N4 and N5 | Held on one runner. N5 with faults on the simulated network only |
 | Real homes | N6 | Planned; no machines |
@@ -422,7 +422,8 @@ To check against the current state of other projects before or while
 implementing:
 
 - Each crate, version and licence of the daemon's tree, by Cargo in CI.
-  *Done:* 242 packages in run 51234066928, all under accepted licences. To
+  *Done:* 242 packages in run 51234066928, 243 in run 51249210086 with the ledger
+  of names, all under accepted licences. To
   repeat at every update.
 - The transport's advisories and whether an audit has appeared, at each
   step that updates it.
