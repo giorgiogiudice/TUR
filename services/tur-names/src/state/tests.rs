@@ -1172,3 +1172,27 @@ fn the_hash_of_a_history_follows_from_its_entries() {
     light.history.clear();
     assert_eq!(light.digest(), record.digest());
 }
+
+#[test]
+fn a_well_formed_registration_of_a_taken_name_is_told_so() {
+    let mut ledger = Ledger::with_name();
+    // Everything is right about it, and its announcement is old enough.
+    ledger.announced(NAME, 2);
+    let second = signed(&ledger.state, NAME, register(2), &[&owner(2)]);
+    let stated = (second.operation().epoch, second.operation().version);
+    assert_eq!(stated, (0, 0));
+    let error = ledger.apply(&second).expect_err("taken");
+    assert_eq!(error.code, NamesCode::NameTaken);
+    assert!(!error.code.may_pass());
+    // One that claims to be for the record that is there is no registration.
+    let operation = Operation {
+        epoch: 1,
+        version: 1,
+        ..second.operation().clone()
+    };
+    let second = SignedOperation::sign(&operation, &[&owner(2)])
+        .and_then(|signed| signed.verify())
+        .expect("signed");
+    let error = ledger.apply(&second).expect_err("malformed");
+    assert_eq!(error.code, NamesCode::OpMalformed);
+}

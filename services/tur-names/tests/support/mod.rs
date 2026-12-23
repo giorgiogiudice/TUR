@@ -227,8 +227,11 @@ pub fn sign(
         Action::RegisterCommit { .. } => None,
         _ => Some(name(subject)),
     };
+    // A registration is for a name that nobody has, and says so.
+    let existing = !matches!(action, Action::Register { .. });
     let (epoch, version) = subject
         .as_ref()
+        .filter(|_| existing)
         .and_then(|subject| state.record(subject))
         .map_or((0, 0), |record| (record.epoch, record.version));
     let version = if action.answers_offer() { 0 } else { version };
