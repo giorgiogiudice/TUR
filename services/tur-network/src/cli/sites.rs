@@ -90,6 +90,23 @@ pub enum SiteCommand {
     },
 }
 
+impl SiteCommand {
+    /// Whether the command changes the state directory.
+    pub(super) fn writes_state(&self) -> bool {
+        match self {
+            SiteCommand::Create { .. }
+            | SiteCommand::Publish { .. }
+            | SiteCommand::Name { .. }
+            | SiteCommand::Import { .. } => true,
+            SiteCommand::List
+            | SiteCommand::Show { .. }
+            | SiteCommand::Export { .. }
+            | SiteCommand::Cat { .. } => false,
+            SiteCommand::Key { command } => matches!(command, SiteKeyCommand::Import { .. }),
+        }
+    }
+}
+
 /// The commands under `site key`.
 #[derive(Debug, Subcommand)]
 pub enum SiteKeyCommand {

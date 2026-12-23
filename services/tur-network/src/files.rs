@@ -6,8 +6,13 @@
 //! temporary file in the same directory, is synchronised to the disk and is
 //! renamed over the old file. Every file is readable by its owner only, and
 //! so is the directory if it is created here.
+//!
+//! Only one program at a time may change a state directory. Whoever does so
+//! holds its [`StateLock`]: the daemon for as long as it runs, a command that
+//! writes until it is done. Reading needs no lock, because no file is ever half
+//! written.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -23,6 +28,49 @@ pub const FILE_MODE: u32 = 0o600;
 
 /// The mode of the state directory, when it is created here.
 pub const DIRECTORY_MODE: u32 = 0o700;
+
+/// The name of the file in the state directory that [`StateLock`] locks.
+pub const LOCK_FILE: &str = "daemon.lock";
+
+/// The right to change a state directory, for as long as the value lives.
+///
+/// It is a lock of the operating system on [`LOCK_FILE`]. The system releases
+/// it when the process ends, however it ends, so a file that is left over
+/// locks nobody out. The file itself stays and is empty.
+#[derive(Debug)]
+pub struct StateLock {
+    _file: File,
+}
+
+impl StateLock {
+    /// Takes the lock without waiting. The directory is created if it is
+    /// missing.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateInUse`] if another program, or this one, has it.
+    /// [`NetworkCode::StateUnwritable`] if the file cannot be created or
+    /// locked.
+    pub fn acquire(directory: &Path) -> Result<StateLock, NetworkError> {
+        create_private_directory(directory)?;
+        let path = directory.join(LOCK_FILE);
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(FILE_MODE)
+            .open(&path)
+            .map_err(|error| unwritable(&path, &error))?;
+        match file.try_lock() {
+            Ok(()) => Ok(StateLock { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(NetworkError::new(
+                NetworkCode::StateInUse,
+                format!("{} is locked", path.display()),
+            )),
+            Err(TryLockError::Error(error)) => Err(unwritable(&path, &error)),
+        }
+    }
+}
 
 /// Creates a directory and its missing parents, open to the owner only. A
 /// directory that exists is left as it is.
@@ -204,6 +252,19 @@ mod tests {
             })
             .collect();
         assert_eq!(names, vec!["state.json".to_owned()]);
+    }
+
+    #[test]
+    fn a_state_directory_is_locked_by_one_at_a_time() {
+        let scratch = Scratch::new("files-lock");
+        let directory = scratch.path().join("state");
+        let first = StateLock::acquire(&directory).expect("locked");
+        assert_eq!(mode(&directory), DIRECTORY_MODE);
+        assert_eq!(mode(&directory.join(LOCK_FILE)), FILE_MODE);
+        let error = StateLock::acquire(&directory).expect_err("locked already");
+        assert_eq!(error.code, NetworkCode::StateInUse);
+        drop(first);
+        assert!(StateLock::acquire(&directory).is_ok());
     }
 
     #[test]

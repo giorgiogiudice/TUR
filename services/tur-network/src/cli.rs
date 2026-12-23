@@ -20,7 +20,10 @@
 //! * `codes`: the error-code registry.
 //!
 //! The state directory is `--state-dir`, or `$XDG_STATE_HOME/tur-network`, or
-//! `$HOME/.local/state/tur-network`.
+//! `$HOME/.local/state/tur-network`. A command that changes it holds its lock
+//! ([`crate::files::StateLock`]) from before it reads anything until it is
+//! done. While the daemon runs, such a command stops with
+//! [`NetworkCode::StateInUse`]; the daemon has commands of its own for this.
 //!
 //! No command prints a secret key. The secret of an invitation is printed
 //! only as part of its ticket, by the command that creates it.
@@ -45,7 +48,7 @@ pub use sites::{SiteCommand, SiteKeyCommand, StoreCommand};
 
 use crate::SCHEMA_VERSION;
 use crate::codes::{CodeEntry, NetworkCode, NetworkError, registry};
-use crate::files::read_optional;
+use crate::files::{StateLock, read_optional};
 use crate::identity::{self, KEY_FILE, NodeId, NodeSecret};
 use crate::node::StateFile;
 use crate::pairing::{Invitation, Inviter, PairSecret, Ticket};
@@ -356,8 +359,27 @@ where
     }
 }
 
+/// Whether a command changes the state directory.
+fn writes_state(command: &Command) -> bool {
+    match command {
+        Command::Codes | Command::Ticket { .. } => false,
+        Command::Identity { command } => matches!(command, IdentityCommand::Init),
+        Command::Invite { .. } => true,
+        Command::Trust { command } => !matches!(command, TrustCommand::List),
+        Command::Site { command } => command.writes_state(),
+        Command::Store { command } => matches!(command, StoreCommand::Gc),
+        Command::Settings { command } => matches!(command, SettingsCommand::Set { .. }),
+    }
+}
+
 fn dispatch(cli: &Cli, out: &mut dyn Write) -> Result<(), Failure> {
     let json = cli.json;
+    // Held until the command is done.
+    let _lock = if writes_state(&cli.command) {
+        Some(StateLock::acquire(&state_directory(cli)?)?)
+    } else {
+        None
+    };
     match &cli.command {
         Command::Codes => codes(json, out),
         Command::Ticket {

@@ -67,6 +67,8 @@ string_enum! {
         NodeIdInvalid => "TUR-NETWORK-NODE-011",
         /// The system gave no random bytes.
         RandomUnavailable => "TUR-NETWORK-NODE-012",
+        /// Another program is using the state directory.
+        StateInUse => "TUR-NETWORK-NODE-013",
         /// The node is not in the trust list.
         PeerUnknown => "TUR-NETWORK-PEER-001",
         /// The node was revoked.
@@ -373,6 +375,22 @@ impl NetworkCode {
                                         generator of the operating system. There is no substitute \
                                         for it.",
                 recovery_action: "Restart the computer, then try again.",
+            },
+            NetworkCode::StateInUse => CodeEntry {
+                code: self,
+                title: "Saved data is in use",
+                severity: Severity::Notice,
+                detection: "The file daemon.lock in the state directory is locked by another \
+                            process.",
+                user_message: "Nothing was changed, because another TUR Network program is using \
+                               the saved data.",
+                technical_explanation: "The daemon keeps everything in memory and writes whole \
+                                        files. A second program that wrote the same files would \
+                                        undo what the daemon saves, or be undone by it. So only \
+                                        the program that holds the lock writes.",
+                recovery_action: "If the daemon is running, ask it for the change with the \
+                                  commands of tur-networkd. If another command is running, wait \
+                                  until it has finished.",
             },
             NetworkCode::PeerUnknown => CodeEntry {
                 code: self,

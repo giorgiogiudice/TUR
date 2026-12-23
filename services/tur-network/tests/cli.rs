@@ -9,6 +9,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
+use tur_network::files::StateLock;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tur-network");
 
@@ -281,6 +282,45 @@ fn usage_errors_version_and_codes() {
         .output()
         .expect("the tur-network binary starts");
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn nothing_is_changed_while_another_program_holds_the_state() {
+    let scratch = Scratch::new("locked");
+    scratch.ok(&["identity", "init"]);
+    scratch.ok(&["settings", "set", "max_peers", "7"]);
+    let _lock = StateLock::acquire(&scratch.state()).expect("locked");
+    let node = "a".repeat(52);
+    let directory = scratch.argument("nowhere");
+    let writing: [&[&str]; 11] = [
+        &["identity", "init"],
+        &["invite", "create", "--role", "peer"],
+        &["trust", "set", &node, "--domain", "home"],
+        &["trust", "revoke", &node],
+        &["settings", "set", "max_peers", "8"],
+        &["site", "create"],
+        &["site", "publish", "bees", &directory],
+        &["site", "name", "bees", &node],
+        &["site", "import", &directory],
+        &["site", "key", "import", &directory],
+        &["store", "gc"],
+    ];
+    for command in writing {
+        scratch.refused(command, "TUR-NETWORK-NODE-013");
+    }
+    let refused = scratch.run(&["settings", "set", "max_peers", "8"]);
+    assert!(refused.stderr.contains("tur-networkd"), "{}", refused.stderr);
+    // Reading needs no lock.
+    let settings = scratch.json(&["settings", "show"]);
+    assert_eq!(settings["max_peers"], 7);
+    for reading in [
+        ["identity", "show"],
+        ["trust", "list"],
+        ["site", "list"],
+        ["store", "status"],
+    ] {
+        scratch.ok(&reading);
+    }
 }
 
 #[test]
