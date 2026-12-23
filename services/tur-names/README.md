@@ -1,0 +1,263 @@
+<!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
+# tur-names
+
+The core of the **TUR Naming System**: a small replicated ledger that says who
+owns which name, and the rules for names. A name such as `mycompany.tur.alt`
+points to a TUR site, and it can be sold, given away, delegated and recovered
+without asking anybody who runs the system.
+
+This component is a library, `tur_names`, and a command-line program,
+`tur-names`. Neither contacts another computer. The library has no sockets, no
+threads and no clock: time and messages are passed in, and what to do comes
+out. `src/state.rs` (the rules for names) and `src/witness.rs` (the agreement)
+are the places to begin.
+
+> **Names that look like names of the internet.** Suffixes such as `.ai` and
+> `.com` belong to the internet. If a ledger here offers `.ai`, then
+> `mycompany.ai` can belong to one person here and to another on the internet.
+> People would be misled, and the ledger has no way to settle the dispute.
+> The tests use `mycompany.ai` for one reason only: the owner's brief names it.
+> **No real ledger should list such a suffix as open.** `.alt` is reserved for
+> names outside the DNS (RFC 9476), so a suffix that ends with `.alt`, such as
+> `tur.alt`, never collides. `tur-names genesis new` warns about every other
+> one, and the demonstration also runs with `mycompany.tur.alt`.
+
+## What it is, and what it is not
+
+- A fixed group of computers, the **witnesses**, puts signed **operations**
+  into one order. Everybody else is a **follower**: it fetches the ledger,
+  checks every signature, every vote and every operation, and believes no
+  witness's word.
+- There is no token, no fee and no mining.
+- It is not "run by nobody". Whoever writes the genesis document chooses the
+  witnesses, and they never change.
+- A name is not a site. The name's owner and the site's publisher have
+  different keys, and transferring a name moves no content.
+
+## What is implemented
+
+- The ledger: blocks, votes, finality, evidence of witnesses that sign two
+  things, and a stop with proof if two final histories exist.
+- Witness and follower, both without transport, and what they have to store.
+- Names: registration in two steps, targets with an optional fixed version,
+  administrators, transfer in two steps, new keys for the same owner, names
+  below names, owners with several keys, and recovery after a delay.
+- Offline commands: keys, genesis documents, signing and co-signing operations,
+  and reading a saved state.
+
+## What is designed and not implemented
+
+- **A network.** No daemon carries this yet; see "How it will be carried".
+- **Expiry and renewal.** Names are for ever. A name whose keys are lost and
+  that has no recovery is lost for ever too.
+- **More rights for recovery keys**: a guard period, a veto, and a recovery the
+  owner cannot cancel. Until then recovery does not help against theft (below).
+- **A marketplace**: listings, offers, escrow, and a name against payment in
+  one step.
+- **Changing the witnesses**, proofs for followers that do not replay
+  everything, hardware keys, a policy against hoarding names, and claiming a
+  DNS name by proving control of it.
+
+Expiry and the recovery rights will change the formats when they come. A ledger
+of today will not simply go on.
+
+## The agreement between witnesses
+
+The protocol is Streamlet (Chan and Shi, 2020), as published. With *n*
+witnesses the quorum is `q = ceil(2n/3)`, and fewer than a third may be
+dishonest: with four, three have to agree and one may lie.
+
+Time is cut into epochs. Each epoch has one leader, computed from the ledger's
+identifier and the number of the epoch.
+
+1. **Propose.** When its epoch begins, the leader makes one block after the end
+   of a longest notarized chain it knows. It makes none if it has no valid
+   operation and no operation in that chain still waits to become final. So a
+   ledger where nothing happens does not grow.
+2. **Vote.** A witness votes for the first block it sees from the leader of the
+   current epoch, if everything in the block is valid and the block continues
+   one of the longest notarized chains the witness knows. It votes at most once
+   in an epoch, and stores that before the vote leaves.
+3. **Notarized.** A block with votes of `q` witnesses is notarized. The leader's
+   proposal is its vote.
+4. **Final.** When three blocks in a row are notarized and their epochs follow
+   each other without a gap (`e`, `e + 1`, `e + 2`), everything up to the
+   **second** of them is final, for ever.
+
+Witnesses pass on every block, vote and operation once, so nobody can tell half
+of them something in private for long. An operation waits at a witness until it
+is in a *final* block, or can never be valid after the last final block.
+
+**Time** on the ledger is the epoch of a block times the length of an epoch.
+Every deadline is judged by the time of the block that contains the operation,
+and by nothing else.
+
+**Speed.** With timely messages, an operation that reaches the witnesses in
+epoch `e` is final at each of them before epoch `e + 4` begins, and two more
+blocks follow it.
+
+### What a follower knows
+
+- Finality is proved by votes. That there is nothing **newer** cannot be proved
+  that way: a finality certificate says "final", not "latest". A follower that
+  hears only old things is behind.
+- So witnesses sign statements about how far they are. The follower tells the
+  last time for which a quorum confirmed what it has (`verified_as_of`), and
+  every answer carries that time. Somebody who is cut off sees it stand still.
+- A block from the future is reported and not used until its time comes.
+
+## Names
+
+Lower-case ASCII letters, digits and `-`; labels of 1 to 63 characters that do
+not begin or end with `-`; at least two labels, at most 253 characters. Labels
+with `--` in the third and fourth place are refused, because that is how the
+DNS writes other scripts and such a name would be shown as something else.
+There is no Unicode in this version, for the same reason: letters that look
+alike.
+
+## Operations
+
+Every operation is for one ledger, one name, one **ownership epoch** and one
+**version** of the record, and until a certain time. Every change raises the
+version; every new owner or new set of keys raises the epoch. So an operation
+counts once, and nothing signed before a transfer counts after it.
+
+| Operation | Who signs | What it does |
+|---|---|---|
+| `register-commit` | anybody | announces a registration without the name |
+| `register` | the new owner | registers the name that was announced |
+| `set-target` | owner, administrator with `target`, manager | says which site the name shows |
+| `set-admin`, `remove-admin` | owner | appoints or dismisses an administrator |
+| `set-recovery` | owner | chooses the recovery keys and their delay |
+| `rotate-owner` | owner | takes other keys; administrators, managers and recovery stay |
+| `transfer-start` | owner | offers the name to somebody |
+| `transfer-accept` | recipient | takes it, and decides about the target |
+| `transfer-cancel` | owner | withdraws the offer |
+| `transfer-decline` | recipient | declines it |
+| `recovery-start`, `recovery-finish` | recovery keys | recovers the name after the delay |
+| `recovery-cancel` | owner | stops a recovery |
+| `subname-create` | owner; administrator with `subnames` for a delegated name | creates a name one label below |
+| `subname-remove` | owner | removes a delegated name |
+| `subname-release` | owner | makes a delegated name independent, for good |
+
+An owner is one to eight keys and the number of them that have to sign.
+
+**Registering** takes two steps, because every witness sees an operation before
+it is final and could take the name first. `register-commit` records a hash of
+the ledger, name, owner and a random salt. `register` shows them, and counts
+only if that hash has been on the ledger for the shortest time of the genesis
+document (one minute by default) and not longer than the longest (one day).
+Whoever sees the name then has no hash that is old enough. **Send `register`
+only when the announcement is final.** The shortest time should be many epochs.
+
+**A transfer** takes two steps as well. Until the recipient accepts, the owner
+is the owner. While the offer is open, nobody can change the name or a delegated
+name below it: only the answer, the cancellation and a recovery are taken. With
+the acceptance the administrators, the recovery and the managers below are
+gone. The answers are bound to the offer and the epoch and not to the version,
+so nobody can make a signed acceptance void by changing something else.
+
+> **The target after a transfer.** By default the name goes on showing the same
+> site. If the target has no fixed version, **the previous owner decides what
+> visitors see**, for as long as that person has the key of the site. Accept
+> with `--pin` to fix the version, with `--target` to show your own site, or
+> with `--clear-target` to show none.
+
+**Names below** a name are of two kinds. A *delegated* name is part of the name
+above: it follows it on a transfer and can be removed, and a manager may change
+its target. An *independent* name has an owner of its own, and the owner above
+can never change or remove it. Whoever buys a name should look at which names
+below it are independent. A name that was removed and is created again goes on
+with its counters, so nothing old becomes valid again.
+
+**Recovery** is for a key that is **lost**. The recovery keys start it,
+everybody sees it, the owner can stop it during the delay, and afterwards the
+recovery keys finish it. It does not help against a **stolen** key: the thief
+can stop it, and can remove the recovery keys if none is pending. Against theft,
+let the name belong to several keys. Recovery keys that turn against the owner
+can start again and again, and block transfers meanwhile; the owner can remove
+them after a cancellation.
+
+## Rules for other implementations
+
+- Two programs that judge one signature differently split the ledger. Every
+  implementation has to accept exactly the signatures that `ring`'s Ed25519
+  verification accepts, one at a time. **Never verify in batches**: batch
+  verification accepts signatures that single verification refuses.
+- Identifiers of operations, transfers and blocks are hashes of what is signed,
+  never of the signatures. Do not recognise anything by its signature.
+- What is signed is a text. Keep and pass on exactly that text, and never write
+  the JSON again.
+- The encodings are defined in `src/ids.rs`, `src/op.rs`, `src/block.rs`,
+  `src/record.rs` and `src/state.rs`.
+
+## Limits, plainly
+
+- **The author of the genesis document chooses the witnesses.** Nobody can join
+  later. How to have open membership without a token, without one person posing
+  as many, is not solved here.
+- **Stopping it.** If as many witnesses are down that fewer than a quorum are
+  left (two of four), or clocks differ by about an epoch, nothing new becomes
+  final. Nothing wrong becomes final either.
+- **Censorship.** More than **one third** of the witnesses, two of four, are
+  enough to keep out the operations of one person for as long as they like, by
+  not voting for blocks that contain them. That leaves no evidence.
+- **Betrayal.** A third or more that sign two histories can make both final.
+  A computer that sees both stops, with the proof. One that sees only one of
+  them does not notice.
+- **Old keys.** Witness keys cannot be changed. If enough of them are stolen
+  one day, somebody can write another history from the beginning, and a new
+  follower cannot tell which is the true one. Get the genesis document and a
+  recent final block from somebody you trust.
+- **No price.** The daily limit for a key stops nobody who makes more keys. A
+  person can register thousands of names, and fill the queues of the witnesses.
+- **Growth.** The history is never cut, and every follower keeps and replays
+  all of it.
+- **Everything is public**, for ever: names, keys, targets and who got a name
+  from whom.
+- **Fingerprints are short.** The eight characters and the four words help to
+  notice a mistake. Somebody with patience can make a key that has the same
+  ones. The whole key decides.
+
+## Commands
+
+```text
+tur-names key new alice.json
+tur-names genesis new --witness NODE ... --suffix tur.alt --out genesis.json
+tur-names op register-commit --name mycompany.tur.alt --key alice.json \
+    --genesis genesis.json --salt-file salt.txt --out announce.json
+tur-names op register --name mycompany.tur.alt --key alice.json \
+    --genesis genesis.json --salt-file salt.txt --target SITE --out register.json
+tur-names op transfer-start --name mycompany.tur.alt --key alice.json \
+    --state state.json --to BOBS-KEY --out offer.json
+tur-names op show offer.json
+tur-names op sign offer.json --key second-key.json
+tur-names state show state.json --name mycompany.tur.alt
+```
+
+`op show` prints every key that gains something in full, with its fingerprint
+and four words to read aloud. Compare them before you sign or send. A saved
+state holds no votes, so use only one that your own follower wrote.
+
+## How it will be carried (not implemented)
+
+The daemon of TUR Network will give the ledger a protocol name (ALPN) of its
+own on its endpoint. A follower can then reach a witness without being paired
+with it, and without any change to the list of trusted nodes. Witnesses know
+each other by the keys in the genesis document. To be a witness is a choice and
+off by default. It is the first role in TUR Network that serves strangers, so
+limits for each connection and each key are part of it.
+
+## Tests
+
+- Unit tests beside each module: every rule and every refusal with its code.
+- `tests/demonstration.rs`: the demonstration of the owner's brief, step by
+  step, with both names, and its variants.
+- `tests/names.rs`: names below names, several keys, recovery, front-running.
+- `tests/consensus.rs`: three hundred schedules with late and lost messages,
+  partitions, crashes and one dishonest witness, checked for contradictions,
+  and the bounds for speed and silence in a calm network.
+- `tests/cli.rs`: the program itself.
+
+The simulation in `tests/support` replaces the network. It shows how the rules
+behave and not how a real network does.
