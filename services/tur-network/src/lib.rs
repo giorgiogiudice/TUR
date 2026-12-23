@@ -27,6 +27,7 @@
 //! * [`node`]: the node itself, which joins all of the above.
 //! * [`files`]: how state files are read and written.
 //! * [`codes`]: the `TUR-NETWORK-*` error-code registry.
+//! * [`cli`]: the `tur-network` command line.
 //!
 //! Everything here is tested in memory and with a simulated network, not
 //! between real computers.
@@ -91,6 +92,7 @@ macro_rules! string_enum {
 
 pub mod admission;
 pub mod backoff;
+pub mod cli;
 pub mod codes;
 pub mod encoding;
 pub mod envelope;
