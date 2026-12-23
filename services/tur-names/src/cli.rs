@@ -1011,18 +1011,16 @@ fn place(common: &Common, bound: Bound) -> Result<Place, Failure> {
         let (epoch, version) = if bound == Bound::New {
             (0, 0)
         } else {
-            let record = snapshot.state.record(&name).ok_or_else(|| {
+            // An offer may have run out of time since the last block.
+            let now = now_ms()?.max(snapshot.at);
+            let next = snapshot.state.next_position(&name, now);
+            let (epoch, version) = next.ok_or_else(|| {
                 NamesError::new(
                     NamesCode::NameUnknown,
                     format!("{name} is not in {}", path.display()),
                 )
             })?;
-            let version = if bound == Bound::Epoch {
-                0
-            } else {
-                record.version
-            };
-            (record.epoch, version)
+            (epoch, if bound == Bound::Epoch { 0 } else { version })
         };
         return Ok(Place {
             name,

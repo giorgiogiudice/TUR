@@ -962,7 +962,9 @@ impl NamesCode {
     /// without anybody signing it again.
     ///
     /// Every other refusal of [`crate::state::State`] is for good: versions,
-    /// epochs and the time of the ledger only grow.
+    /// epochs and the time of the ledger only grow. That includes
+    /// [`NamesCode::TransferPending`], because the end of an offer raises the
+    /// version, whatever ended it.
     pub fn may_pass(self) -> bool {
         matches!(
             self,
@@ -973,8 +975,6 @@ impl NamesCode {
                 | NamesCode::CommitmentTooYoung
                 | NamesCode::RegistrationLimit
                 | NamesCode::RecoveryTooEarly
-                // The transfer may run out of time, which changes no version.
-                | NamesCode::TransferPending
                 // The recovery may be cancelled, and an answer to a transfer
                 // does not depend on the version.
                 | NamesCode::TransferDuringRecovery

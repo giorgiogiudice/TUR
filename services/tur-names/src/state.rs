@@ -56,11 +56,16 @@
 //! While a name is offered, everything is refused but the answer of the
 //! recipient, the cancellation, and a recovery, no matter who asks for it.
 //! This holds for the delegated names below and for everything the name could
-//! do with them as well, because they are part of what is offered. An offer
-//! that is out of time counts as absent; the next operation on the name
-//! removes it and says so in the history. The version does not change by
-//! that, so an operation that was refused because of the offer can become valid
-//! afterwards, until its own time is over.
+//! do with them as well, because they are part of what is offered.
+//!
+//! An offer that is out of time counts as absent. The next operation on the
+//! name, or on a delegated name below it, removes it, says so in the history
+//! and **raises the version** of the name and of every delegated name below it,
+//! before it does what it is for. So that operation has to state the raised
+//! version ([`State::next_position`]). If an offer is cancelled or declined,
+//! the versions of the delegated names rise as well. In this way nothing that
+//! was refused because of an offer becomes valid when the offer is over: who
+//! signed it has to sign again.
 //!
 //! The answers to an offer are valid for the offer and the ownership epoch they
 //! name, whatever the version. A recovery that is started and cancelled again
@@ -327,26 +332,21 @@ fn not_recovering(record: &NameRecord) -> Result<(), NamesError> {
     }
 }
 
-/// The offer an answer is about. `overdue` is the one that ran out of time.
-fn offer(
-    record: &NameRecord,
-    overdue: Option<&Transfer>,
-    id: &OpId,
-) -> Result<Transfer, NamesError> {
-    if let Some(late) = overdue
-        && late.id == *id
-    {
-        return refuse(
-            NamesCode::TransferExpired,
-            format!("it was to be accepted until {}", late.expires_at),
-        );
-    }
+/// The offer an answer is about.
+fn offer(record: &NameRecord, id: &OpId) -> Result<Transfer, NamesError> {
     if let Some(transfer) = &record.pending_transfer
         && transfer.id == *id
     {
         return Ok(transfer.clone());
     }
-    // The answer can be here before the offer is. Which of the two codes it is
+    let ran_out = |entry: &HistoryEntry| entry.change == Change::TransferExpired { transfer: *id };
+    if record.history.iter().any(ran_out) {
+        return refuse(
+            NamesCode::TransferExpired,
+            format!("{id} was not accepted in time"),
+        );
+    }
+    // The answer can be here before the offer is. Which of these codes it is
     // decides only whether somebody keeps the answer, not whether it is valid.
     if record.history.iter().any(|entry| entry.operation == *id) {
         refuse(NamesCode::TransferNone, format!("{id} is not pending"))
@@ -720,14 +720,101 @@ impl State {
             return self.plan_registration(name, operation, &step, owner, *target, salt);
         }
 
+        let settled = self.settled(name, &step)?;
+        if settled.is_empty() {
+            return self.plan_change(name, operation, &step);
+        }
+        let mut state = self.clone();
+        for record in &settled {
+            state.records.insert(record.id, Kept::new(record.clone()));
+        }
+        let mut plan = state.plan_change(name, operation, &step)?;
+        for record in settled {
+            let changed = |other: &NameRecord| other.id == record.id;
+            if !plan.keep.iter().chain(&plan.remove).any(changed) {
+                plan.keep.push(record);
+            }
+        }
+        Ok(plan)
+    }
+
+    /// The name whose offer covers a name: the name above for a delegated one,
+    /// and the name itself for every other.
+    fn offered_with<'a>(&'a self, record: &'a NameRecord) -> &'a NameRecord {
+        if record.mode != Mode::Delegated {
+            return record;
+        }
+        let above = record.parent.and_then(|id| self.records.get(&id));
+        above.map_or(record, |above| &above.record)
+    }
+
+    /// The epoch and version that the next operation on a name has to state at
+    /// a time, or `None` if the name does not exist.
+    ///
+    /// The version is the one of the record, or one more if an offer has run
+    /// out of time and nobody has touched the name since.
+    pub fn next_position(&self, name: &Name, at: u64) -> Option<(u64, u64)> {
+        let record = self.record(name)?;
+        let offer = &self.offered_with(record).pending_transfer;
+        let overdue = offer.as_ref().is_some_and(|offer| at > offer.expires_at);
+        let version = record.version.saturating_add(u64::from(overdue));
+        Some((record.epoch, version))
+    }
+
+    /// The records that time alone has changed when an operation touches a
+    /// name: those that belong to an offer that ran out of time.
+    fn settled(&self, name: &Name, step: &Step<'_>) -> Result<Vec<NameRecord>, NamesError> {
+        let Some(record) = self.record(name) else {
+            return Ok(Vec::new());
+        };
+        let mut above = self.offered_with(record).clone();
+        let overdue = above
+            .pending_transfer
+            .take_if(|transfer| step.at > transfer.expires_at);
+        let Some(late) = overdue else {
+            return Ok(Vec::new());
+        };
+        let transfer = late.id;
+        step.change(&mut above, Change::TransferExpired { transfer })?;
+        let mut settled = self.offer_ended(&above, transfer, step)?;
+        settled.insert(0, above);
+        Ok(settled)
+    }
+
+    /// The delegated names below a name whose offer ended without a new owner,
+    /// with a raised version.
+    fn offer_ended(
+        &self,
+        above: &NameRecord,
+        transfer: OpId,
+        step: &Step<'_>,
+    ) -> Result<Vec<NameRecord>, NamesError> {
+        let mut changed: Vec<NameRecord> = Vec::new();
+        for below in self.part_of(above) {
+            let mut below = below.clone();
+            step.change(&mut below, Change::OfferEnded { transfer })?;
+            changed.push(below);
+        }
+        Ok(changed)
+    }
+
+    /// The delegated names below a name.
+    fn part_of<'a>(&'a self, above: &NameRecord) -> impl Iterator<Item = &'a NameRecord> + use<'a> {
+        let id = above.id;
+        self.records()
+            .filter(move |record| record.mode == Mode::Delegated && record.parent == Some(id))
+    }
+
+    /// What an operation changes at a name that exists.
+    fn plan_change(
+        &self,
+        name: &Name,
+        operation: &Operation,
+        step: &Step<'_>,
+    ) -> Result<Plan, NamesError> {
+        let at = step.at;
         let mut record = self.position(name, operation)?.clone();
         let mut plan = Plan::default();
-        let overdue = record
-            .pending_transfer
-            .take_if(|transfer| at > transfer.expires_at);
-        if let Some(late) = &overdue {
-            step.write(&mut record, Change::TransferExpired { transfer: late.id });
-        }
         if record.mode == Mode::Delegated && !matches!(operation.action, Action::SetTarget { .. }) {
             return refuse(
                 NamesCode::DelegatedOnly,
@@ -741,7 +828,7 @@ impl State {
                 return refuse(NamesCode::NameTaken, format!("{} is taken", record.name));
             }
             Action::SetTarget { target } => {
-                self.may_set_target(&record, &step)?;
+                self.may_set_target(&record, step)?;
                 let before = mem::replace(&mut record.target, *target);
                 let after = *target;
                 step.change(&mut record, Change::TargetSet { before, after })?;
@@ -795,7 +882,7 @@ impl State {
                     return refuse(NamesCode::OwnerSpecInvalid, "these are the keys it has");
                 }
                 let previous = mem::replace(&mut record.owner, new_owner.clone());
-                plan.keep = self.followers(&record, &step, true)?;
+                plan.keep = self.followers(&record, step, true)?;
                 record.epoch = raised(record.epoch)?;
                 let owner = new_owner.clone();
                 step.change(&mut record, Change::Rotated { previous, owner })?;
@@ -830,7 +917,7 @@ impl State {
                 step.change(&mut record, Change::TransferStarted { transfer })?;
             }
             Action::TransferAccept { transfer, target } => {
-                let transfer = offer(&record, overdue.as_ref(), transfer)?;
+                let transfer = offer(&record, transfer)?;
                 transfer.to.authorises(step.signers)?;
                 if record.pending_recovery.is_some() {
                     return refuse(
@@ -865,7 +952,7 @@ impl State {
                     TargetChoice::Set(target) => Some(*target),
                 };
                 let previous = mem::replace(&mut record.owner, transfer.to.clone());
-                plan.keep = self.followers(&record, &step, false)?;
+                plan.keep = self.followers(&record, step, false)?;
                 record.epoch = raised(record.epoch)?;
                 record.pending_transfer = None;
                 record.target = after;
@@ -881,15 +968,17 @@ impl State {
             }
             Action::TransferCancel { transfer } => {
                 step.owner_only(&record)?;
-                let transfer = offer(&record, overdue.as_ref(), transfer)?.id;
+                let transfer = offer(&record, transfer)?.id;
                 record.pending_transfer = None;
+                plan.keep = self.offer_ended(&record, transfer, step)?;
                 step.change(&mut record, Change::TransferCancelled { transfer })?;
             }
             Action::TransferDecline { transfer } => {
-                let transfer = offer(&record, overdue.as_ref(), transfer)?;
+                let transfer = offer(&record, transfer)?;
                 transfer.to.authorises(step.signers)?;
                 record.pending_transfer = None;
                 let transfer = transfer.id;
+                plan.keep = self.offer_ended(&record, transfer, step)?;
                 step.change(&mut record, Change::TransferDeclined { transfer })?;
             }
             Action::RecoveryStart { new_owner } => {
@@ -930,7 +1019,7 @@ impl State {
                     );
                 }
                 let previous = mem::replace(&mut record.owner, recovery.new_owner.clone());
-                plan.keep = self.followers(&record, &step, false)?;
+                plan.keep = self.followers(&record, step, false)?;
                 record.epoch = raised(record.epoch)?;
                 let change = Change::Recovered {
                     recovery,
@@ -949,7 +1038,7 @@ impl State {
                     SubnameMode::Independent { .. } => step.owner_only(&record)?,
                 }
                 not_offered(&record)?;
-                plan.keep.push(self.created(&record, &step, child, mode)?);
+                plan.keep.push(self.created(&record, step, child, mode)?);
                 let (child, mode) = (child.clone(), mode.clone());
                 step.change(&mut record, Change::ChildCreated { child, mode })?;
             }
@@ -1127,16 +1216,7 @@ impl State {
             }
         }
         // It is part of the name above, and so part of what is offered.
-        let above = record.parent.and_then(|id| self.records.get(&id));
-        if let Some(above) = above
-            && let Some(transfer) = above.record.open_transfer(step.at)
-        {
-            return refuse(
-                NamesCode::TransferPending,
-                format!("transfer {} of the name above is pending", transfer.id),
-            );
-        }
-        Ok(())
+        not_offered(self.offered_with(record))
     }
 
     /// The delegated names below a name that has a new owner or other keys,
@@ -1152,11 +1232,8 @@ impl State {
         keep_managers: bool,
     ) -> Result<Vec<NameRecord>, NamesError> {
         let mut changed: Vec<NameRecord> = Vec::new();
-        for kept in self.records.values() {
-            if kept.record.mode != Mode::Delegated || kept.record.parent != Some(above.id) {
-                continue;
-            }
-            let mut below = kept.record.clone();
+        for below in self.part_of(above) {
+            let mut below = below.clone();
             let previous = mem::replace(&mut below.owner, above.owner.clone());
             below.epoch = raised(below.epoch)?;
             let manager_removed = if keep_managers {

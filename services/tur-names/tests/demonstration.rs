@@ -409,7 +409,7 @@ fn an_offer_that_runs_out_of_time_changes_nothing() {
     story.network.epochs(2);
     assert_eq!(
         story.network.refusal(bob, late),
-        Some(NamesCode::TransferNone)
+        Some(NamesCode::TransferExpired)
     );
 }
 
@@ -441,9 +441,11 @@ fn a_name_is_offered_to_one_person_at_a_time() {
     // A second offer that knows of the first is refused while that is pending.
     let again = story.offer(105);
     let again = story.network.ask(alice, NAME, again, &[&alice_key()]);
-    story.network.epochs(8);
-    let tracked = &story.network.follower(alice).tracked()[&again];
-    assert_eq!(tracked.witness_said, Some(NamesCode::TransferPending));
+    // For good: the end of the first offer raises the version.
+    assert_eq!(
+        story.network.refusal(alice, again),
+        Some(NamesCode::TransferPending)
+    );
     let accept = Action::TransferAccept {
         transfer: first,
         target: TargetChoice::Keep,
@@ -452,10 +454,6 @@ fn a_name_is_offered_to_one_person_at_a_time() {
     story.network.done(bob, NAME, accept, &[&owner(recipient)]);
     story.network.epochs(2);
     story.assert_owner(recipient, 2);
-    assert_eq!(
-        story.network.refusal(alice, again),
-        Some(NamesCode::OpWrongEpoch)
-    );
 }
 
 #[test]

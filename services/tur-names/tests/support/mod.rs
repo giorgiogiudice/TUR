@@ -214,10 +214,11 @@ pub fn genesis(count: u8) -> Arc<Genesis> {
     Arc::new(Genesis::create(body).expect("a genesis document"))
 }
 
-/// Signs an operation for the record a name has in some state. An announcement
+/// Signs an operation for the record a name has in some state at a time. An announcement
 /// states no name, and an answer to an offer no version.
 pub fn sign(
     state: &State,
+    at: u64,
     subject: &str,
     action: Action,
     valid_until: u64,
@@ -232,8 +233,8 @@ pub fn sign(
     let (epoch, version) = subject
         .as_ref()
         .filter(|_| existing)
-        .and_then(|subject| state.record(subject))
-        .map_or((0, 0), |record| (record.epoch, record.version));
+        .and_then(|subject| state.next_position(subject, at))
+        .unwrap_or((0, 0));
     let version = if action.answers_offer() { 0 } else { version };
     let operation = Operation {
         ledger: state.ledger(),
@@ -253,7 +254,7 @@ pub fn signed(
     action: Action,
     signers: &[&OwnerSecret],
 ) -> VerifiedOperation {
-    sign(state, subject, action, u64::MAX, signers)
+    sign(state, START_MS, subject, action, u64::MAX, signers)
         .verify()
         .expect("good signatures")
 }
@@ -666,7 +667,7 @@ impl Network {
             let secret = owner(250);
             let action = noted((content.epoch % 251) as u8);
             let last = self.now_ms + DAY_MS;
-            let operation = sign(&state, "", action, last, &[&secret]);
+            let operation = sign(&state, self.now_ms, "", action, last, &[&secret]);
             let verified = operation.verify().ok()?;
             let at = self.genesis.time_of(content.epoch);
             state.apply(&verified, at, content.height).ok()?;
@@ -689,7 +690,7 @@ impl Network {
         let epoch = (now..now + 200).find(|&epoch| self.genesis.leader(epoch) == from)?;
         let secret = owner(251);
         let last = self.now_ms + DAY_MS;
-        let operation = sign(&state, "", noted(251), last, &[&secret]);
+        let operation = sign(&state, self.now_ms, "", noted(251), last, &[&secret]);
         let verified = operation.verify().ok()?;
         state
             .apply(&verified, self.genesis.time_of(epoch), height)
@@ -812,7 +813,8 @@ impl Network {
         signers: &[&OwnerSecret],
     ) -> SignedOperation {
         let state = self.follower(id).chain().final_state();
-        sign(state, subject, action, self.now_ms + DAY_MS, signers)
+        let last = self.now_ms + DAY_MS;
+        sign(state, self.now_ms, subject, action, last, signers)
     }
 
     /// Lets a follower submit an operation.

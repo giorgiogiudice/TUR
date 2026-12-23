@@ -119,6 +119,12 @@ pub enum Change {
         /// The offer.
         transfer: OpId,
     },
+    /// The offer of the name above ended and nobody took it. What was signed
+    /// for this delegated name before is void.
+    OfferEnded {
+        /// The offer.
+        transfer: OpId,
+    },
     /// The owner withdrew the offer.
     TransferCancelled {
         /// The offer.
@@ -447,7 +453,7 @@ fn put_entry(hasher: &mut Hasher, entry: &HistoryEntry) {
     put_change(hasher, &entry.change);
 }
 
-/// Each kind of change begins with its own number, in the order of the type.
+/// Each kind of change begins with its own number. The numbers never change.
 fn put_change(hasher: &mut Hasher, change: &Change) {
     match change {
         Change::Registered { owner, target } => {
@@ -478,6 +484,10 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
         }
         Change::TransferExpired { transfer } => {
             hasher.tag(6);
+            hasher.fixed(transfer.as_bytes());
+        }
+        Change::OfferEnded { transfer } => {
+            hasher.tag(22);
             hasher.fixed(transfer.as_bytes());
         }
         Change::TransferCancelled { transfer } => {
@@ -607,6 +617,9 @@ impl Change {
                 format!("offered to {}", transfer.to.describe())
             }
             Change::TransferExpired { transfer } => format!("transfer {transfer} ran out of time"),
+            Change::OfferEnded { transfer } => {
+                format!("transfer {transfer} of the name above ended")
+            }
             Change::TransferCancelled { transfer } => format!("transfer {transfer} cancelled"),
             Change::TransferDeclined { transfer } => format!("transfer {transfer} declined"),
             Change::Transferred {

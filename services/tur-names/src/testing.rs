@@ -130,7 +130,7 @@ pub(crate) fn genesis(witnesses: u8) -> Arc<Genesis> {
 /// The last moment of an operation in the tests: of an announcement such that
 /// it is valid from the beginning to the end of the first day, of everything
 /// else for ever.
-fn last_moment(action: &Action) -> u64 {
+pub(crate) fn last_moment(action: &Action) -> u64 {
     match action {
         Action::RegisterCommit { .. } => DAY_MS + 3_600_000,
         _ => FOR_EVER,
@@ -146,12 +146,13 @@ pub(crate) fn sign(
     signers: &[&OwnerSecret],
 ) -> SignedOperation {
     let last = last_moment(&action);
-    sign_until(state, subject, action, last, signers)
+    sign_at(state, 0, subject, action, last, signers)
 }
 
-/// As [`sign`], with a last moment.
-pub(crate) fn sign_until(
+/// As [`sign`], for the state at a time, and with a last moment.
+pub(crate) fn sign_at(
     state: &State,
+    at: u64,
     subject: &str,
     action: Action,
     valid_until: u64,
@@ -166,8 +167,8 @@ pub(crate) fn sign_until(
     let (epoch, version) = subject
         .as_ref()
         .filter(|_| existing)
-        .and_then(|subject| state.record(subject))
-        .map_or((0, 0), |record| (record.epoch, record.version));
+        .and_then(|subject| state.next_position(subject, at))
+        .unwrap_or((0, 0));
     let version = if action.answers_offer() { 0 } else { version };
     let operation = Operation {
         ledger: state.ledger(),

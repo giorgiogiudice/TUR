@@ -155,7 +155,9 @@ only when the announcement is final.** The shortest time should be many epochs.
 
 **A transfer** takes two steps as well. Until the recipient accepts, the owner
 is the owner. While the offer is open, nobody can change the name or a delegated
-name below it: only the answer, the cancellation and a recovery are taken. With
+name below it: only the answer, the cancellation and a recovery are taken. The end of
+an offer, also by time alone, raises the version, so what was refused meanwhile
+does not become valid afterwards: sign it again. With
 the acceptance the administrators, the recovery and the managers below are
 gone. The answers are bound to the offer and the epoch and not to the version,
 so nobody can make a signed acceptance void by changing something else.

@@ -4,7 +4,7 @@ use super::*;
 use crate::op::{Pin, Recovery, SignedOperation};
 use crate::owner::OwnerSecret;
 use crate::testing::{
-    DAY_MS as DAY, SALT, announce, genesis, name, owner, register, shows, sign_until, signed, site,
+    DAY_MS as DAY, SALT, announce, genesis, last_moment, name, owner, register, shows, sign_at, signed, site,
 };
 use tur_network::ContentId;
 
@@ -54,8 +54,16 @@ impl Ledger {
         action: Action,
         signers: &[&OwnerSecret],
     ) -> Result<OpId, NamesError> {
-        let operation = signed(&self.state, subject, action, signers);
+        let operation = self.sign(subject, action, signers);
         self.apply(&operation)
+    }
+
+    /// Signs for the state that a name has at this time.
+    fn sign(&self, subject: &str, action: Action, signers: &[&OwnerSecret]) -> VerifiedOperation {
+        let last = last_moment(&action);
+        sign_at(&self.state, self.at, subject, action, last, signers)
+            .verify()
+            .expect("good signatures")
     }
 
     fn apply(&mut self, operation: &VerifiedOperation) -> Result<OpId, NamesError> {
@@ -574,11 +582,11 @@ fn an_offer_runs_out_of_time() {
     assert_eq!(error.code, NamesCode::TransferExpired);
     let code = ledger.refused(NAME, Action::TransferCancel { transfer }, &[&owner(1)]);
     assert_eq!(code, NamesCode::TransferExpired);
-    // The next operation removes it and says so.
+    // The next operation removes it and says so. That is a change of its own.
     ledger.ok(NAME, target(2), &[&owner(1)]);
     let record = ledger.record(NAME);
     assert_eq!(record.pending_transfer, None);
-    assert_eq!(record.version, 3);
+    assert_eq!(record.version, 4);
     let expired = Change::TransferExpired { transfer };
     assert_eq!(record.history[2].change, expired);
     assert_eq!(record.history.len(), 4);
@@ -989,7 +997,7 @@ fn an_announcement_gets_too_old() {
     let error = ledger.apply(&registration).expect_err("a day and more");
     assert_eq!(error.code, NamesCode::CommitmentMissing);
     // It can be made again, and the old one is gone.
-    let again = sign_until(&ledger.state, "", action, 2 * DAY, &[&owner(1)]);
+    let again = sign_at(&ledger.state, ledger.at, "", action, 2 * DAY, &[&owner(1)]);
     let again = again.verify().expect("good signatures");
     ledger.apply(&again).expect("a new announcement");
     assert_eq!(ledger.state.committed().count(), 1);
@@ -1236,7 +1244,7 @@ fn an_announcement_is_not_recorded_twice() {
     // So it is forgotten with the next announcement.
     assert_eq!(ledger.state.spent().count(), 1);
     let other = announce(&ledger.state, "other.tur", 2);
-    let other = sign_until(&ledger.state, "", other, 3 * DAY, &[&owner(2)]);
+    let other = sign_at(&ledger.state, ledger.at, "", other, 3 * DAY, &[&owner(2)]);
     let other = other.verify().expect("good signatures");
     // That is more than a day and an hour away.
     let code = ledger.apply(&other).expect_err("for too long").code;
@@ -1247,4 +1255,78 @@ fn an_announcement_is_not_recorded_twice() {
     let kept: Vec<OpId> = ledger.state.spent().map(|one| one.operation).collect();
     assert_eq!(kept, [other.id()]);
     assert_eq!(ledger.state.spent_at(&first.id()), None);
+}
+
+/// A name with a delegated one below it, both with a change that was refused
+/// because of an offer. The offer is over.
+fn after_a_refusal() -> (Ledger, OpId, [VerifiedOperation; 2]) {
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
+    let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+    let refused = [
+        ledger.sign(NAME, target(7), &[&owner(1)]),
+        ledger.sign(CHILD, target(7), &[&owner(4)]),
+    ];
+    for operation in &refused {
+        let code = ledger.apply(operation).expect_err("offered").code;
+        assert_eq!(code, NamesCode::TransferPending);
+        assert!(!code.may_pass());
+    }
+    ledger.at = 5 * DAY + 1;
+    (ledger, transfer, refused)
+}
+
+#[test]
+fn what_an_offer_stopped_stays_stopped_if_it_comes_first_afterwards() {
+    let (mut ledger, _, refused) = after_a_refusal();
+    // Nothing has touched the name since the offer ended.
+    for operation in &refused {
+        let code = ledger.apply(operation).expect_err("signed before").code;
+        assert_eq!(code, NamesCode::OpWrongVersion);
+    }
+    ledger.ok(NAME, target(2), &[&owner(1)]);
+    assert_eq!(ledger.record(NAME).target, Some(shows(2)));
+}
+
+#[test]
+fn what_an_offer_stopped_stays_stopped_if_something_else_comes_first() {
+    for subject in [NAME, CHILD] {
+        let (mut ledger, transfer, refused) = after_a_refusal();
+        // An operation on either of the two ends the offer for both.
+        ledger.ok(subject, target(2), &[&owner(1)]);
+        assert_eq!(ledger.record(NAME).pending_transfer, None);
+        let expired = Change::TransferExpired { transfer };
+        let ended = Change::OfferEnded { transfer };
+        for (name, change) in [(NAME, expired), (CHILD, ended)] {
+            let history = &ledger.record(name).history;
+            assert!(history.iter().any(|entry| entry.change == change), "{name}");
+        }
+        for operation in &refused {
+            let code = ledger.apply(operation).expect_err("signed before").code;
+            assert_eq!(code, NamesCode::OpWrongVersion);
+        }
+        ledger.ok(NAME, target(3), &[&owner(1)]);
+        ledger.ok(CHILD, target(3), &[&owner(4)]);
+    }
+}
+
+#[test]
+fn the_end_of_an_offer_ends_what_was_signed_for_names_below() {
+    for (cancelled, signer) in [(true, 1), (false, 2)] {
+        let mut ledger = Ledger::with_name();
+        ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
+        let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+        let below = ledger.sign(CHILD, target(7), &[&owner(4)]);
+        let code = ledger.apply(&below).expect_err("offered").code;
+        assert_eq!(code, NamesCode::TransferPending);
+        let action = if cancelled {
+            Action::TransferCancel { transfer }
+        } else {
+            Action::TransferDecline { transfer }
+        };
+        ledger.ok(NAME, action, &[&owner(signer)]);
+        let code = ledger.apply(&below).expect_err("signed before").code;
+        assert_eq!(code, NamesCode::OpWrongVersion);
+        ledger.ok(CHILD, target(7), &[&owner(4)]);
+    }
 }
