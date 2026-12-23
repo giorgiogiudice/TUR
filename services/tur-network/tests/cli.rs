@@ -485,3 +485,28 @@ fn what_must_not_be_published_is_named() {
     let shown = scratch.json(&["site", "list"]);
     assert_eq!(shown["sites"][0]["seq"], Value::Null);
 }
+
+/// Before its first version only two things say that a site is sealed: the list
+/// of sealed sites, and what the daemon wrote beside the key of the site. With
+/// the second alone the site is still not published for everybody.
+#[test]
+fn a_site_that_is_marked_as_sealed_is_not_published_open() {
+    let scratch = Scratch::new("site-marked");
+    let created = scratch.json(&["site", "create"]);
+    let site = text(&created, "site");
+    let pages = scratch.path.join("pages");
+    std::fs::create_dir_all(&pages).expect("created");
+    std::fs::write(pages.join("index.html"), "<p>private").expect("written");
+    let pages_argument = scratch.argument("pages");
+    let publish = ["site", "publish", site, &pages_argument];
+    let mark = scratch.state().join(format!("sites/{site}.sealed.json"));
+    // Whatever is in it: that it is there is enough.
+    std::fs::write(&mark, "{}").expect("written");
+    scratch.refused(&publish, "TUR-NETWORK-SEAL-006");
+    let shown = scratch.json(&["site", "list"]);
+    assert_eq!(shown["sites"][0]["seq"], Value::Null);
+
+    std::fs::remove_file(&mark).expect("removed");
+    let first = scratch.json(&publish);
+    assert_eq!(first["seq"], 1);
+}

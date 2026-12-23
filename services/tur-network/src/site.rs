@@ -183,6 +183,16 @@ pub fn site_key_path(directory: &Path, site: &SiteId) -> PathBuf {
         .join(format!("{site}.key"))
 }
 
+/// Where the program that publishes a sealed site notes, beside the key of the
+/// site, that it is sealed: `sites/<site>.sealed.json` in the state directory.
+///
+/// The core does not write this file and does not read what is in it. Its
+/// command line publishes no site that has one: before the first version of a
+/// site nothing else may be left that says the site is sealed (design, 7.1).
+pub fn sealed_mark_path(directory: &Path, site: &SiteId) -> PathBuf {
+    site_key_path(directory, site).with_extension("sealed.json")
+}
+
 /// Writes the key to a new file that only its owner can open.
 ///
 /// # Errors

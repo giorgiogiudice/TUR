@@ -31,8 +31,8 @@ use crate::sealed::SealedVersion;
 use crate::sealkeys::{SealedKeys, SealedSites};
 use crate::settings::Settings;
 use crate::site::{
-    SiteBook, SiteId, SiteRecord, SiteSecret, TreeBuilder, load_site_key, sign_version,
-    site_key_path, write_new_site_key,
+    SiteBook, SiteId, SiteRecord, SiteSecret, TreeBuilder, load_site_key, sealed_mark_path,
+    sign_version, site_key_path, write_new_site_key,
 };
 
 /// The commands under `site`.
@@ -359,8 +359,13 @@ impl Local<'_> {
             Some(text) => SealedSites::from_json(&text)?.get(site).is_some(),
             None => false,
         };
+        // What the daemon wrote beside the key of the site says the same, and
+        // is still there when that list is lost. If it cannot be looked for,
+        // it counts as being there.
+        let mark = sealed_mark_path(self.directory, site);
+        let marked = !matches!(mark.try_exists(), Ok(false));
         let newest = self.book.newest(site);
-        if sealed || newest.is_some_and(|(record, _)| record.sealed.is_some()) {
+        if sealed || marked || newest.is_some_and(|(record, _)| record.sealed.is_some()) {
             return Err(NetworkError::new(
                 NetworkCode::SealHistoryInvalid,
                 format!("{site} is sealed, and only the daemon publishes sealed sites"),

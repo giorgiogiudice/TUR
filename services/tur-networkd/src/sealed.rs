@@ -237,6 +237,9 @@ mod tests {
         mark.save(directory).expect("written");
         let path = mark_path(directory, &site);
         assert_eq!(path.parent(), site_key_path(directory, &site).parent());
+        // The command line of the core looks for it in the same place.
+        let looked_for = tur_network::site::sealed_mark_path(directory, &site);
+        assert_eq!(path, looked_for);
         assert_eq!(Mark::load(directory, &site), Ok(Some(mark)));
         assert_eq!(is_sealed(&state, directory, &site), Ok(true));
 
