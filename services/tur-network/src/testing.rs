@@ -5,8 +5,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::blobstore::MemoryStore;
+use crate::envelope::Envelope;
 use crate::identity::NodeSecret;
-use crate::site::SiteSecret;
+use crate::seal::{ReadKey, SealRandom};
+use crate::sealed::{SealedBuilder, sign_sealed_version};
+use crate::sealkeys::{SealedKeys, SealedSites};
+use crate::site::{SiteRecord, SiteSecret};
+
+/// The time at which the tests publish.
+const NOW: u64 = 1_800_000_000;
 
 /// A scratch directory removed on drop.
 pub(crate) struct Scratch {
@@ -45,4 +53,35 @@ pub(crate) fn secret(number: u8) -> NodeSecret {
 /// The secret key of a site whose seed is `number`, 32 times.
 pub(crate) fn site_secret(number: u8) -> SiteSecret {
     SiteSecret::from_seed([number; 32])
+}
+
+/// Seals some files as the first version of the site with this number, in
+/// epoch 1, and returns it with its read key.
+pub(crate) fn publish_sealed(
+    store: &mut MemoryStore,
+    number: u8,
+    files: &[(&str, &[u8])],
+    title: &str,
+) -> (Envelope, SiteRecord, ReadKey) {
+    let secret = site_secret(number);
+    let site = secret.site_id();
+    let random = SealRandom::from_bytes([number; 48]);
+    let key = random.read_key();
+    let mut sites = SealedSites::default();
+    let mut keys = SealedKeys::default();
+    let fresh = (&key, random.generation());
+    sites
+        .create(site, random.generation(), None)
+        .expect("created");
+    sites
+        .prepare(site, &mut keys, None, fresh, NOW)
+        .expect("prepared");
+    let mut builder = SealedBuilder::new(&secret, &random.generation());
+    for (path, bytes) in files {
+        builder.add_bytes(store, path, bytes).expect("added");
+    }
+    let content = builder.finish(store).expect("finished");
+    let signed = sign_sealed_version(store, &secret, &sites, &keys, None, &content, title, NOW);
+    let (envelope, record) = signed.expect("signed");
+    (envelope, record, key)
 }

@@ -846,6 +846,7 @@ mod tests {
                     for_peer: node(number),
                 },
                 since: NOW,
+                sealed: false,
             });
         }
         let mut settings = Settings {

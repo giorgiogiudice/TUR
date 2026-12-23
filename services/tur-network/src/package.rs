@@ -8,9 +8,10 @@
 //! | `blobs/…` | every blob of the newest version, as in [`DirStore`] |
 //! | `README.txt` | what this is, for a person who finds it |
 //!
-//! The key of the site is not in it. Whoever has the package can verify all of
-//! it from the identifier of the site alone, and [`import`] does, before it
-//! takes anything.
+//! The key of the site is not in it, and neither is the read key of a sealed
+//! site: its package holds ciphertext, and is taken in without a key. Whoever
+//! has the package can verify all of it from the identifier of the site alone,
+//! and [`import`] does, before it takes anything.
 
 use std::fs;
 use std::path::Path;
@@ -24,6 +25,7 @@ use crate::envelope::Envelope;
 use crate::files::{
     check_header, create_private_directory, from_document, read_optional, to_document, write_atomic,
 };
+use crate::sealed::Listing;
 use crate::site::{SiteBook, SiteId, SiteRecord, verify_chain};
 
 /// The file with the records.
@@ -68,7 +70,7 @@ pub fn export(
     };
     check_empty(directory)?;
     create_private_directory(directory)?;
-    let walk = Walk::of(store, &record.root)?;
+    let walk = Walk::of_version(store, record)?;
     if let Some(missing) = walk.first_missing(store) {
         return Err(blob_missing(&missing.to_string()));
     }
@@ -115,11 +117,18 @@ fn check_empty(directory: &Path) -> Result<(), NetworkError> {
 }
 
 fn readme(record: &SiteRecord) -> String {
+    let content = if record.sealed.is_some() {
+        "It holds a sealed site: files that are encrypted. They cannot be read without\n\
+         a key, which is not in here. How many there are, and how large, can be guessed.\n\
+         The holder of the site's key has signed them."
+    } else {
+        "It holds public files that the holder of the site's key has published and\n\
+         signed."
+    };
     format!(
         "This directory is a TUR Network site package: version {} of the site\n\
          \n    {}\n\n\
-         It holds public files that the holder of the site's key has published and\n\
-         signed. Import it with\n\
+         {content} Import it with\n\
          \n    tur-network site import <this directory>\n\n\
          Everything in it can be verified from the identifier above alone: site.json\n\
          holds the signed records, and every file under blobs/ is named by its own\n\
@@ -167,7 +176,7 @@ pub fn import(
     }
 
     let source = DirStore::new(directory);
-    let walk = Walk::of(&source, &record.root)?;
+    let walk = Walk::of_version(&source, record)?;
     if let Some(manifest) = walk.unreadable.first() {
         return Err(unusable(format!("the manifest {manifest} is not usable")));
     }
@@ -175,6 +184,11 @@ pub fn import(
         if source.get(id)?.is_none() {
             return Err(unusable(format!("the blob {id} is missing or damaged")));
         }
+    }
+    if record.sealed.is_some() {
+        let checked = Listing::read(&source, &record.root)
+            .and_then(|listing| listing.check_lengths(&source));
+        checked.map_err(|error| unusable(error.to_string()))?;
     }
     let mut changed = book.clone();
     changed.insert_chain(&chain, now)?;
@@ -190,6 +204,7 @@ pub fn import(
         root: record.root,
         reason: PinReason::Fetched { site: record.site },
         since: now,
+        sealed: record.sealed.is_some(),
     });
     Ok(record.clone())
 }
@@ -214,9 +229,11 @@ fn read_chain(directory: &Path) -> Result<Vec<Envelope>, NetworkError> {
 mod tests {
     use super::*;
     use crate::blobstore::MemoryStore;
-    use crate::content::ContentId;
+    use crate::content::{ContentId, sha_256};
+    use crate::encoding::hex_encode;
+    use crate::sealed::{SealedVersion, check_read_key};
     use crate::site::publish;
-    use crate::testing::{Scratch, site_secret};
+    use crate::testing::{Scratch, publish_sealed, site_secret};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -312,6 +329,74 @@ mod tests {
             }
             assert_eq!(refused(&directory), NetworkCode::SitePackageInvalid);
         }
+    }
+
+    /// Every byte of every file below a directory, with their names.
+    fn bytes_below(directory: &Path) -> Vec<u8> {
+        let mut bytes: Vec<u8> = Vec::new();
+        for entry in fs::read_dir(directory).expect("listed") {
+            let path = entry.expect("an entry").path();
+            bytes.extend_from_slice(path.to_string_lossy().as_bytes());
+            if path.is_dir() {
+                bytes.extend(bytes_below(&path));
+            } else {
+                bytes.extend(fs::read(&path).expect("read"));
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_package_of_a_sealed_site_has_no_key_and_imports_without_one() {
+        let scratch = Scratch::new("package-sealed");
+        let directory = scratch.path().join("out");
+        let content: &[u8] = b"what is in the private file";
+        let files: [(&str, &[u8]); 2] = [("private-path.txt", content), ("other-path.txt", b"")];
+        let mut store = MemoryStore::new();
+        let (envelope, record, key) = publish_sealed(&mut store, 1, &files, "private title");
+        let mut book = SiteBook::default();
+        book.insert(&envelope, NOW).expect("accepted");
+        let exported = export(&store, &book, &record.site, &directory);
+        assert_eq!(exported, Ok(record.clone()));
+        let readme = fs::read_to_string(directory.join(PACKAGE_README)).expect("read");
+        assert!(readme.contains("sealed") && !readme.contains("public files"));
+
+        let bytes = bytes_below(&directory);
+        let digits = hex_encode(key.as_bytes());
+        let hash = sha_256(&[content]);
+        let secrets: [&[u8]; 7] = [
+            key.as_bytes(),
+            digits.as_bytes(),
+            b"private-path",
+            b"other-path",
+            b"private title",
+            content,
+            &hash,
+        ];
+        for (number, secret) in secrets.into_iter().enumerate() {
+            let found = bytes.windows(secret.len()).any(|part| part == secret);
+            assert!(!found, "{number}");
+        }
+
+        let mut other = MemoryStore::new();
+        let mut other_book = SiteBook::default();
+        let mut pins = Pins::default();
+        let imported = import(&directory, &mut other, &mut other_book, &mut pins, NOW);
+        assert_eq!(imported, Ok(record.clone()));
+        let pin = pins.iter().next().expect("a pin");
+        assert!(pin.sealed && pin.root == record.root);
+        assert_eq!(other.ids(), store.ids());
+        // It is complete: with the key, it can be read.
+        assert_eq!(check_read_key(&record, &key), Ok(()));
+        let version = SealedVersion::open(&other, &record, &key).expect("opened");
+        assert_eq!(version.title(), "private title");
+        assert_eq!(version.verify(&other), Ok(()));
+
+        // Without one of its blobs it is refused as a whole.
+        let blobs = directory.join("blobs");
+        let group = fs::read_dir(&blobs).expect("listed").next();
+        fs::remove_dir_all(group.expect("one").expect("an entry").path()).expect("removed");
+        assert_eq!(refused(&directory), NetworkCode::SitePackageInvalid);
     }
 
     #[test]

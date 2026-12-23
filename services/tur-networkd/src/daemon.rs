@@ -1494,6 +1494,7 @@ impl Daemon {
             root: record.root,
             reason: PinReason::Fetched { site: record.site },
             since: now,
+            sealed: record.sealed.is_some(),
         });
         let identity = core_glue::load_identity(&self.config.state_dir)?;
         // In this order, as the core does it: a pin without a record would be

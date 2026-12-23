@@ -11,7 +11,7 @@
 //! The topics: `NODE` for this computer's identity, settings and saved data;
 //! `PEER` for trust and admission; `PAIR` for pairing; `WIRE` for frames and
 //! signed statements; `MSG` for messages; `BLOB` for stored content; `SITE`
-//! for sites; `HOST` for hosting content of others.
+//! for sites; `HOST` for hosting content of others; `SEAL` for sealed sites.
 //!
 //! Three codes are the only ones another node is ever told:
 //! [`NetworkCode::PeerRefused`], [`NetworkCode::PairRefused`] and
@@ -221,6 +221,26 @@ string_enum! {
         GoalInvalid => "TUR-NETWORK-HOST-005",
         /// A new version of a hosted site does not fit next to the old one.
         UpdateNeedsRoom => "TUR-NETWORK-HOST-006",
+        /// There is no read key for a version of a sealed site.
+        SealKeyMissing => "TUR-NETWORK-SEAL-001",
+        /// A read key does not fit the signed record.
+        SealKeyWrong => "TUR-NETWORK-SEAL-002",
+        /// A sealed blob does not open.
+        SealNotOpened => "TUR-NETWORK-SEAL-003",
+        /// A part of a sealed site does not have the form it must have.
+        SealFormInvalid => "TUR-NETWORK-SEAL-004",
+        /// A sealed chunk has a length that the padding cannot give.
+        SealLengthInvalid => "TUR-NETWORK-SEAL-005",
+        /// A sealed site would become open, or the reverse, or an epoch went back.
+        SealHistoryInvalid => "TUR-NETWORK-SEAL-006",
+        /// A node asked for a read key it is not entitled to.
+        SealKeyRefused => "TUR-NETWORK-SEAL-007",
+        /// A sealed site was offered for hosting, and that is not allowed here.
+        SealHostingOff => "TUR-NETWORK-SEAL-008",
+        /// The gateway was asked for a sealed site.
+        SealGatewayClosed => "TUR-NETWORK-SEAL-009",
+        /// The file with the read keys is not usable.
+        SealKeyFileUnusable => "TUR-NETWORK-SEAL-010",
     }
 }
 
@@ -1343,6 +1363,147 @@ impl NetworkCode {
                 recovery_action: "Raise the limits for hosted content by the size of the site, at \
                                   least until the new version is here.",
             },
+            NetworkCode::SealKeyMissing => CodeEntry {
+                code: self,
+                title: "No key for a sealed site",
+                severity: Severity::Notice,
+                detection: "A version of a sealed site is here or was asked for, and no read key \
+                            for its epoch is.",
+                user_message: "This site is sealed, and this computer has no key to read it.",
+                technical_explanation: "A sealed site can be stored without its key. A read key \
+                                        belongs to one epoch of a site; when the publisher begins \
+                                        another epoch, every reader needs the new key. Keys come \
+                                        from the publisher's computer, and only while sealed_keys \
+                                        is switched on here.",
+                recovery_action: "Switch sealed_keys on, connect to the publisher's computer, or \
+                                  enter a printed key. If you publish the site yourself, publish \
+                                  it again.",
+            },
+            NetworkCode::SealKeyWrong => CodeEntry {
+                code: self,
+                title: "Key does not fit the site",
+                severity: Severity::Warning,
+                detection: "The commitment made from a read key is not the one in the signed \
+                            record, the record is not one of that site and epoch, or a printed \
+                            key has a typing error.",
+                user_message: "A key for a sealed site was not taken, because it does not fit the \
+                               site.",
+                technical_explanation: "The record of a site says which key is the right one, \
+                                        without telling it. The key was not stored and nothing \
+                                        was decrypted with it.",
+                recovery_action: "Compare a printed key with the sheet. If another computer sent \
+                                  the key, ask its owner, and the publisher of the site.",
+            },
+            NetworkCode::SealNotOpened => CodeEntry {
+                code: self,
+                title: "Part of a sealed site does not open",
+                severity: Severity::Error,
+                detection: "The tag of a chunk or a head is wrong, a chunk has another length \
+                            than its piece, or its padding is not zero. The blob has the right \
+                            identifier.",
+                user_message: "A part of a sealed site cannot be read. What you had before is \
+                               still here.",
+                technical_explanation: "The bytes are those that the publisher signed for, so the \
+                                        fault is with the publisher: a wrong key in a manifest, \
+                                        or a faulty program.",
+                recovery_action: "Tell the publisher of the site and wait for the next version.",
+            },
+            NetworkCode::SealFormInvalid => CodeEntry {
+                code: self,
+                title: "Sealed site breaks a rule",
+                severity: Severity::Error,
+                detection: "The sealed part of a record, a root, a list, a head or a manifest \
+                            does not have the form that is written down for it, or two of them \
+                            contradict each other.",
+                user_message: "A version of a sealed site was not taken, because it is not made \
+                               as it has to be.",
+                technical_explanation: "Lists are sorted and name no blob twice; a head has 16384 \
+                                        bytes and names the site, version and epoch it was \
+                                        reached from; a manifest names only chunks that are in \
+                                        the lists.",
+                recovery_action: "Tell the publisher of the site and wait for the next version.",
+            },
+            NetworkCode::SealLengthInvalid => CodeEntry {
+                code: self,
+                title: "Sealed chunk of an impossible length",
+                severity: Severity::Error,
+                detection: "A list names a chunk whose length is none of the 129 that the padding \
+                            gives.",
+                user_message: "A version of a sealed site was not taken, because its padding is \
+                               wrong.",
+                technical_explanation: "Without the padding the length of a chunk would tell \
+                                        every host how long a file is. Hosts refuse such a site, \
+                                        so that a faulty publisher notices.",
+                recovery_action: "Tell the publisher of the site and wait for the next version.",
+            },
+            NetworkCode::SealHistoryInvalid => CodeEntry {
+                code: self,
+                title: "Sealed and open versions mixed",
+                severity: Severity::Error,
+                detection: "A record is sealed and the one held is not, or the reverse; or its \
+                            epoch is lower than the one held, or has another key with the same \
+                            epoch, or the same key with another epoch.",
+                user_message: "A version of a site was not taken, because it would undo how the \
+                               site is protected.",
+                technical_explanation: "A site is sealed from its first version or never, and its \
+                                        epoch only rises.",
+                recovery_action: "If you publish the site, publish the files as a new site of the \
+                                  kind you want. If not, ask its publisher.",
+            },
+            NetworkCode::SealKeyRefused => CodeEntry {
+                code: self,
+                title: "Key was not given",
+                severity: Severity::Notice,
+                detection: "A node asked for the read key of a site, and it is not a reader of \
+                            that site, it asks for an earlier epoch, it is a computer of yours \
+                            without the ability seal-keys, or the site is not published here.",
+                user_message: "A computer asked for the key of a sealed site and did not get it.",
+                technical_explanation: "The other node is told only that it gets no key. In this \
+                                        version only the computer that publishes a site gives its \
+                                        key.",
+                recovery_action: "Share the site with that computer if it is meant to read it. If \
+                                  not, nothing has to be done.",
+            },
+            NetworkCode::SealHostingOff => CodeEntry {
+                code: self,
+                title: "Sealed site not hosted",
+                severity: Severity::Notice,
+                detection: "A node offered a sealed site for hosting, and hosting_sealed does not \
+                            include that node.",
+                user_message: "A computer asked to keep a sealed site here. It was refused, \
+                               because your settings do not allow it.",
+                technical_explanation: "Nobody can see on this computer what is in a sealed site. \
+                                        So hosting them is a separate decision, and begins with \
+                                        your own computers only.",
+                recovery_action: "Change hosting_sealed if you want to keep sealed sites for that \
+                                  computer.",
+            },
+            NetworkCode::SealGatewayClosed => CodeEntry {
+                code: self,
+                title: "Sealed site not shown in the browser",
+                severity: Severity::Notice,
+                detection: "The local gateway was asked for a site whose record is sealed.",
+                user_message: "This site is sealed, and sealed sites cannot be opened in the \
+                               browser.",
+                technical_explanation: "Every user and every program of this computer can read \
+                                        what the gateway serves.",
+                recovery_action: "Write the files of the site to a private directory and open \
+                                  them there.",
+            },
+            NetworkCode::SealKeyFileUnusable => CodeEntry {
+                code: self,
+                title: "File with read keys not usable",
+                severity: Severity::Error,
+                detection: "sealed-keys.json cannot be read, has content this version does not \
+                            accept, has no room for another key, or its group or other users have \
+                            access to it.",
+                user_message: "The file with the keys of your sealed sites cannot be used.",
+                technical_explanation: "The file holds secrets and must have mode 0600, like the \
+                                        key of this node.",
+                recovery_action: "Remove the access of others to sealed-keys.json. If others \
+                                  could read it, use site reseal for the sites you publish. If \
+                                  the file is damaged, move it away; the keys are asked for again.",
+            },
         }
     }
 
@@ -1421,7 +1582,7 @@ mod tests {
             let text = code.as_str();
             assert!(texts.insert(text), "{text} is used twice");
             let known = [
-                "NODE", "PEER", "PAIR", "WIRE", "MSG", "BLOB", "SITE", "HOST",
+                "NODE", "PEER", "PAIR", "WIRE", "MSG", "BLOB", "SITE", "HOST", "SEAL",
             ]
             .iter()
             .any(|topic| text.starts_with(&format!("TUR-NETWORK-{topic}-")));

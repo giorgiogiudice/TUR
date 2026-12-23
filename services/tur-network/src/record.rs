@@ -49,6 +49,10 @@ string_enum! {
         Sync => "sync",
         /// Reserved: not implemented. Run sandboxed work here.
         ComputeRun => "compute-run",
+        /// Be given the read keys of the sealed sites that are published here.
+        /// It counts for a node of the same person only, and pairing does not
+        /// give it.
+        SealKeys => "seal-keys",
     }
 }
 

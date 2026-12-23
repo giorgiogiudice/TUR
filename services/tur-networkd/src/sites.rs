@@ -730,6 +730,7 @@ mod tests {
             root,
             reason,
             since: NOW,
+            sealed: false,
         });
         root
     }

@@ -102,6 +102,12 @@ impl SigningKey {
         signature.copy_from_slice(key_pair(&self.seed).sign(message).as_ref());
         signature
     }
+
+    /// Lets something be derived from the seed, for which a decision record
+    /// is needed (ADR-0032). The seed itself goes nowhere.
+    pub(crate) fn with_seed<T>(&self, derive: impl FnOnce(&[u8; 32]) -> T) -> T {
+        derive(&self.seed)
+    }
 }
 
 impl Drop for SigningKey {

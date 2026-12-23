@@ -6,9 +6,11 @@
 //! reads: a blob whose bytes do not match its identifier any more counts as
 //! absent and is named by [`BlobStore::corrupted`].
 //!
-//! [`Pins`] say why something is kept. Each pin names the tree manifest of a
-//! site, and everything reachable from it stays; [`collect_garbage`] deletes
-//! the rest.
+//! [`Pins`] say why something is kept. Each pin names the root of a version of
+//! a site, and everything reachable from it stays; [`collect_garbage`] deletes
+//! the rest. The root of an open site is its tree manifest, and that of a sealed
+//! one a [`crate::sealed::SealedRoot`]. The pin says which, and nothing guesses
+//! from the bytes. What a sealed root reaches is found without a key.
 //!
 //! # What deleting can do, and what it cannot
 //!
@@ -32,7 +34,8 @@ use crate::codes::{NetworkCode, NetworkError};
 use crate::content::{ContentId, FileManifest, MAX_BLOB, TreeManifest};
 use crate::files::{check_header, from_document, to_document, write_atomic_bytes};
 use crate::identity::NodeId;
-use crate::site::SiteId;
+use crate::sealed::{SealedList, SealedRoot};
+use crate::site::{SiteId, SiteRecord};
 
 /// The name of the directory of a [`DirStore`] in the state directory.
 pub const BLOB_DIRECTORY: &str = "blobs";
@@ -380,12 +383,20 @@ impl PinReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
-    /// The tree manifest. Everything reachable from it is kept.
+    /// The root of the version. Everything reachable from it is kept.
     pub root: ContentId,
     /// Why.
     pub reason: PinReason,
     /// Since when, in Unix seconds.
     pub since: u64,
+    /// Whether the root is that of a sealed site. Written only if it is.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sealed: bool,
+}
+
+/// The form `skip_serializing_if` asks for.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Serialize, Deserialize)]
@@ -407,7 +418,8 @@ pub struct Walk {
 }
 
 impl Walk {
-    /// Everything reachable from one tree manifest.
+    /// Everything reachable from one tree manifest, that is from the root of an
+    /// open site.
     ///
     /// # Errors
     ///
@@ -416,6 +428,42 @@ impl Walk {
         let mut walk = Walk::default();
         walk.add(store, root)?;
         Ok(walk)
+    }
+
+    /// Everything reachable from the root of a version, open or sealed.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateUnreadable`].
+    pub fn of_version(store: &dyn BlobStore, record: &SiteRecord) -> Result<Walk, NetworkError> {
+        let mut walk = Walk::default();
+        if record.sealed.is_some() {
+            walk.add_sealed(store, &record.root)?;
+        } else {
+            walk.add(store, &record.root)?;
+        }
+        Ok(walk)
+    }
+
+    fn add_sealed(&mut self, store: &dyn BlobStore, root: &ContentId) -> Result<(), NetworkError> {
+        self.ids.insert(*root);
+        let parsed = store.get(root)?.map(|bytes| SealedRoot::from_bytes(&bytes));
+        let Some(Ok(parsed)) = parsed else {
+            self.unreadable.insert(*root);
+            return Ok(());
+        };
+        self.ids.insert(parsed.head);
+        for id in &parsed.lists {
+            self.ids.insert(*id);
+            let list = store.get(id)?.map(|bytes| SealedList::from_bytes(&bytes));
+            match list {
+                Some(Ok(list)) => self.ids.extend(list.blobs.iter().map(|(blob, _)| *blob)),
+                _ => {
+                    self.unreadable.insert(*id);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn add(&mut self, store: &dyn BlobStore, root: &ContentId) -> Result<(), NetworkError> {
@@ -536,14 +584,18 @@ impl Pins {
         wanted: impl Fn(&Pin) -> bool,
     ) -> Result<Walk, NetworkError> {
         let mut walk = Walk::default();
-        let roots: BTreeSet<ContentId> = self
+        let roots: BTreeSet<(ContentId, bool)> = self
             .pins
             .iter()
             .filter(|pin| wanted(pin))
-            .map(|pin| pin.root)
+            .map(|pin| (pin.root, pin.sealed))
             .collect();
-        for root in roots {
-            walk.add(store, &root)?;
+        for (root, sealed) in roots {
+            if sealed {
+                walk.add_sealed(store, &root)?;
+            } else {
+                walk.add(store, &root)?;
+            }
         }
         Ok(walk)
     }
@@ -743,6 +795,7 @@ mod tests {
                 site: site_secret(number).site_id(),
             },
             since: 5,
+            sealed: false,
         }
     }
 
@@ -819,9 +872,12 @@ mod tests {
                 root,
                 reason,
                 since: 5,
+                sealed: false,
             }));
         }
         let text = pins.to_json().expect("written");
+        // Only the pin of a sealed site says whether it is one.
+        assert!(!text.contains("sealed"));
         assert_eq!(Pins::from_json(&text), Ok(pins.clone()));
         assert!(pins.holds(&site, &root));
         // A newer version takes the place of the old one.
@@ -829,8 +885,11 @@ mod tests {
             root: ContentId::of(b"newer"),
             reason: PinReason::Fetched { site },
             since: 6,
+            sealed: true,
         };
         assert!(pins.replace(newer));
+        let text = pins.to_json().expect("written");
+        assert_eq!(Pins::from_json(&text), Ok(pins.clone()));
         assert_eq!(pins.iter().count(), 3);
         assert_eq!(pins.get(&newer.reason), Some(&newer));
 

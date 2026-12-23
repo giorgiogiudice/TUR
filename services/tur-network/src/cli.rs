@@ -56,6 +56,7 @@ use crate::node::StateFile;
 use crate::pairing::{Invitation, Inviter, PairSecret, Ticket};
 use crate::record::Ability;
 use crate::revocation::RevocationBook;
+use crate::sealkeys::SealedSites;
 use crate::settings::Settings;
 use crate::trust::{Role, TrustEntry, TrustStore};
 
@@ -633,6 +634,26 @@ fn trust_list(path: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failur
     print_trust(&TrustStore::load(path)?, json, out)
 }
 
+/// Makes a new epoch due for the sealed sites that a node could read and is not
+/// to read any more. It is written before the trust list, so that a command
+/// that stops halfway makes one too many and never one too few.
+fn note_lost_reader(
+    directory: &Path,
+    node: &NodeId,
+    every: bool,
+    revoked: bool,
+) -> Result<(), Failure> {
+    let path = directory.join(StateFile::SealedSites.as_str());
+    let Some(text) = read_optional(&path)? else {
+        return Ok(());
+    };
+    let mut sites = SealedSites::from_json(&text)?;
+    if !sites.node_lost(node, every, revoked).is_empty() {
+        crate::files::write_atomic(&path, &sites.to_json()?)?;
+    }
+    Ok(())
+}
+
 fn trust_set(
     path: &Path,
     node: &str,
@@ -655,7 +676,12 @@ fn trust_set(
         Some(text) => Some(text.to_owned()),
         None => present.and_then(|entry| entry.domain.clone()),
     };
+    let read_sealed = store.reads_sealed(&node);
     store.change(&node, abilities, domain)?;
+    if read_sealed && !store.reads_sealed(&node) {
+        let directory = path.parent().unwrap_or(Path::new("."));
+        note_lost_reader(directory, &node, true, false)?;
+    }
     store.save(path)?;
     print_trust(&store, json, out)
 }
@@ -731,8 +757,10 @@ fn trust_revoke(
     let path = directory.join(StateFile::Trust.as_str());
     let mut store = TrustStore::load(&path)?;
     let now = now()?;
+    let read_sealed = store.reads_sealed(&node);
     // First of all it is out here. Telling the others comes after that.
     store.revoke(&node, now)?;
+    note_lost_reader(directory, &node, read_sealed, true)?;
     store.save(&path)?;
     let to_be_told = queue_revocation(directory, node, &store, now)?;
     if json {
@@ -817,7 +845,8 @@ fn print_settings(settings: &Settings, json: bool, out: &mut dyn Write) -> Resul
              max_peers:     {}\nhosting_enabled:              {}\n\
              hosting_quota_bytes:          {}\nhosting_quota_per_peer_bytes: {}\n\
              peer_messages_per_minute:       {}\npeer_streams_per_protocol:      {}\n\
-             peer_blob_bytes_per_hour:       {}\npeer_site_questions_per_minute: {}\n",
+             peer_blob_bytes_per_hour:       {}\npeer_site_questions_per_minute: {}\n\
+             sealed_keys:    {}\nhosting_sealed: {}\n",
             settings.enabled,
             settings.listen,
             settings.lan_discovery,
@@ -828,7 +857,9 @@ fn print_settings(settings: &Settings, json: bool, out: &mut dyn Write) -> Resul
             settings.peer_messages_per_minute,
             settings.peer_streams_per_protocol,
             settings.peer_blob_bytes_per_hour,
-            settings.peer_site_questions_per_minute
+            settings.peer_site_questions_per_minute,
+            settings.sealed_keys,
+            settings.hosting_sealed
         ),
     )
 }

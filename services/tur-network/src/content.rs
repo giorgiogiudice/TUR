@@ -485,7 +485,7 @@ pub fn media_type_for(path: &str) -> &'static str {
 
 /// Whether a text has the form `type/subtype`, without parameters. A media
 /// type ends up in a header one day, so nothing else may be in it.
-fn is_media_type(text: &str) -> bool {
+pub(crate) fn is_media_type(text: &str) -> bool {
     let part = |part: &str| {
         !part.is_empty()
             && part.bytes().all(|byte| {

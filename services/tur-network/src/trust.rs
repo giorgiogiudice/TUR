@@ -211,6 +211,15 @@ impl TrustStore {
             .filter(|entry| entry.revoked_at.is_none())
     }
 
+    /// Whether a node is given the read keys of every sealed site that is
+    /// published here: it is one of the same person, with the ability
+    /// [`Ability::SealKeys`].
+    pub fn reads_sealed(&self, node: &NodeId) -> bool {
+        self.active(node).is_some_and(|entry| {
+            entry.role == Role::OwnNode && entry.abilities.contains(&Ability::SealKeys)
+        })
+    }
+
     /// How many nodes are trusted now.
     pub fn active_count(&self) -> usize {
         self.iter()

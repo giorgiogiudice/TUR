@@ -91,12 +91,24 @@
 //! # Sites
 //!
 //! What the node does about sites is in the private module `sites`, next to
-//! this one.
+//! this one. Sealed sites are **an experiment, for test data only**
+//! ([`crate::sealed`]). To publish one, the shell
+//!
+//! 1. sends [`SealedCommand::Prepare`] and carries out its actions. **If
+//!    writing a file fails, it stops here**: a version that is signed before
+//!    its key is on the disk may be readable by nobody.
+//! 2. seals the files with [`crate::sealed::SealedBuilder`], under the
+//!    generation in [`NodeState::sealed_sites`];
+//! 3. sends [`SealedCommand::Prepare`] once more, because a new epoch may have
+//!    become due in the meantime, and signs with
+//!    [`crate::sealed::sign_sealed_version`];
+//! 4. sends [`Command::PublishedSite`], as for every site.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use crate::admission::{Admission, RateLimiter, decide};
 use crate::backoff::{Backoff, LinkState, PathKind, PeerLink};
@@ -115,9 +127,11 @@ use crate::pairing::{
 };
 use crate::record::{Ability, AddrHint, AddressBook, AddressRecord, Revocation, validate_hints};
 use crate::revocation::{RevocationAck, RevocationBook, open_revocation};
-use crate::settings::Settings;
+use crate::seal::SealRandom;
+use crate::sealkeys::{PrintedKey, SealedKeys, SealedSites};
+use crate::settings::{HostingSealed, Settings};
 use crate::site::{SiteBook, SiteId};
-use crate::trust::{Role, TrustStore, clean_label};
+use crate::trust::{Role, TrustEntry, TrustStore, clean_label};
 use crate::wire::{OPEN_VERSION, OpenReply, Ping, Protocol, decode_body, encode_body};
 
 mod sites;
@@ -162,6 +176,11 @@ string_enum! {
         Replication => "replication.json",
         /// The revocations other nodes have yet to hear of.
         Revocations => "revocations.json",
+        /// The read keys of sealed sites. Holds secrets: whoever has this file
+        /// can read those sites.
+        SealedKeys => "sealed-keys.json",
+        /// The sealed sites that are published here, and their readers.
+        SealedSites => "sealed-sites.json",
     }
 }
 
@@ -189,6 +208,10 @@ pub struct NodeState {
     /// The revocations other nodes of the same person have yet to hear of,
     /// and which ones have been dealt with here.
     pub revocations: RevocationBook,
+    /// The read keys of sealed sites.
+    pub sealed_keys: SealedKeys,
+    /// The sealed sites that are published here, and their readers.
+    pub sealed_sites: SealedSites,
 }
 
 impl NodeState {
@@ -209,6 +232,8 @@ impl NodeState {
             StateFile::Pins => self.pins.to_json(),
             StateFile::Replication => self.replication.to_json(),
             StateFile::Revocations => self.revocations.to_json(),
+            StateFile::SealedKeys => self.sealed_keys.to_json(),
+            StateFile::SealedSites => self.sealed_sites.to_json(),
         }
     }
 
@@ -217,8 +242,8 @@ impl NodeState {
     ///
     /// # Errors
     ///
-    /// [`NetworkCode::StateInvalid`] or [`NetworkCode::SettingInvalid`];
-    /// nothing is changed then.
+    /// [`NetworkCode::StateInvalid`], [`NetworkCode::SettingInvalid`] or
+    /// [`NetworkCode::SealKeyFileUnusable`]; nothing is changed then.
     pub fn restore(&mut self, file: StateFile, text: &str, now: u64) -> Result<(), NetworkError> {
         match file {
             StateFile::Settings => self.settings = Settings::from_json(text)?,
@@ -231,6 +256,8 @@ impl NodeState {
             StateFile::Pins => self.pins = Pins::from_json(text)?,
             StateFile::Replication => self.replication = Replication::from_json(text)?,
             StateFile::Revocations => self.revocations = RevocationBook::from_json(text)?,
+            StateFile::SealedKeys => self.sealed_keys = SealedKeys::from_json(text)?,
+            StateFile::SealedSites => self.sealed_sites = SealedSites::from_json(text)?,
         }
         Ok(())
     }
@@ -241,10 +268,16 @@ impl NodeState {
     /// # Errors
     ///
     /// [`NetworkCode::StateUnreadable`] and those of [`NodeState::restore`],
-    /// with the name of the file in the detail.
+    /// with the name of the file in the detail;
+    /// [`NetworkCode::SealKeyFileUnusable`] also if others have access to the
+    /// file with the read keys.
     pub fn load(directory: &Path, now: u64) -> Result<NodeState, NetworkError> {
         let mut state = NodeState::default();
         for &file in StateFile::all() {
+            if file == StateFile::SealedKeys {
+                state.sealed_keys = SealedKeys::load(&directory.join(file.as_str()))?;
+                continue;
+            }
             if let Some(text) = read_optional(&directory.join(file.as_str()))? {
                 state
                     .restore(file, &text, now)
@@ -260,7 +293,9 @@ impl NodeState {
     ///
     /// [`NetworkCode::StateUnwritable`].
     pub fn save(&self, file: StateFile, directory: &Path) -> Result<(), NetworkError> {
-        write_atomic(&directory.join(file.as_str()), &self.document(file)?)
+        // Some of them hold secrets.
+        let text = Zeroizing::new(self.document(file)?);
+        write_atomic(&directory.join(file.as_str()), &text)
     }
 }
 
@@ -346,7 +381,8 @@ pub enum Command {
         secret: PairSecret,
         /// What the other node will be.
         role: Role,
-        /// What the other node will be allowed.
+        /// What the other node will be allowed. [`Ability::SealKeys`] is left
+        /// out: the person gives it to a node that is known, by hand.
         abilities: Vec<Ability>,
         /// The name to use for the other node, instead of the one it gives.
         label: Option<String>,
@@ -471,6 +507,80 @@ pub enum Command {
         quota_bytes: u64,
         /// The most bytes for one other node.
         per_peer_bytes: u64,
+    },
+    /// Something about sealed sites. It works also while participation is
+    /// switched off.
+    Sealed(SealedCommand),
+}
+
+/// What a person can ask for about sealed sites. **An experiment, for test data
+/// only.**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SealedCommand {
+    /// Note that a new site is sealed. Its key pair exists, and no version of
+    /// it does. A site cannot become sealed later, and never becomes open.
+    Create {
+        /// The site.
+        site: SiteId,
+        /// 48 random bytes.
+        random: SealRandom,
+    },
+    /// Make sure that there is a read key for the next version of a site. It is
+    /// a new one if a new epoch is due, and it is written to the disk
+    /// ([`Action::Persist`]) before anything can be signed with it. To be sent
+    /// before the files are sealed and again before the version is signed.
+    Prepare {
+        /// The site.
+        site: SiteId,
+        /// 48 random bytes, new for each command.
+        random: SealRandom,
+    },
+    /// Give a trusted node the key of a site, now and after every new epoch. It
+    /// can pass on what it reads to anybody.
+    Share {
+        /// The site.
+        site: SiteId,
+        /// The reader.
+        with: NodeId,
+    },
+    /// Give a node no more keys of a site. The next version begins a new epoch.
+    /// **The node keeps what it has fetched, and the keys to everything that is
+    /// in the site now.** Answered with [`Notice::RotationDue`].
+    Unshare {
+        /// The site.
+        site: SiteId,
+        /// The reader.
+        node: NodeId,
+    },
+    /// Begin a new epoch with the next version. Answered with
+    /// [`Notice::RotationDue`].
+    Rotate {
+        /// The site.
+        site: SiteId,
+    },
+    /// Give every chunk another key with the next version, which has to be
+    /// sealed from the files, and begin a new epoch. Everything is stored and
+    /// sent again. Answered with [`Notice::RotationDue`].
+    Reseal {
+        /// The site.
+        site: SiteId,
+        /// 48 random bytes.
+        random: SealRandom,
+    },
+    /// Take a read key that was printed. A record of that site and epoch has to
+    /// be here already. Answered with [`Notice::SealedKeyArrived`] if it is new.
+    TakeKey {
+        /// The key.
+        key: PrintedKey,
+    },
+    /// Change the settings about sealed sites. Without `sealed_keys` the keys of
+    /// sites that are not published here are deleted. A site that may not be
+    /// hosted any more is given up.
+    Configure {
+        /// [`Settings::sealed_keys`].
+        sealed_keys: bool,
+        /// [`Settings::hosting_sealed`].
+        hosting_sealed: HostingSealed,
     },
 }
 
@@ -688,6 +798,49 @@ pub enum Notice {
         /// The number.
         seq: u64,
     },
+    /// Another node lets this one read a sealed site. It is told once for each
+    /// site and node. The key is asked for when the person fetches the site.
+    SealedOffered {
+        /// The site.
+        site: SiteId,
+        /// The node that has the key.
+        by: NodeId,
+    },
+    /// A read key of a sealed site is here now, and fits the site.
+    SealedKeyArrived {
+        /// The site.
+        site: SiteId,
+        /// The epoch it is for.
+        epoch: u64,
+        /// The node that gave it. None if the person typed it in.
+        from: Option<NodeId>,
+    },
+    /// A version of a sealed site is here, and no key for it. It is asked for
+    /// when a node that has it is connected.
+    SealedKeyMissing {
+        /// The site.
+        site: SiteId,
+        /// The number of the version.
+        seq: u64,
+        /// The epoch of the key that is missing.
+        epoch: u64,
+    },
+    /// A version of a sealed site does not open with its key, because its
+    /// publisher made it wrongly. If an earlier version was here, it stays.
+    SealedUnreadable {
+        /// The site.
+        site: SiteId,
+        /// The number of the version.
+        seq: u64,
+        /// Why.
+        code: NetworkCode,
+    },
+    /// The next version of a sealed site of this computer begins a new epoch.
+    /// Until then nothing has changed for a reader who was removed.
+    RotationDue {
+        /// The site.
+        site: SiteId,
+    },
     /// The store of this computer failed or is damaged.
     StoreFailed {
         /// Why.
@@ -847,6 +1000,11 @@ impl Node {
                         refuse_command(error.code, out);
                     }
                 }
+                Command::Sealed(command) => {
+                    if let Err(error) = self.sealed_command(command, now_ms, out) {
+                        refuse_command(error.code, out);
+                    }
+                }
                 Command::CreateInvitation { .. }
                 | Command::ConfirmPairing { .. }
                 | Command::RejectPairing { .. }
@@ -919,12 +1077,13 @@ impl Node {
             Command::CreateInvitation {
                 secret,
                 role,
-                abilities,
+                mut abilities,
                 label,
                 confirm,
                 lifetime,
             } => {
                 let now = now_ms / 1000;
+                abilities.retain(|ability| *ability != Ability::SealKeys);
                 let invitation = Invitation {
                     inviter: self.id(),
                     secret,
@@ -974,6 +1133,7 @@ impl Node {
                 self.set_hosting(enabled, quota_bytes, per_peer_bytes, now_ms, out);
                 Ok(())
             }
+            Command::Sealed(command) => self.sealed_command(command, now_ms, out),
         };
         if let Err(error) = result {
             refuse_command(error.code, out);
@@ -1101,7 +1261,9 @@ impl Node {
         now_ms: u64,
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
+        let read_sealed = self.state.trust.reads_sealed(&peer);
         self.state.trust.revoke(&peer, now_ms / 1000)?;
+        self.trust_changed(&peer, read_sealed, true, out);
         // First of all nothing more goes to it or comes from it.
         self.end_pending(peer, NetworkCode::PeerRevoked, out);
         self.close_peer(peer, now_ms, out);
@@ -1660,6 +1822,10 @@ impl Node {
             (Phase::Running, Protocol::Host, false) => {
                 self.host_request(stream, peer, body, now_ms, out)
             }
+            (Phase::Running, Protocol::Key, true) => self.key_reply(peer, body, now_ms, out),
+            (Phase::Running, Protocol::Key, false) => {
+                self.key_request(stream, peer, body, now_ms, out)
+            }
             (Phase::Running, Protocol::Address | Protocol::Ping, true) => Err(NetworkError::new(
                 NetworkCode::FrameInvalid,
                 "nothing is expected on this stream",
@@ -1722,7 +1888,7 @@ impl Node {
                 self.state.outbox.restart(&peer);
                 self.send_due_messages(peer, stream, now_ms, out);
             }
-            Protocol::Blob | Protocol::Site | Protocol::Host => {
+            Protocol::Blob | Protocol::Site | Protocol::Host | Protocol::Key => {
                 self.pump_sites(peer, now_ms, out);
             }
             Protocol::Ping => {}
@@ -1769,8 +1935,7 @@ impl Node {
         out.push(Action::Persist(StateFile::Invitations));
         match answer.outcome {
             Ok(Proved::Trusted(outcome)) => {
-                self.state.trust.add(outcome.entry.clone())?;
-                out.push(Action::Persist(StateFile::Trust));
+                self.trust_node(outcome.entry.clone(), false, out)?;
                 send(stream, &answer.reply, out);
                 self.finish_stream(stream, out);
                 self.paired(outcome, now_ms, out);
@@ -1868,11 +2033,10 @@ impl Node {
             return Ok(());
         };
         let (outcome, accept) = pending.pairing.clone().confirm(now);
-        self.state.trust.add(outcome.entry.clone())?;
-        self.pending.remove(&peer);
         // Trusted here first, so that the other node never trusts one that
         // does not trust it.
-        out.push(Action::Persist(StateFile::Trust));
+        self.trust_node(outcome.entry.clone(), false, out)?;
+        self.pending.remove(&peer);
         send(stream, &accept, out);
         self.finish_stream(stream, out);
         self.paired(outcome, now_ms, out);
@@ -1929,8 +2093,7 @@ impl Node {
             Ok(outcome) => {
                 // The person used a ticket of this very node, which is the
                 // one thing that brings back a node that was revoked.
-                self.state.trust.reinstate(outcome.entry.clone())?;
-                out.push(Action::Persist(StateFile::Trust));
+                self.trust_node(outcome.entry.clone(), true, out)?;
                 self.finish_stream(stream, out);
                 self.paired(outcome, now_ms, out);
             }
@@ -1974,6 +2137,27 @@ impl Node {
             self.close_peer(peer, now_ms, out);
         }
         out.push(Action::Notify(Notice::PairingFailed { peer, code }));
+    }
+
+    /// Puts a node that has paired on the trust list. `again` is for the one
+    /// case that brings back a revoked one ([`TrustStore::reinstate`]).
+    fn trust_node(
+        &mut self,
+        entry: TrustEntry,
+        again: bool,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let peer = entry.node;
+        let read_sealed = self.state.trust.reads_sealed(&peer);
+        if again {
+            self.state.trust.reinstate(entry)?;
+        } else {
+            self.state.trust.add(entry)?;
+        }
+        // It may have been a node with more abilities until now.
+        self.trust_changed(&peer, read_sealed, false, out);
+        out.push(Action::Persist(StateFile::Trust));
+        Ok(())
     }
 
     fn paired(&mut self, outcome: PairOutcome, now_ms: u64, out: &mut Vec<Action>) {
@@ -2343,7 +2527,6 @@ mod tests {
     use super::*;
     use crate::blobstore::MemoryStore;
     use crate::testing::{Scratch, secret};
-    use crate::trust::TrustEntry;
 
     const NOW_MS: u64 = 1_800_000_000_000;
 

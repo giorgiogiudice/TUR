@@ -9,14 +9,17 @@
 //!
 //! In the same way a node **stores nothing for others** until the person
 //! switches hosting on, sets both limits above zero, and gives another node
-//! the ability `blob-store`.
+//! the ability `blob-store`. What is in a **sealed** site nobody can see on
+//! the computer that hosts it, so [`Settings::hosting_sealed`] says for whom it
+//! does that. And a node holds **no read key** of a site of somebody else until
+//! [`Settings::sealed_keys`] is switched on.
 //!
 //! What a trusted node of another person may ask of this one is limited from
 //! the start ([`crate::budget`]). The limits can be changed and not removed.
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::SCHEMA_VERSION;
 use crate::codes::{NetworkCode, NetworkError};
@@ -36,7 +39,7 @@ const DEFAULT_PEER_BLOB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const DEFAULT_PEER_QUESTIONS: u32 = 1200;
 
 /// The names of the settings, as [`Settings::set`] takes them.
-pub const SETTING_NAMES: [&str; 12] = [
+pub const SETTING_NAMES: [&str; 14] = [
     "enabled",
     "listen",
     "lan_discovery",
@@ -49,7 +52,30 @@ pub const SETTING_NAMES: [&str; 12] = [
     "peer_streams_per_protocol",
     "peer_blob_bytes_per_hour",
     "peer_site_questions_per_minute",
+    "sealed_keys",
+    "hosting_sealed",
 ];
+
+string_enum! {
+    /// For whom sealed sites are hosted, of the nodes that may have sites
+    /// hosted here at all.
+    pub enum HostingSealed {
+        /// For nobody.
+        Nobody => "nobody",
+        /// For the other nodes of the same person.
+        OwnNodes => "own-nodes",
+        /// For every node with the ability `blob-store`.
+        EveryoneAllowed => "everyone-allowed",
+    }
+}
+
+impl<'de> Deserialize<'de> for HostingSealed {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<HostingSealed, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        HostingSealed::from_text(&text)
+            .ok_or_else(|| serde::de::Error::custom("not a value of hosting_sealed"))
+    }
+}
 
 /// The settings. A property that is absent from the file has its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +128,14 @@ pub struct Settings {
     /// that has many sites here may fail to finish its audits.
     #[serde(default = "default_peer_questions")]
     pub peer_site_questions_per_minute: u32,
+    /// Whether this node asks for the read keys of sealed sites and keeps them.
+    /// Off by default: it can then host and fetch sealed sites, and read none
+    /// but its own.
+    #[serde(default)]
+    pub sealed_keys: bool,
+    /// For whom sealed sites are hosted, once hosting is switched on.
+    #[serde(default = "default_hosting_sealed")]
+    pub hosting_sealed: HostingSealed,
 }
 
 fn default_max_peers() -> u32 {
@@ -124,6 +158,10 @@ fn default_peer_questions() -> u32 {
     DEFAULT_PEER_QUESTIONS
 }
 
+fn default_hosting_sealed() -> HostingSealed {
+    HostingSealed::OwnNodes
+}
+
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
@@ -140,6 +178,8 @@ impl Default for Settings {
             peer_streams_per_protocol: DEFAULT_PEER_STREAMS,
             peer_blob_bytes_per_hour: DEFAULT_PEER_BLOB_BYTES,
             peer_site_questions_per_minute: DEFAULT_PEER_QUESTIONS,
+            sealed_keys: false,
+            hosting_sealed: HostingSealed::OwnNodes,
         }
     }
 }
@@ -148,7 +188,8 @@ impl Settings {
     /// Changes one setting by its name.
     ///
     /// Switches take `true` or `false`; `relays` takes addresses separated by
-    /// commas, or an empty text for none; the others take a number.
+    /// commas, or an empty text for none; `hosting_sealed` takes `nobody`,
+    /// `own-nodes` or `everyone-allowed`; the others take a number.
     ///
     /// # Errors
     ///
@@ -184,6 +225,12 @@ impl Settings {
             }
             "peer_site_questions_per_minute" => {
                 changed.peer_site_questions_per_minute = number(name, value)?;
+            }
+            "sealed_keys" => changed.sealed_keys = switch(name, value)?,
+            "hosting_sealed" => {
+                changed.hosting_sealed = HostingSealed::from_text(value).ok_or_else(|| {
+                    invalid("hosting_sealed takes nobody, own-nodes or everyone-allowed")
+                })?;
             }
             _ => {
                 return Err(invalid(&format!(
@@ -316,6 +363,8 @@ mod tests {
         assert!(!settings.hosting_enabled);
         assert_eq!(settings.hosting_quota_bytes, 0);
         assert_eq!(settings.hosting_quota_per_peer_bytes, 0);
+        assert!(!settings.sealed_keys);
+        assert_eq!(settings.hosting_sealed, HostingSealed::OwnNodes);
         assert_eq!(settings.validate(), Ok(()));
         // And the same for a file that says nothing.
         let read = Settings::from_json("{\"schema_version\":1}");
@@ -342,6 +391,8 @@ mod tests {
             ("peer_streams_per_protocol", "5"),
             ("peer_blob_bytes_per_hour", "6"),
             ("peer_site_questions_per_minute", "7"),
+            ("sealed_keys", "true"),
+            ("hosting_sealed", "everyone-allowed"),
         ] {
             settings.set(name, value).expect("set");
         }
@@ -362,6 +413,8 @@ mod tests {
             peer_streams_per_protocol: 5,
             peer_blob_bytes_per_hour: 6,
             peer_site_questions_per_minute: 7,
+            sealed_keys: true,
+            hosting_sealed: HostingSealed::EveryoneAllowed,
         };
         assert_eq!(settings, expected);
         settings.set("relays", "").expect("set");
@@ -400,6 +453,8 @@ mod tests {
             ("peer_streams_per_protocol", "0"),
             ("peer_blob_bytes_per_hour", "0"),
             ("peer_site_questions_per_minute", "0"),
+            ("sealed_keys", "yes"),
+            ("hosting_sealed", "everyone"),
             ("other", "true"),
         ] {
             let error = settings.set(name, value).expect_err("refused");

@@ -18,6 +18,9 @@
 //! the key of a site must not be a key to the disks of its readers. Such a
 //! copy stays until its person gives it up, and no later version takes its
 //! place unless that person asks for one.
+//!
+//! A sealed site goes the same ways, as ciphertext. What concerns its keys is in
+//! the private module `sealed` below this one.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -41,6 +44,9 @@ use crate::identity::NodeId;
 use crate::record::Ability;
 use crate::site::{SiteId, SiteRecord, SiteWithdrawal, Standing};
 use crate::wire::{Protocol, decode_body};
+use sealed::{KeyLine, takes_sealed};
+
+mod sealed;
 
 /// How often a connected node is asked for newer versions, in milliseconds.
 const REFRESH_MS: u64 = 60 * 60 * 1000;
@@ -156,6 +162,8 @@ struct Line {
     audit: Option<Audit>,
     /// The site the other node has offered and waits to hear about.
     offered: Option<SiteId>,
+    /// The keys of sealed sites.
+    keys: KeyLine,
 }
 
 /// What the pins reach, kept so that it is not read for every question.
@@ -181,6 +189,11 @@ pub(super) struct Work {
     /// Something is not needed any more. It is deleted at the next tick, when
     /// the shell has written the new pins to the disk.
     garbage: bool,
+    /// The sealed sites the person was told of, and which node offered them.
+    told_of: BTreeSet<(SiteId, NodeId)>,
+    /// The newest version of a site, if it does not open with its key. It is
+    /// not fetched again.
+    broken: BTreeMap<SiteId, ContentId>,
 }
 
 fn unexpected(detail: &str) -> NetworkError {
@@ -203,14 +216,11 @@ impl Node {
     /// `None` if none were ever asked for. `now` is in Unix seconds.
     pub fn replication(&self, site: &SiteId, now: u64) -> Option<ReplicationReport> {
         let status = self.state.replication.get(site)?;
-        let root = self
-            .state
-            .sites
-            .current(site)
-            .map(|(record, _)| record.root);
-        let own_copy = root.is_some_and(|root| {
-            self.state.pins.holds(site, &root)
-                && Walk::of(&*self.store, &root)
+        let record = self.state.sites.current(site).map(|(record, _)| record);
+        let root = record.map(|record| record.root);
+        let own_copy = record.is_some_and(|record| {
+            self.state.pins.holds(site, &record.root)
+                && Walk::of_version(&*self.store, record)
                     .is_ok_and(|walk| walk.first_missing(&*self.store).is_none())
         });
         Some(ReplicationReport {
@@ -250,7 +260,8 @@ impl Node {
                 format!("version {} is not the newest", record.seq),
             ));
         }
-        let walk = Walk::of(&*self.store, &record.root)?;
+        self.check_publishable(&record)?;
+        let walk = Walk::of_version(&*self.store, &record)?;
         if let Some(missing) = walk.first_missing(&*self.store) {
             return Err(NetworkError::new(
                 NetworkCode::BlobMissing,
@@ -259,7 +270,8 @@ impl Node {
         }
         self.state.sites.insert(envelope, now)?;
         let site = record.site;
-        self.keep(PinReason::Published { site }, record.root, now, out);
+        self.sealed_published(&record, out);
+        self.keep(PinReason::Published { site }, &record, now, out);
         self.announce(&site, None);
         self.pump_lines(now_ms, out);
         Ok(())
@@ -308,6 +320,7 @@ impl Node {
         }
         // An earlier request for the same site is replaced; what it has
         // fetched is in the store.
+        self.work.broken.remove(&site);
         self.work
             .fetches
             .insert((site, Purpose::Own), Fetch::new(from, now_ms));
@@ -350,6 +363,7 @@ impl Node {
             ));
         }
         self.pins_changed(out);
+        self.prune_keys(&site, out);
         out.push(Action::Notify(Notice::SiteUnpinned { site }));
         Ok(())
     }
@@ -397,7 +411,9 @@ impl Node {
         now_ms: u64,
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
+        let read_sealed = self.state.trust.reads_sealed(&peer);
         self.state.trust.change(&peer, abilities, domain)?;
+        self.trust_changed(&peer, read_sealed, false, out);
         out.push(Action::Persist(StateFile::Trust));
         self.drop_unentitled(now_ms, out);
         let sites: Vec<SiteId> = self
@@ -419,17 +435,19 @@ impl Node {
     fn keep(
         &mut self,
         reason: PinReason,
-        root: ContentId,
+        record: &SiteRecord,
         now: u64,
         out: &mut Vec<Action>,
     ) -> Option<ContentId> {
         let before = self.state.pins.get(&reason).map(|pin| pin.root);
         self.state.pins.replace(Pin {
-            root,
+            root: record.root,
             reason,
             since: now,
+            sealed: record.sealed.is_some(),
         });
         self.pins_changed(out);
+        self.prune_keys(&record.site, out);
         before
     }
 
@@ -485,26 +503,35 @@ impl Node {
     }
 
     /// Gives up what is kept for nodes that have no right to it any more:
-    /// hosting was switched off, or the node lost its ability.
+    /// hosting was switched off, or that of sealed sites for that node, or the
+    /// node lost its ability.
     pub(super) fn drop_unentitled(&mut self, now_ms: u64, out: &mut Vec<Action>) {
         let now = now_ms / 1000;
         let enabled = self.state.settings.hosting_enabled;
         let trust = &self.state.trust;
-        let entitled =
-            |peer: &NodeId| -> bool { enabled && trust.allows(peer, Ability::BlobStore, now) };
+        let settings = &self.state.settings;
+        let entitled = |peer: &NodeId, sealed: bool| -> bool {
+            enabled
+                && trust.allows(peer, Ability::BlobStore, now)
+                && (!sealed || takes_sealed(settings, trust, peer))
+        };
         let dropped = self.state.pins.drop_where(|pin| match &pin.reason {
-            PinReason::Hosted { for_peer, .. } => !entitled(for_peer),
+            PinReason::Hosted { for_peer, .. } => !entitled(for_peer, pin.sealed),
             PinReason::Published { .. } | PinReason::Fetched { .. } => false,
         });
         let ended: Vec<Key> = self
             .work
             .fetches
-            .keys()
-            .copied()
-            .filter(|(_, purpose)| match purpose {
-                Purpose::Host(peer) => !entitled(peer),
+            .iter()
+            .filter(|((_, purpose), fetch)| match purpose {
+                Purpose::Host(peer) => {
+                    let target = fetch.target.as_ref();
+                    let sealed = target.is_some_and(|target| target.record.sealed.is_some());
+                    !entitled(peer, sealed)
+                }
                 Purpose::Own => false,
             })
+            .map(|(key, _)| *key)
             .collect();
         if dropped {
             self.pins_changed(out);
@@ -589,7 +616,12 @@ impl Node {
 
     /// The connection to a node ended.
     pub(super) fn line_closed(&mut self, peer: &NodeId, now_ms: u64) {
-        for protocol in [Protocol::Site, Protocol::Blob, Protocol::Host] {
+        for protocol in [
+            Protocol::Site,
+            Protocol::Blob,
+            Protocol::Host,
+            Protocol::Key,
+        ] {
             self.line_broken(peer, protocol, now_ms);
         }
         self.work.lines.remove(peer);
@@ -627,6 +659,7 @@ impl Node {
                     }
                 }
             }
+            Protocol::Key => line.keys.broken(now_ms),
             Protocol::Pair
             | Protocol::Message
             | Protocol::Ping
@@ -645,6 +678,7 @@ impl Node {
         for nodes in self.work.interested.values_mut() {
             nodes.remove(peer);
         }
+        self.work.told_of.retain(|(_, node)| node != peer);
         if self.state.replication.forget_node(peer) {
             out.push(Action::Persist(StateFile::Replication));
         }
@@ -661,6 +695,7 @@ impl Node {
     pub(super) fn sites_tick(&mut self, random: &[u8; 32], now_ms: u64, out: &mut Vec<Action>) {
         self.delete_garbage(out);
         self.drop_unentitled(now_ms, out);
+        self.drop_foreign_keys(out);
         self.end_silent_streams(now_ms, out);
         self.tend_fetches(now_ms, out);
         let sites: Vec<SiteId> = self
@@ -689,6 +724,7 @@ impl Node {
                 |since_ms: u64, patience_ms: u64| now_ms.saturating_sub(since_ms) >= patience_ms;
             let no_blob =
                 !line.blob_waiting.is_empty() && late(line.blob_since_ms, BLOB_PATIENCE_MS);
+            let no_key = line.keys.is_silent(now_ms);
             let no_copy = line
                 .offer
                 .as_ref()
@@ -697,6 +733,9 @@ impl Node {
                 .audit
                 .as_ref()
                 .is_some_and(|audit| late(audit.since_ms, AUDIT_PATIENCE * 1000));
+            if no_key {
+                self.end_own_stream(&peer, Protocol::Key, now_ms, out);
+            }
             if no_blob {
                 self.end_own_stream(&peer, Protocol::Blob, now_ms, out);
             }
@@ -793,7 +832,13 @@ impl Node {
         }
         let may_open = now_ms >= session.reopen_ms;
         self.refresh(&peer, now_ms);
-        for protocol in [Protocol::Site, Protocol::Blob, Protocol::Host] {
+        self.refresh_keys(&peer, now_ms);
+        for protocol in [
+            Protocol::Site,
+            Protocol::Blob,
+            Protocol::Host,
+            Protocol::Key,
+        ] {
             if !self.has_questions(&peer, protocol) {
                 continue;
             }
@@ -824,6 +869,7 @@ impl Node {
                 line.offer.as_ref().is_some_and(|offer| !offer.sent)
                     || line.audit.as_ref().is_some_and(|audit| !audit.sent)
             }
+            Protocol::Key => !line.keys.queue.is_empty(),
             Protocol::Pair
             | Protocol::Message
             | Protocol::Ping
@@ -896,6 +942,7 @@ impl Node {
                     }
                 }
             }
+            Protocol::Key => line.keys.send_all(stream, now_ms, out),
             Protocol::Pair
             | Protocol::Message
             | Protocol::Ping
@@ -1097,7 +1144,8 @@ impl Node {
             .get(&PinReason::Fetched { site })
             .is_some_and(|pin| !self.state.sites.is_withdrawn(&site, &pin.root));
         let newer = standing == Standing::Newer;
-        if self.work.fetches.contains_key(&own) || (fetched && newer) {
+        let broken = self.work.broken.get(&site) == Some(&record.root);
+        if self.work.fetches.contains_key(&own) || (fetched && newer && !broken) {
             self.aim(own, (&record, envelope), &[from], None, now_ms, out)?;
         }
         if newer {
@@ -1212,7 +1260,7 @@ impl Node {
             Purpose::Own => BTreeSet::new(),
             Purpose::Host(peer) => self.state.pins.walk_hosted(&*self.store, &peer)?.ids,
         };
-        let begun = Download::new(record.root, limit, held, &*self.store, now_ms);
+        let begun = Download::of_version(record, limit, held, &*self.store, now_ms);
         let mut download = match begun {
             Ok(download) => download,
             Err(error) => {
@@ -1270,25 +1318,33 @@ impl Node {
             return;
         };
         let now = now_ms / 1000;
+        if key.1 == Purpose::Own
+            && let Err(error) = self.check_opens(&target.record)
+        {
+            self.not_opened(key, &target.record, error.code, out);
+            return;
+        }
         if let Err(error) = self.state.sites.insert(&target.envelope, now) {
             self.give_up(key, error.code, out);
             return;
         }
+        let record = target.record;
         let SiteRecord {
             site, seq, root, ..
-        } = target.record;
+        } = record;
         match key.1 {
             Purpose::Own => {
-                let before = self.keep(PinReason::Fetched { site }, root, now, out);
+                let before = self.keep(PinReason::Fetched { site }, &record, now, out);
                 let notice = if before.is_some_and(|before| before != root) {
                     Notice::SiteUpdated { site, seq, root }
                 } else {
                     Notice::SiteFetched { site, seq, root }
                 };
                 out.push(Action::Notify(notice));
+                self.report_missing_key(&record, out);
             }
             Purpose::Host(for_peer) => {
-                self.keep(PinReason::Hosted { site, for_peer }, root, now, out);
+                self.keep(PinReason::Hosted { site, for_peer }, &record, now, out);
                 out.push(Action::Notify(Notice::SiteHosted {
                     site,
                     seq,
@@ -1298,6 +1354,29 @@ impl Node {
             }
         }
         self.announce(&site, None);
+    }
+
+    /// A sealed version is here and does not open with its key, which is the
+    /// fault of its publisher. The version before it stays as it is.
+    fn not_opened(
+        &mut self,
+        key: Key,
+        record: &SiteRecord,
+        code: NetworkCode,
+        out: &mut Vec<Action>,
+    ) {
+        let site = record.site;
+        self.work.broken.insert(site, record.root);
+        self.work.garbage = true;
+        if self.state.pins.get(&PinReason::Fetched { site }).is_some() {
+            out.push(Action::Notify(Notice::SealedUnreadable {
+                site,
+                seq: record.seq,
+                code,
+            }));
+        } else {
+            self.give_up(key, code, out);
+        }
     }
 
     /// Ends a fetch without a result.
@@ -1363,6 +1442,7 @@ impl Node {
             goes && pin.reason.site() == site && left != Some(pin.root)
         });
         self.pins_changed(out);
+        self.prune_keys(&site, out);
         let ended: Vec<Key> = self
             .work
             .fetches
@@ -1743,6 +1823,13 @@ impl Node {
                 format!("nothing is kept for node {peer}"),
             ));
         }
+        let settings = &self.state.settings;
+        if record.sealed.is_some() && !takes_sealed(settings, &self.state.trust, peer) {
+            return Err(NetworkError::new(
+                NetworkCode::SealHostingOff,
+                format!("no sealed site is kept for node {peer}"),
+            ));
+        }
         if self.compare(record, envelope, now)? == Standing::Older {
             return Err(NetworkError::new(
                 NetworkCode::SiteRecordOld,
@@ -1825,14 +1912,10 @@ impl Node {
         let Some(envelope) = self.held_version(site) else {
             return Ok(());
         };
-        let Some(root) = self
-            .state
-            .sites
-            .current(site)
-            .map(|(record, _)| record.root)
-        else {
+        let Some((record, _)) = self.state.sites.current(site) else {
             return Ok(());
         };
+        let root = record.root;
         let domains = self.domains();
         let Some(status) = self.state.replication.get(site) else {
             return Ok(());
@@ -1870,7 +1953,7 @@ impl Node {
         if offers.is_empty() && audits.is_empty() {
             return Ok(());
         }
-        let walk = Walk::of(&*self.store, &root)?;
+        let walk = Walk::of_version(&*self.store, record)?;
         let bytes = walk.size(&*self.store);
         // Read once, and only if somebody is audited.
         let mut sizes: BTreeMap<ContentId, u64> = BTreeMap::new();

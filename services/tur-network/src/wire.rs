@@ -49,6 +49,8 @@ string_enum! {
         Host => "tur/host/1",
         /// Tells the other nodes of the same person which node was revoked.
         Revoke => "tur/revoke/1",
+        /// Read keys of sealed sites.
+        Key => "tur/key/1",
     }
 }
 
@@ -75,6 +77,9 @@ pub const PROTOCOL_HOST: &str = Protocol::Host.as_str();
 
 /// The name of the protocol for revocations.
 pub const PROTOCOL_REVOKE: &str = Protocol::Revoke.as_str();
+
+/// The name of the protocol for read keys.
+pub const PROTOCOL_KEY: &str = Protocol::Key.as_str();
 
 /// The first frame of a stream, from the node that opens it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +383,7 @@ mod tests {
         assert_eq!(PROTOCOL_PING, "tur/ping/1");
         assert_eq!(PROTOCOL_ADDRESS, "tur/addr/1");
         assert_eq!(PROTOCOL_REVOKE, "tur/revoke/1");
+        assert_eq!(PROTOCOL_KEY, "tur/key/1");
         assert_eq!(Protocol::from_text("tur/msg/2"), None);
     }
 }

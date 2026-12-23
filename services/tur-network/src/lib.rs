@@ -32,6 +32,9 @@
 //! * [`site`]: sites, their keys, signed versions, withdrawals and names.
 //! * [`package`]: a whole site in a directory, to carry on any medium.
 //! * [`exchange`]: what nodes say to each other about blobs and sites.
+//! * [`seal`]: the cryptography of sealed sites. An experiment.
+//! * [`sealed`]: sites that their hosts cannot read. An experiment.
+//! * [`sealkeys`]: the read keys of sealed sites, and who is given them.
 //! * [`fetch`]: fetching a site from whoever has it.
 //! * [`hosting`]: copies on other nodes, and how many hosts answer for theirs.
 //! * [`settings`]: the settings, all of which start switched off.
@@ -122,6 +125,9 @@ pub mod package;
 pub mod pairing;
 pub mod record;
 pub mod revocation;
+pub mod seal;
+pub mod sealed;
+pub mod sealkeys;
 pub mod settings;
 pub mod site;
 pub mod trust;
@@ -133,7 +139,7 @@ mod testing;
 pub use codes::{CodeEntry, NetworkCode, NetworkError, Severity};
 pub use content::ContentId;
 pub use identity::{NodeId, NodeSecret};
-pub use node::{Action, Command, Event, Node, NodeState, Notice, StateFile};
+pub use node::{Action, Command, Event, Node, NodeState, Notice, SealedCommand, StateFile};
 pub use site::{SiteId, SiteSecret};
 
 /// Version of the JSON documents this crate writes.

@@ -37,10 +37,10 @@
           "enum": ["own-node", "peer"]
         },
         "abilities": {
-          "description": "What the node may do. Everything needs connect. blob-fetch: fetch what is kept here. blob-store: have sites kept here, within the hosting settings. sync and compute-run are reserved: not implemented.",
+          "description": "What the node may do. Everything needs connect. blob-fetch: fetch what is kept here. blob-store: have sites kept here, within the hosting settings. sync and compute-run are reserved: not implemented. seal-keys: be given the read keys of the sealed sites published here; it counts for an own-node only.",
           "type": "array",
           "items": {
-            "enum": ["connect", "message", "blob-fetch", "blob-store", "sync", "compute-run"]
+            "enum": ["connect", "message", "blob-fetch", "blob-store", "sync", "compute-run", "seal-keys"]
           }
         },
         "added_at": {

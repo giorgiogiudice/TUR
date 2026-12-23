@@ -16,6 +16,12 @@
 //! It is a request that honest nodes follow, and nothing more: nobody can make
 //! another computer delete what it has copied.
 //!
+//! # Sealed sites
+//!
+//! The record of a site that only its readers can read has a [`SealedPart`],
+//! and its root is that of [`crate::sealed`]. A site is sealed from its first
+//! version or never, and every check of a chain here enforces that.
+//!
 //! # Names
 //!
 //! A site identifier is not readable. A person can give a site a **petname**
@@ -40,6 +46,7 @@ use crate::content::{
     CHUNK_SIZE, ContentId, FileManifest, MAX_FILE_CHUNKS, MAX_FILE_SIZE, TreeEntry, TreeManifest,
     media_type_for, validate_path,
 };
+use crate::encoding::hex_decode_array;
 use crate::envelope::Envelope;
 use crate::files::{check_header, from_document, to_document};
 use crate::keys::{KeyKind, PublicKey, SigningKey, load_key, write_new_key};
@@ -53,6 +60,9 @@ pub const SITE_KEY_KIND: &str = "tur-network-site-key";
 
 /// The `kind` of the file that holds the site book.
 pub const SITES_KIND: &str = "tur-network-sites";
+
+/// The version of the construction of sealed sites.
+pub const SEALED_VERSION: u32 = 1;
 
 /// The longest title, in characters.
 pub const MAX_TITLE: usize = 80;
@@ -219,6 +229,37 @@ fn check_time(at: u64, now: u64) -> Result<(), NetworkError> {
     Ok(())
 }
 
+/// What the record of a sealed site says beside the usual.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedPart {
+    /// The version of the construction, [`SEALED_VERSION`].
+    pub v: u32,
+    /// Which read key the version is for, from 1. It never goes back.
+    pub epoch: u64,
+    /// What that key must give ([`crate::seal::ReadKey::commitment`]), as 64
+    /// hexadecimal digits.
+    pub commit: String,
+}
+
+impl SealedPart {
+    fn is_usable(&self) -> bool {
+        self.v == SEALED_VERSION
+            && self.epoch >= 1
+            && hex_decode_array::<32>(&self.commit).is_some()
+    }
+}
+
+/// A property that is there has a value. Without this, `null` would be a second
+/// way to write that it is not there.
+fn not_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// One version of a site. Signed by the site itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,13 +271,22 @@ pub struct SiteRecord {
     pub seq: u64,
     /// When it was published, in Unix seconds, by the publisher's clock.
     pub published_at: u64,
-    /// The tree manifest of the version.
+    /// The tree manifest of the version, or the [`crate::sealed::SealedRoot`]
+    /// if the site is sealed.
     pub root: ContentId,
     /// A title for people: at most [`MAX_TITLE`] characters, none of them a
-    /// control character.
+    /// control character. Empty for a sealed site, whose title is sealed too.
     pub title: String,
     /// The [`Envelope::id`] of the record before this one. None for the first.
     pub previous: Option<ContentId>,
+    /// There for a sealed site only. The record of an open site has exactly the
+    /// bytes it would have if there were no sealed ones.
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sealed: Option<SealedPart>,
 }
 
 impl SiteRecord {
@@ -250,7 +300,8 @@ impl SiteRecord {
     /// Those of [`Envelope::open`]; [`NetworkCode::SiteRecordInvalid`] if
     /// another key signed it, the number is zero, the title is not usable, or
     /// a first record names one before it or a later one does not;
-    /// [`NetworkCode::SiteRecordFuture`].
+    /// [`NetworkCode::SealFormInvalid`] if its sealed part is not usable or it
+    /// has a title as well; [`NetworkCode::SiteRecordFuture`].
     pub fn open(envelope: &Envelope, now: u64) -> Result<SiteRecord, NetworkError> {
         let (signer, record) = envelope.open_site::<SiteRecord>(SiteRecord::KIND)?;
         if signer != record.site {
@@ -264,6 +315,14 @@ impl SiteRecord {
         }
         if clean_title(&record.title) != record.title {
             return Err(invalid("the title is too long or has control characters"));
+        }
+        if let Some(sealed) = &record.sealed
+            && !(sealed.is_usable() && record.title.is_empty())
+        {
+            return Err(NetworkError::new(
+                NetworkCode::SealFormInvalid,
+                "the sealed part of the record is not usable, or there is an open title",
+            ));
         }
         check_time(record.published_at, now)?;
         Ok(record)
@@ -323,6 +382,29 @@ impl SiteWithdrawal {
     }
 }
 
+/// Checks that a later record of a site keeps to what an earlier one says about
+/// sealing. There may be others between them.
+fn check_sealing(earlier: &SiteRecord, later: &SiteRecord) -> Result<(), NetworkError> {
+    let fault = match (&earlier.sealed, &later.sealed) {
+        (None, None) => return Ok(()),
+        (None, Some(_)) => "is sealed, and an earlier one is open",
+        (Some(_), None) => "is open, and an earlier one is sealed",
+        (Some(before), Some(after)) if after.epoch < before.epoch => {
+            "has a lower epoch than an earlier one"
+        }
+        (Some(before), Some(after))
+            if (after.epoch == before.epoch) != (after.commit == before.commit) =>
+        {
+            "does not have one key for each epoch"
+        }
+        (Some(_), Some(_)) => return Ok(()),
+    };
+    Err(NetworkError::new(
+        NetworkCode::SealHistoryInvalid,
+        format!("version {} of {} {fault}", later.seq, later.site),
+    ))
+}
+
 /// Verifies that some records, oldest first, are versions of one site that
 /// follow each other without a gap, and returns them.
 ///
@@ -332,7 +414,9 @@ impl SiteWithdrawal {
 /// # Errors
 ///
 /// Those of [`SiteRecord::open`]; [`NetworkCode::SiteChainBroken`] if one does
-/// not continue the one before it.
+/// not continue the one before it; [`NetworkCode::SealHistoryInvalid`] if one
+/// is sealed and the one before it is not, or the reverse, or an epoch goes
+/// back.
 pub fn verify_chain(chain: &[Envelope], now: u64) -> Result<Vec<SiteRecord>, NetworkError> {
     let mut records: Vec<SiteRecord> = Vec::with_capacity(chain.len());
     let mut before: Option<&Envelope> = None;
@@ -342,6 +426,9 @@ pub fn verify_chain(chain: &[Envelope], now: u64) -> Result<Vec<SiteRecord>, Net
             && (last.site != record.site || !record.follows(last, last_envelope))
         {
             return Err(chain_broken(&record));
+        }
+        if let Some(last) = records.last() {
+            check_sealing(last, &record)?;
         }
         records.push(record);
         before = Some(envelope);
@@ -464,6 +551,27 @@ impl SiteBook {
             .filter(|(record, _)| record.seq > withdrawn)
     }
 
+    /// The record of the version with this root, if it is held.
+    pub fn version(&self, site: &SiteId, root: &ContentId) -> Option<&SiteRecord> {
+        let mut newest_first = self.sites.get(site)?.chain.iter().rev();
+        newest_first
+            .find(|(record, _)| record.root == *root)
+            .map(|(record, _)| record)
+    }
+
+    /// The newest record of a sealed site for this epoch, unless it was
+    /// withdrawn.
+    pub fn of_epoch(&self, site: &SiteId, epoch: u64) -> Option<(&SiteRecord, &Envelope)> {
+        let withdrawn = self.withdrawn_up_to(site);
+        let mut newest_first = self.sites.get(site)?.chain.iter().rev();
+        newest_first
+            .find(|(record, _)| {
+                let sealed = record.sealed.as_ref();
+                record.seq > withdrawn && sealed.is_some_and(|sealed| sealed.epoch == epoch)
+            })
+            .map(|(record, envelope)| (record, envelope))
+    }
+
     /// The records that are held of a site, oldest first. Each continues the
     /// one before it.
     pub fn history(&self, site: &SiteId) -> Vec<Envelope> {
@@ -520,6 +628,9 @@ impl SiteBook {
     ///   number is held. The one that came first counts.
     /// * [`NetworkCode::SiteChainBroken`] if it has the next number and names
     ///   another record before it than the one that is held.
+    /// * [`NetworkCode::SealHistoryInvalid`] if it is sealed and what is held
+    ///   is not, or the reverse, or the epoch goes back, also if there are
+    ///   numbers between the two.
     pub fn check(
         &self,
         envelope: &Envelope,
@@ -552,10 +663,12 @@ impl SiteBook {
             if next && !record.follows(newest, newest_envelope) {
                 return Err(chain_broken(&record));
             }
+            check_sealing(newest, &record)?;
             Standing::Newer
         } else if record.seq == newest.seq {
             Standing::Newest
         } else {
+            check_sealing(&record, newest)?;
             Standing::Older
         };
         Ok((record, standing))
@@ -852,18 +965,73 @@ impl TreeBuilder {
 }
 
 /// Fills the buffer with the next chunk; a shorter one, or none, at the end.
-fn read_chunk(source: &mut dyn Read, buffer: &mut Vec<u8>) -> io::Result<()> {
+pub(crate) fn read_chunk(source: &mut dyn Read, buffer: &mut Vec<u8>) -> io::Result<()> {
     buffer.clear();
     source.take(CHUNK_SIZE as u64).read_to_end(buffer)?;
     Ok(())
 }
 
-/// Signs the next version of a site, whose files are stored already.
+/// The number of the version after this record, and the record.
+///
+/// # Errors
+///
+/// Those of [`SiteRecord::open`]; [`NetworkCode::SiteRecordInvalid`] if it is a
+/// record of another site.
+pub(crate) fn next_number(
+    site: &SiteId,
+    previous: Option<&Envelope>,
+) -> Result<(u64, Option<SiteRecord>), NetworkError> {
+    let Some(envelope) = previous else {
+        return Ok((1, None));
+    };
+    // Its own record; the clock may have been set back since.
+    let record = SiteRecord::open(envelope, u64::MAX)?;
+    if record.site != *site {
+        return Err(invalid("the previous record is one of another site"));
+    }
+    let seq = record
+        .seq
+        .checked_add(1)
+        .ok_or_else(|| invalid("there is no number after the last one"))?;
+    Ok((seq, Some(record)))
+}
+
+/// Signs the next version of a site, open or sealed. It is never signed if it
+/// does not keep to what the previous record says about sealing.
+pub(crate) fn sign_record(
+    secret: &SiteSecret,
+    previous: Option<&Envelope>,
+    root: ContentId,
+    title: &str,
+    sealed: Option<SealedPart>,
+    now: u64,
+) -> Result<(Envelope, SiteRecord), NetworkError> {
+    let site = secret.site_id();
+    let (seq, before) = next_number(&site, previous)?;
+    let record = SiteRecord {
+        site,
+        seq,
+        published_at: now,
+        root,
+        title: clean_title(title),
+        previous: previous.map(Envelope::id),
+        sealed,
+    };
+    if let Some(before) = &before {
+        check_sealing(before, &record)?;
+    }
+    let envelope = Envelope::seal_site(secret, SiteRecord::KIND, &record)?;
+    Ok((envelope, record))
+}
+
+/// Signs the next version of an open site, whose files are stored already.
+/// [`crate::sealed::sign_sealed_version`] is the one for a sealed site.
 ///
 /// # Errors
 ///
 /// Those of [`SiteRecord::open`] for the previous record;
-/// [`NetworkCode::SiteRecordInvalid`] if it is one of another site.
+/// [`NetworkCode::SiteRecordInvalid`] if it is one of another site;
+/// [`NetworkCode::SealHistoryInvalid`] if the site is sealed.
 pub fn sign_version(
     secret: &SiteSecret,
     previous: Option<&Envelope>,
@@ -871,36 +1039,11 @@ pub fn sign_version(
     title: &str,
     now: u64,
 ) -> Result<(Envelope, SiteRecord), NetworkError> {
-    let site = secret.site_id();
-    let (seq, previous_id) = match previous {
-        Some(envelope) => {
-            // Its own record; the clock may have been set back since.
-            let record = SiteRecord::open(envelope, u64::MAX)?;
-            if record.site != site {
-                return Err(invalid("the previous record is one of another site"));
-            }
-            let seq = record
-                .seq
-                .checked_add(1)
-                .ok_or_else(|| invalid("there is no number after the last one"))?;
-            (seq, Some(envelope.id()))
-        }
-        None => (1, None),
-    };
-    let record = SiteRecord {
-        site,
-        seq,
-        published_at: now,
-        root,
-        title: clean_title(title),
-        previous: previous_id,
-    };
-    let envelope = Envelope::seal_site(secret, SiteRecord::KIND, &record)?;
-    Ok((envelope, record))
+    sign_record(secret, previous, root, title, None, now)
 }
 
-/// Publishes a version of a site: stores every file as chunks and manifests
-/// and signs the record. The store then holds everything, and nothing is
+/// Publishes a version of an open site: stores every file as chunks and
+/// manifests and signs the record. The store then holds everything, and nothing is
 /// pinned yet.
 ///
 /// # Errors
@@ -1000,6 +1143,7 @@ mod tests {
             root: root("x"),
             title: "é".repeat(MAX_TITLE),
             previous: None,
+            sealed: None,
         };
         assert_eq!(SiteRecord::open(&sealed(1, &good), NOW), Ok(good.clone()));
         // Signed by another key.
@@ -1025,6 +1169,190 @@ mod tests {
         let withdrawal = SiteWithdrawal::sign(&site_secret(1), 1, NOW).expect("signed");
         let result = SiteRecord::open(&withdrawal, NOW);
         assert_eq!(code(result), NetworkCode::EnvelopeKind);
+    }
+
+    /// What the record of a sealed version says, with a commitment made of this
+    /// digit.
+    fn part(epoch: u64, digit: &str) -> SealedPart {
+        SealedPart {
+            v: SEALED_VERSION,
+            epoch,
+            commit: digit.repeat(64),
+        }
+    }
+
+    /// Signs a sealed version after this one.
+    fn sign_part(
+        previous: Option<&Envelope>,
+        part: Option<SealedPart>,
+    ) -> Result<Envelope, NetworkError> {
+        let signed = sign_record(&site_secret(1), previous, root("x"), "", part, NOW);
+        signed.map(|(envelope, _)| envelope)
+    }
+
+    /// Signs what no tool of ours would sign.
+    fn forge(seq: u64, previous: &Envelope, part: Option<SealedPart>) -> Envelope {
+        let record = SiteRecord {
+            site: site_secret(1).site_id(),
+            seq,
+            published_at: NOW,
+            root: root("x"),
+            title: String::new(),
+            previous: Some(previous.id()),
+            sealed: part,
+        };
+        sealed(1, &record)
+    }
+
+    #[test]
+    fn the_record_of_an_open_site_has_the_bytes_it_always_had() {
+        let site = site_secret(1).site_id();
+        let id = root("x");
+        let record = sign_version(&site_secret(1), None, id, "a title", NOW);
+        let (envelope, record) = record.expect("signed");
+        let text = format!(
+            "{{\"site\":\"{site}\",\"seq\":1,\"published_at\":{NOW},\"root\":\"{id}\",\
+             \"title\":\"a title\",\"previous\":null}}"
+        );
+        assert_eq!(serde_json::to_string(&record).expect("written"), text);
+        // The same bytes are what was signed.
+        let json = serde_json::to_string(&envelope).expect("written");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+        assert_eq!(value["payload"], text.as_str());
+        // There is one way only to say that a site is open.
+        let null = text.replace("null}", "null,\"sealed\":null}");
+        assert!(serde_json::from_str::<SiteRecord>(&text).is_ok());
+        assert!(serde_json::from_str::<SiteRecord>(&null).is_err());
+    }
+
+    /// The record as it was before there were sealed sites.
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct OldRecord {
+        site: SiteId,
+        seq: u64,
+        published_at: u64,
+        root: ContentId,
+        title: String,
+        previous: Option<ContentId>,
+    }
+
+    #[test]
+    fn an_old_node_refuses_a_sealed_record_and_reads_an_open_one() {
+        let open = sign_part(None, None).expect("signed");
+        assert!(open.open_site::<OldRecord>(SiteRecord::KIND).is_ok());
+        let sealed = sign_part(None, Some(part(1, "a"))).expect("signed");
+        let result = sealed.open_site::<OldRecord>(SiteRecord::KIND);
+        assert_eq!(code(result), NetworkCode::EnvelopeInvalid);
+    }
+
+    #[test]
+    fn the_sealed_part_of_a_record_is_checked() {
+        let good = sign_part(None, Some(part(1, "a"))).expect("signed");
+        let record = SiteRecord::open(&good, NOW).expect("opened");
+        assert_eq!(record.sealed, Some(part(1, "a")));
+        for change in 0..5 {
+            let mut record = record.clone();
+            let mut part = part(1, "a");
+            match change {
+                0 => part.v = 2,
+                1 => part.epoch = 0,
+                2 => part.commit = "A".repeat(64),
+                3 => part.commit.push('a'),
+                _ => record.title = "open".to_owned(),
+            }
+            record.sealed = Some(part);
+            let result = SiteRecord::open(&sealed(1, &record), NOW);
+            assert_eq!(code(result), NetworkCode::SealFormInvalid, "{change}");
+        }
+    }
+
+    #[test]
+    fn an_epoch_never_goes_back() {
+        let first = sign_part(None, Some(part(2, "a"))).expect("signed");
+        for (epoch, digit, allowed) in [
+            (2, "a", true),
+            (3, "b", true),
+            (9, "b", true),
+            (1, "a", false),
+            (1, "b", false),
+            (2, "b", false),
+            (3, "a", false),
+        ] {
+            let next = Some(part(epoch, digit));
+            let refused = NetworkCode::SealHistoryInvalid;
+            let signed = sign_part(Some(&first), next.clone());
+            assert_eq!(signed.is_ok(), allowed, "{epoch} {digit}");
+            // The next number, and one after a gap.
+            for seq in [2, 5] {
+                let envelope = forge(seq, &first, next.clone());
+                let mut book = SiteBook::default();
+                book.insert(&first, NOW).expect("accepted");
+                let result = book.insert(&envelope, NOW);
+                if allowed {
+                    assert_eq!(standing(result), Standing::Newer);
+                    let chain = [first.clone(), envelope];
+                    assert_eq!(verify_chain(&chain, NOW).is_ok(), seq == 2);
+                } else {
+                    assert_eq!(code(result), refused, "{epoch} {digit} {seq}");
+                    if seq == 2 {
+                        let chain = [first.clone(), envelope];
+                        assert_eq!(code(verify_chain(&chain, NOW)), refused);
+                    }
+                }
+            }
+        }
+        // An older record that contradicts the newest one is refused as well.
+        let late = forge(5, &first, Some(part(2, "a")));
+        let mut book = SiteBook::default();
+        book.insert(&late, NOW).expect("accepted");
+        let result = book.check(&forge(4, &first, Some(part(3, "b"))), NOW);
+        assert_eq!(code(result), NetworkCode::SealHistoryInvalid);
+    }
+
+    #[test]
+    fn a_sealed_site_never_becomes_open() {
+        let refused = NetworkCode::SealHistoryInvalid;
+        for (before, after) in [(Some(part(1, "a")), None), (None, Some(part(1, "a")))] {
+            let first = sign_part(None, before).expect("signed");
+            assert_eq!(code(sign_part(Some(&first), after.clone())), refused);
+            let mut book = SiteBook::default();
+            book.insert(&first, NOW).expect("accepted");
+            for seq in [2, 7] {
+                let forged = forge(seq, &first, after.clone());
+                assert_eq!(code(book.insert(&forged, NOW)), refused);
+            }
+            let chain = [first.clone(), forge(2, &first, after.clone())];
+            assert_eq!(code(verify_chain(&chain, NOW)), refused);
+            assert_eq!(book.history(&site_secret(1).site_id()), vec![first]);
+        }
+        // Also not with the function for open sites.
+        let first = sign_part(None, Some(part(1, "a"))).expect("signed");
+        let open = sign_version(&site_secret(1), Some(&first), root("x"), "", NOW);
+        assert_eq!(code(open), refused);
+    }
+
+    #[test]
+    fn a_version_is_found_by_its_epoch() {
+        let mut chain: Vec<Envelope> = Vec::new();
+        for (epoch, digit) in [(1, "a"), (1, "a"), (2, "b")] {
+            let next = sign_part(chain.last(), Some(part(epoch, digit)));
+            chain.push(next.expect("signed"));
+        }
+        let site = site_secret(1).site_id();
+        let mut book = SiteBook::default();
+        book.insert_chain(&chain, NOW).expect("accepted");
+        let number = |book: &SiteBook, epoch| book.of_epoch(&site, epoch).map(|(r, _)| r.seq);
+        assert_eq!(number(&book, 1), Some(2));
+        assert_eq!(number(&book, 2), Some(3));
+        assert_eq!(number(&book, 3), None);
+        assert_eq!(book.version(&site, &root("x")).map(|r| r.seq), Some(3));
+        assert_eq!(book.version(&site, &root("y")), None);
+        let withdrawal = SiteWithdrawal::sign(&site_secret(1), 2, NOW).expect("signed");
+        book.withdraw(&withdrawal, NOW).expect("accepted");
+        assert_eq!(number(&book, 1), None);
+        assert_eq!(number(&book, 2), Some(3));
     }
 
     #[test]

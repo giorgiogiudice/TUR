@@ -12,6 +12,15 @@
 //! A node hands out only what is reachable from one of its pins. Whoever asks
 //! verifies every blob before it stores it.
 //!
+//! # `tur/key/1`
+//!
+//! [`KeyRequest::Want`] is answered with [`KeyReply::Grant`] or
+//! [`KeyReply::None`], and [`KeyRequest::Have`] is not. A grant holds the read
+//! key of a sealed site in the clear: the connection it travels on is what
+//! protects it. **A key is in no other message, and never in an
+//! [`Envelope`]**, which anybody may pass on. It is not signed, because it is
+//! compared with the record of the site, which is.
+//!
 //! # `tur/site/1`
 //!
 //! [`SiteRequest::Latest`] and [`SiteRequest::Providers`] have an answer,
@@ -55,6 +64,7 @@ use crate::content::{ContentId, sha_256};
 use crate::encoding::hex_encode;
 use crate::envelope::Envelope;
 use crate::identity::NodeId;
+use crate::seal::ReadKey;
 use crate::site::SiteId;
 
 /// The most nodes an answer about providers may name.
@@ -181,6 +191,51 @@ pub enum HostReply {
     Missing {},
 }
 
+/// A question or statement on `tur/key/1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum KeyRequest {
+    /// The other node may ask for this key. Not answered.
+    Have {
+        /// The sealed site.
+        site: SiteId,
+        /// The epoch of the key.
+        epoch: u64,
+    },
+    /// Asks for a key.
+    Want {
+        /// The sealed site.
+        site: SiteId,
+        /// The epoch of the key.
+        epoch: u64,
+    },
+}
+
+/// An answer on `tur/key/1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum KeyReply {
+    /// The key.
+    Grant {
+        /// The sealed site.
+        site: SiteId,
+        /// The epoch of the key.
+        epoch: u64,
+        /// The read key. The debug form does not show it.
+        key: ReadKey,
+        /// A signed [`crate::site::SiteRecord`] of that site and epoch, to
+        /// compare the key with.
+        record: Envelope,
+    },
+    /// The key is not given. Why is not told.
+    None {
+        /// The sealed site.
+        site: SiteId,
+        /// The epoch of the key.
+        epoch: u64,
+    },
+}
+
 /// The proof for a blob: the SHA-256 hash of the 16 bytes of the challenge and
 /// the bytes of the blob, in hexadecimal.
 pub fn proof_digest(nonce: &[u8; 16], blob: &[u8]) -> String {
@@ -239,6 +294,40 @@ mod tests {
             &HostReply::Stored { root: id },
             &format!("{{\"type\":\"stored\",\"root\":\"{id}\"}}"),
         );
+    }
+
+    #[test]
+    fn the_messages_about_keys_have_their_form() {
+        let site = site_secret(1).site_id();
+        check(
+            &KeyRequest::Have { site, epoch: 2 },
+            &format!("{{\"type\":\"have\",\"site\":\"{site}\",\"epoch\":2}}"),
+        );
+        check(
+            &KeyRequest::Want { site, epoch: 2 },
+            &format!("{{\"type\":\"want\",\"site\":\"{site}\",\"epoch\":2}}"),
+        );
+        check(
+            &KeyReply::None { site, epoch: 2 },
+            &format!("{{\"type\":\"none\",\"site\":\"{site}\",\"epoch\":2}}"),
+        );
+        let record = Envelope::seal(&secret(1), "test", &1).expect("sealed");
+        let envelope = serde_json::to_string(&record).expect("written");
+        let grant = KeyReply::Grant {
+            site,
+            epoch: 2,
+            key: ReadKey::from_bytes([0xab; 32]),
+            record,
+        };
+        let digits = "ab".repeat(32);
+        check(
+            &grant,
+            &format!(
+                "{{\"type\":\"grant\",\"site\":\"{site}\",\"epoch\":2,\"key\":\"{digits}\",\
+                 \"record\":{envelope}}}"
+            ),
+        );
+        assert!(!format!("{grant:?}").contains(&digits));
     }
 
     #[test]

@@ -5,9 +5,13 @@
 //! They work on the state directory only. Publishing here puts a site into the
 //! store and signs it; a running node, which does not exist yet, would then
 //! make it available to others.
+//!
+//! A sealed site can be shown, printed, exported and imported here. It is
+//! published by the daemon only, because its keys have to be on the disk before
+//! anything is signed.
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
@@ -22,6 +26,9 @@ use crate::content::{ContentId, FileManifest, MAX_TREE_ENTRIES, TreeManifest, va
 use crate::files::{read_optional, write_atomic};
 use crate::node::StateFile;
 use crate::package;
+use crate::seal::ReadKey;
+use crate::sealed::SealedVersion;
+use crate::sealkeys::{SealedKeys, SealedSites};
 use crate::settings::Settings;
 use crate::site::{
     SiteBook, SiteId, SiteRecord, SiteSecret, TreeBuilder, load_site_key, sign_version,
@@ -195,11 +202,21 @@ struct ShowReport {
     seq: u64,
     root: ContentId,
     title: String,
+    /// There for a sealed site only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sealed: Option<SealedReport>,
     published_at: u64,
     withdrawn: bool,
     complete: bool,
     history: usize,
     files: Vec<ListedFile>,
+}
+
+#[derive(Serialize)]
+struct SealedReport {
+    epoch: u64,
+    /// Whether the key is here. Without it there is no title and no file.
+    readable: bool,
 }
 
 #[derive(Serialize)]
@@ -218,7 +235,9 @@ struct FileReport<'a> {
     path: &'a str,
     size: u64,
     media_type: &'a str,
-    file: ContentId,
+    /// The file manifest. A sealed site has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<ContentId>,
 }
 
 #[derive(Serialize)]
@@ -320,6 +339,30 @@ impl Local<'_> {
                 format!("the blob {id} is missing or damaged"),
             )
         })
+    }
+
+    /// The read key for a version of a sealed site, if it is here.
+    fn read_key(&self, record: &SiteRecord) -> Result<Option<ReadKey>, NetworkError> {
+        let path = self.directory.join(StateFile::SealedKeys.as_str());
+        Ok(SealedKeys::load(&path)?.for_record(record).cloned())
+    }
+
+    /// Refuses to publish a sealed site as an open one, before anything of it
+    /// is stored.
+    fn check_open(&self, site: &SiteId) -> Result<(), NetworkError> {
+        let path = self.directory.join(StateFile::SealedSites.as_str());
+        let sealed = match read_optional(&path)? {
+            Some(text) => SealedSites::from_json(&text)?.get(site).is_some(),
+            None => false,
+        };
+        let newest = self.book.newest(site);
+        if sealed || newest.is_some_and(|(record, _)| record.sealed.is_some()) {
+            return Err(NetworkError::new(
+                NetworkCode::SealHistoryInvalid,
+                format!("{site} is sealed, and only the daemon publishes sealed sites"),
+            ));
+        }
+        Ok(())
     }
 
     fn names(&self, site: &SiteId) -> Vec<String> {
@@ -456,6 +499,7 @@ fn publish(
     let now = now()?;
     let mut local = Local::load(directory)?;
     let site = local.book.resolve(site)?;
+    local.check_open(&site)?;
     let secret = site_key(directory, &site)?;
     let files = files_below(source, directory)?;
     let mut builder = TreeBuilder::default();
@@ -478,6 +522,7 @@ fn publish(
         root,
         reason: PinReason::Published { site },
         since: now,
+        sealed: false,
     });
     local.save_book()?;
     local.save_pins()?;
@@ -620,12 +665,61 @@ fn list(directory: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failure
     emit(out, &text)
 }
 
+/// What can be said of the inside of a version.
+struct Contents {
+    title: String,
+    sealed: Option<SealedReport>,
+    files: Vec<ListedFile>,
+}
+
+fn contents(local: &Local<'_>, record: &SiteRecord) -> Result<Contents, NetworkError> {
+    let Some(sealed) = &record.sealed else {
+        let tree = local.tree(record)?;
+        return Ok(Contents {
+            title: record.title.clone(),
+            sealed: None,
+            files: tree
+                .entries
+                .into_iter()
+                .map(|entry| ListedFile {
+                    path: entry.path,
+                    size: entry.size,
+                    media_type: entry.media_type,
+                })
+                .collect(),
+        });
+    };
+    let key = local.read_key(record)?;
+    let report = SealedReport {
+        epoch: sealed.epoch,
+        readable: key.is_some(),
+    };
+    let Some(key) = key else {
+        return Ok(Contents {
+            title: String::new(),
+            sealed: Some(report),
+            files: Vec::new(),
+        });
+    };
+    let version = SealedVersion::open(&local.store, record, &key)?;
+    let files = version.files().iter().map(|file| ListedFile {
+        path: file.path().to_owned(),
+        size: file.size(),
+        media_type: file.media_type().to_owned(),
+    });
+    Ok(Contents {
+        title: version.title().to_owned(),
+        sealed: Some(report),
+        files: files.collect(),
+    })
+}
+
 fn show(directory: &Path, site: &str, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
     let local = Local::load(directory)?;
     let record = local.record(site)?;
     let site = record.site;
-    let tree = local.tree(&record)?;
-    let walk = Walk::of(&local.store, &record.root)?;
+    let walk = Walk::of_version(&local.store, &record)?;
+    let contents = contents(&local, &record)?;
     let report = ShowReport {
         schema_version: SCHEMA_VERSION,
         kind: "site",
@@ -633,20 +727,13 @@ fn show(directory: &Path, site: &str, json: bool, out: &mut dyn Write) -> Result
         names: local.names(&site),
         seq: record.seq,
         root: record.root,
-        title: record.title,
+        title: contents.title,
+        sealed: contents.sealed,
         published_at: record.published_at,
         withdrawn: local.book.current(&site).is_none(),
         complete: walk.first_missing(&local.store).is_none(),
         history: local.book.history(&site).len(),
-        files: tree
-            .entries
-            .into_iter()
-            .map(|entry| ListedFile {
-                path: entry.path,
-                size: entry.size,
-                media_type: entry.media_type,
-            })
-            .collect(),
+        files: contents.files,
     };
     if json {
         return emit_json(out, &report);
@@ -661,6 +748,14 @@ fn show(directory: &Path, site: &str, json: bool, out: &mut dyn Write) -> Result
         "Site:    {}\nTitle:   {}\nVersion: {} ({standing})\nRoot:    {}\nHistory: {} versions\n",
         report.site, report.title, report.seq, report.root, report.history
     );
+    if let Some(sealed) = &report.sealed {
+        let key = if sealed.readable {
+            "its key is here"
+        } else {
+            "its key is not here, so its title and files are not known"
+        };
+        text.push_str(&format!("Sealed:  epoch {}; {key}\n", sealed.epoch));
+    }
     for file in &report.files {
         text.push_str(&format!("{:>12}  {}\n", file.size, file.path));
     }
@@ -760,12 +855,12 @@ fn cat(
 ) -> Result<(), Failure> {
     let local = Local::load(directory)?;
     let record = local.record(site)?;
+    if record.sealed.is_some() {
+        return cat_sealed(&local, &record, path, json, out);
+    }
     let tree = local.tree(&record)?;
     let Some(entry) = tree.find(path) else {
-        return Err(Failure::Coded(NetworkError::new(
-            NetworkCode::SiteFileUnknown,
-            format!("{path:?} is not in version {}", record.seq),
-        )));
+        return Err(no_file(path, &record));
     };
     if json {
         return emit_json(
@@ -777,7 +872,7 @@ fn cat(
                 path: &entry.path,
                 size: entry.size,
                 media_type: &entry.media_type,
-                file: entry.file,
+                file: Some(entry.file),
             },
         );
     }
@@ -792,6 +887,50 @@ fn cat(
         out.write_all(&bytes)
             .map_err(|error| Failure::Output(error.to_string()))?;
     }
+    Ok(())
+}
+
+fn no_file(path: &str, record: &SiteRecord) -> Failure {
+    Failure::Coded(NetworkError::new(
+        NetworkCode::SiteFileUnknown,
+        format!("{path:?} is not in version {}", record.seq),
+    ))
+}
+
+fn cat_sealed(
+    local: &Local<'_>,
+    record: &SiteRecord,
+    path: &str,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let Some(key) = local.read_key(record)? else {
+        return Err(Failure::Coded(NetworkError::new(
+            NetworkCode::SealKeyMissing,
+            format!("there is no key for version {}", record.seq),
+        )));
+    };
+    let version = SealedVersion::open(&local.store, record, &key)?;
+    let Some(file) = version.find(path) else {
+        return Err(no_file(path, record));
+    };
+    if json {
+        return emit_json(
+            out,
+            &FileReport {
+                schema_version: SCHEMA_VERSION,
+                kind: "site-file",
+                site: record.site,
+                path: file.path(),
+                size: file.size(),
+                media_type: file.media_type(),
+                file: None,
+            },
+        );
+    }
+    // As for an open site: nothing is printed of a file that is not complete.
+    version.read_file(&local.store, file, &mut io::sink())?;
+    version.read_file(&local.store, file, out)?;
     Ok(())
 }
 
