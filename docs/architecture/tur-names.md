@@ -2,12 +2,13 @@
 # TUR names: names that belong to people and can change hands
 
 > **Status, 23 December 2026: built and tested on single CI machines, used by
-> nobody.** The ledger's rules and agreement, `services/tur-names/`, pass 222 tests
-> with **simulated** witnesses (run 51245346235, commit `12aedd4`). The daemon
-> `tur-networkd` carries the ledger, and 8 tests with whole daemons over QUIC on
-> loopback pass, the owner's demonstration among them (run 51249210086, commit
-> `a0d2296`). Those daemons have keys and state of their own and run **in one
-> process on one machine**. Nothing has run between two computers, over a real
+> nobody.** The ledger's rules and agreement, `services/tur-names/`, pass 233 tests
+> with **simulated** witnesses (run 51253287492, commit `fef50d1`; red for formatting
+> only). The daemon `tur-networkd` carries the ledger, and 12 tests with whole daemons
+> over QUIC on loopback, in one process, pass (run 51255306781, commit `05d20af`). The
+> owner's demonstration also ran once between **separate processes behind simulated
+> routers**, with one witness killed (run 51265837835, commit `07674d5`). All of that is
+> **one machine at a time**. Nothing has run between two computers, over a real
 > network or between independent operators. No ledger exists outside the tests, and
 > nothing is in the OS image. The decision is proposed in
 > [ADR-0031](../adr/0031-tur-names.md) and not accepted.
@@ -24,8 +25,9 @@ Labels in this document:
 
 | Label | Meaning |
 |---|---|
-| **daemons** | Built, and tested with whole daemons: `services/tur-networkd/tests/names.rs`, run 51249210086, commit `a0d2296` |
-| **simulated** | Built, and tested only in the component `tur-names`: with simulated witnesses (`tests/`) or on the rules alone (`src/**/tests.rs`). Run 51245346235, commit `12aedd4` |
+| **routers** | Built, and it ran between separate daemon processes in network namespaces of one machine, followers behind simulated routers: phase P10 of [`tests/nat`](../../services/tur-networkd/tests/nat/README.md#p10-a-name-changes-hands), run 51265837835, commit `07674d5`. One run. Unless it says otherwise, the *daemons* tests cover it too |
+| **daemons** | Built, and tested with whole daemons in one process on loopback: `services/tur-networkd/tests/names.rs`, run 51255306781, commit `05d20af` |
+| **simulated** | Built, and tested only in the component `tur-names`: with simulated witnesses (`tests/`) or on the rules alone (`src/**/tests.rs`). Run 51253287492, commit `fef50d1` |
 | **designed** | Decided on paper only |
 | **not done** | Neither |
 | **open** | Nobody has decided |
@@ -78,18 +80,18 @@ changed. The changes are cited by letter:
 | A | A ledger where nothing happens does not grow | simulated |
 | B | Operations are passed on between witnesses, and wait until they are final or can never be valid | simulated |
 | C | Identifiers cover what is signed, not the signature; one rule for checking a signature | simulated |
-| D | Answers to an offer are bound to the offer, not to the version of the record. Later the same for recoveries, guarded changes and the dismissal of an administrator | acceptance: daemons; the rest: simulated |
+| D | Answers to an offer are bound to the offer, not to the version of the record. Later the same for recoveries, guarded changes and the dismissal of an administrator | acceptance: routers; the rest: simulated |
 | E | Everything below a name is frozen while it is offered; administrators create delegated sub-names only; counters never start again | simulated |
 | F | No label with `--` at the third and fourth character | simulated |
 | G | An operation is judged at the time of its own block; followers do not use blocks ahead of their clock | simulated |
-| H | A registration is announced as a hash first, and the follower keeps the registration back until nobody can be faster | daemons; the attack: simulated |
+| H | A registration is announced as a hash first, and the follower keeps the registration back until nobody can be faster | routers; the attack: simulated |
 | I | Owner keys carry a checksum; fingerprints can be read aloud as words | daemons (shown on the recipient's node) |
 | J | The statements about trust are corrected | text |
 | K | Names expire unless renewed, for free, with a period of grace | simulated |
 | L | An owner can change keys without a transfer | simulated |
-| M | A name can be pinned to one version of a site | simulated. The gateway serves only that version; no test does it from end to end |
+| M | A name can be pinned to one version of a site | daemons: the name goes on showing its version while the site goes on |
 | N | The state carries a running hash of each name's history | simulated |
-| O | Witnesses sign how far they are; every answer says how fresh it is | daemons |
+| O | Witnesses sign how far they are; every answer says how fresh it is | routers |
 | P | Recovery keys can veto and are not overruled by the owner's key alone, if the owner chose that | simulated |
 
 K and P were added in a second round the same day. After the amendments, tests and
@@ -130,12 +132,34 @@ votes and finality. Built in `chain.rs` and `witness.rs`. Two rules are added,
 about when to stay silent (A) and how time is read (G); the published safety proof
 does not cover them.
 
-**What the tests show.** In 300 simulated schedules from fixed seeds no two honest
-nodes held different blocks as final. In each, messages were late, lost and out of
-order, the network fell apart, and nodes crashed and came back; in five of six, one
-witness of four was dishonest. That is a search that found nothing, and not a proof. The
-schedules contain announcements only, so they test the agreement and not the rules for
-names. With daemons no witness ever lied.
+**What the tests show.** `tests/consensus.rs` looks for a contradiction in three ways:
+
+- **128 schedules with trade**, each from a fixed seed. Six times, four stormy epochs are
+  followed by five calm ones. In a storm messages are late, overtake each other and get
+  lost, a node is cut off, and nodes crash, also between two of the actions of one event or
+  at the moment they vote, and begin again from their disk. In 108 of the 128 one witness
+  of four is dishonest, in one of six ways. Meanwhile six people, all through one follower,
+  announce, register, change targets, offer, change keys, and set up, start and finish
+  recoveries, on three names. Two people may want the same name. Every offer is accepted
+  and cancelled at the same moment.
+- **48 schedules in which witnesses crash while they vote**, with one that always makes
+  two blocks.
+- **12 in which a witness loses its disk just after a vote and says so**, and 12 in which
+  it does not say so. In the last twelve it does vote twice, which shows why it has to,
+  and that the simulation notices.
+
+Checked during the 128: no two honest nodes have different final blocks at a height, or
+different states or owners after the same one; no honest witness votes for two blocks in one
+epoch; nobody finds two final histories. At the end the final blocks are executed again,
+by the same rules but without the chain of any node: every operation in them is valid; a
+name has one owner in each ownership epoch, its epoch never falls, it does not vanish and
+is registered at most once; every offer ended in exactly one way; and whatever the follower
+said about an owner, whenever it said it, was so at the height it named.
+
+**None was violated.** That is a search that found nothing, and not a proof. The schedules
+have no administrators, names below names, guard, renewal, expiry or fixed versions.
+An earlier search, 300 schedules with announcements only, found nothing either (run
+51245346235). With daemons no witness ever lied.
 
 **The ledger's document.** A *genesis document* lists the witnesses by their node
 keys, the length of an epoch, the open suffixes and a few limits. The ledger's
@@ -182,18 +206,42 @@ sequenceDiagram
 By the rules, an operation that reaches the witnesses in epoch *e* is final before epoch
 *e* + 4 begins, if messages are timely and nobody fails. With a witness down it takes a few
 epochs more. The first statement was tested in the simulation, for 15 operations in a
-calm network. With daemons the time was not measured; there the epochs were 400
-milliseconds long, not two seconds.
+calm network. It was measured with daemons once, behind simulated routers and with epochs
+of **one** second: 2.5 to 3.5 seconds for a change with four witnesses, 4.3 and 8.9 seconds
+with one of them killed, and 6.3 seconds for a registration with an announcement that has
+to be three seconds old. With the usual values, two and sixty seconds, nothing was measured.
 
 **A witness after a crash.** It keeps the last epoch it voted in, and how high the
 longest notarized chain was that it knew. Until it knows a chain that high again, it
 neither proposes nor votes. The daemon also never votes in the epoch in which it starts. A
-witness whose files are damaged does not start. **One whose directory was deleted starts
-as if it were new,** and does not know what it signed.
+witness whose blocks are damaged does not start. *Simulated*: crashes after every single
+action. *Daemons*: orderly stops. *Routers*: one `SIGKILL`, after which it went on.
+
+**A witness without a record of its votes** may be new, or may have lost its disk. Nobody
+can tell which, so it is taken for lost and is **silent** (*daemons*): it answers and passes
+on, and neither votes nor proposes until
+
+1. 66 epochs are over, about two minutes. By then nobody takes a vote any more for an
+   epoch in which it may have voted before; and
+2. a quorum of the **other** witnesses has said after that how far they are, and it knows a
+   chain as long as each of theirs.
+
+On a new ledger that would only be waiting. So whoever runs a witness can say, once and
+before the first start, "this node has never voted on this ledger" (`tur-networkd names
+witness-init`). Nothing checks whether it is true.
+
+**What it costs.** With four witnesses a quorum of the others is all three. So **one that is
+gone for good and one that lost its disk stop the ledger**, until the set of witnesses can
+change, which is not built. With up to five witnesses all others have to be heard, with six
+or seven one may be missing. **What it does not cover:** an *older* copy of the directory,
+which looks like a good one; a clock more than 64 epochs behind after the loss; a ledger
+with one witness; and somebody who runs the command and is wrong.
 
 **A witness that lies.** Two blocks or two votes for one epoch are proof against it. The
-daemon counts them and writes them to its log. It does **not** keep the proof. There is no
-punishment, because there is nothing to take away.
+daemon of a witness that sees them keeps both statements with their signatures, one file for
+each witness and epoch, at most 64 (tested without a liar, by unit tests). Followers keep
+none, no program checks such a file, and nobody is told. There is no punishment, because
+there is nothing to take away.
 
 **Two final histories.** If a third or more of the witnesses sign both sides, that is
 possible. With four witnesses, **two** are enough. A node that sees both histories
@@ -379,8 +427,15 @@ old and the new target.
 | clear | No site |
 
 The owner can exclude the first two when making the offer. "Keep", unpinned, is what the
-command line does if nothing is said, with a warning in capitals. **Pinning is hard to do
-today:** it needs the identifier of the site's signed record, and no program prints it.
+command line does if nothing is said, with a warning in capitals. For a pin, `site status`
+prints the version and the identifier of its record.
+
+**A pinned version is kept** (*daemons*) by every node that follows the ledger and has the
+site, although newer ones replace it otherwise. The limits: the version must still be there
+when the name begins to show it; at most 64 versions are kept, and anybody can use up those
+places by letting names show old versions of a site; its record must be among the last 256
+of the site, without a gap; and who fetches the site later gets only the newest, so the
+gateway there says 404.
 
 **If "cancel" and "accept" are sent at the same moment,** the order on the ledger
 decides. The other is invalid everywhere.
@@ -467,18 +522,18 @@ have to sign, the others change the keys with `rotate-owner`.
 Built in `services/tur-networkd/` (`src/names.rs`, `src/names/`, `src/control_names.rs`,
 `src/cli_names.rs`, `src/gateway.rs`). The labels say what was tested.
 
-- **In the daemon** (*daemons*). Off unless it is started with `--names-ledger`. Ledger
+- **In the daemon** (*routers*). Off unless it is started with `--names-ledger`. Ledger
   traffic has a protocol name of its own, `tur/ledger/1`, on the daemon's endpoint, and a
   task of its own. A follower reaches a witness without being paired with it, and the list
   of trusted nodes is neither asked nor changed. A follower lets nobody connect. Witnesses
   know each other by the keys in the genesis document.
 - **Finding witnesses.** Nothing looks for them. A person enters their addresses.
-- **Being a witness** (*daemons*) needs `--names-witness` and a key in the genesis
+- **Being a witness** (*routers*) needs `--names-witness` and a key in the genesis
   document. It serves strangers, so there are limits: 64 guests, 64 KiB a message, and a
   number of messages and operations a minute. They were tested with one stranger who
-  floods, not with 64. What they do not prevent is in the
+  floods, not with 64. The first start is a decision of a person (section 3). What they do not prevent is in the
   [threat model](tur-network-threat-model.md), 4.2.
-- **In the gateway** (*daemons*, with an HTTP client and no browser).
+- **In the gateway** (*routers*, with an HTTP client and no browser).
   `http://<name>.localhost:<port>/` shows the site of the name. The name is looked up in
   the node's own verified copy, never at a witness. If enough witnesses have not
   confirmed that copy within the limit, the answer is 503 and not the old site. If the
@@ -487,57 +542,59 @@ Built in `services/tur-networkd/` (`src/names.rs`, `src/names/`, `src/control_na
   the time of the last confirmation.
 - **A name is one origin for the browser,** whoever owns it. After a transfer, cookies and
   storage of the old site are readable by the new one. That is **not solved**.
-- **No key of an owner comes to the daemon.** Operations are signed with `tur-names` on
-  any computer and handed in.
+- **No key of an owner comes to the daemon** (*routers*: none was found outside its own
+  directory). Operations are signed with `tur-names` on any computer and handed in. `names
+  state export FILE` writes what the daemon has verified, for `tur-names op … --state FILE`,
+  which then needs no epoch, version or identifier typed (*daemons*). It refuses if the
+  witnesses have not confirmed it lately, unless told otherwise.
 - **A person's own local names** stay. They need no ledger. They have no address in the
   gateway.
 - **For P@x** (*designed*): explaining a record or a warning, reading only. It never signs.
 
 ## 10. The owner's brief, item by item
 
-The words are those of the table of labels at the top. "Daemons" always means whole
-daemons on loopback in one process on one CI machine, with witnesses that are honest or
-absent. Tests with daemons are in `services/tur-networkd/tests/names.rs` (run 51249210086,
-commit `a0d2296`). Simulated ones are in `services/tur-names/`: `demonstration.rs`,
-`names.rs` and `consensus.rs` in `tests/`, and unit tests in `src/` (run 51245346235,
-commit `12aedd4`).
+The words are those of the table of labels at the top, with the run and the commit for
+each. "Routers" and "daemons" always mean one CI machine, with witnesses that are honest,
+stopped or killed, and never lie. Where a test is named, it is in
+`services/tur-networkd/tests/names.rs` for "daemons" and in `services/tur-names/` for
+"simulated"; "routers" is the phase P10.
 
 In short:
 
 | Part | State |
 |---|---|
-| **A** Transfers | Built and tested with daemons. Cancelling, declining and running out: simulated only. Who a recipient is as a person: not done |
-| **B** What moves | Ownership and the reference to the site: built and tested. For everything else an agreed hash can be recorded, and nothing acts on it |
-| **C** State transition | Built and tested |
+| **A** Transfers | Built and tested, also between separate processes behind simulated routers. Cancelling, declining and running out: simulated only. Who a recipient is as a person: not done |
+| **B** What moves | Ownership and the reference to the site: built and tested, also behind simulated routers. For everything else an agreed hash can be recorded, and nothing acts on it |
+| **C** State transition | Built and tested, also behind simulated routers |
 | **D** Sub-names | Built, tested only on simulated witnesses |
 | **E** Marketplace | Designed only. Atomic settlement: not done, for a reason |
 | **F** Recovery | Recovery keys, several keys, delay, guard and veto: built, tested only on simulated witnesses. Hardware keys, trusted identities, notices to a person: not done |
 | **G** Security | Rule by rule below |
-| **H** Demonstration | Built and tested as separate daemons with separate keys and state, in one process on one CI machine. Independent operation: not shown |
+| **H** Demonstration | Shown between separate processes in separate network namespaces behind simulated routers, with a witness killed. One machine, one clock, one operator. Independent operation: not shown |
 
 ### A. Domain transfers
 
 | Item | State | Test, where or why |
 |---|---|---|
-| 1 Recipient identification | daemons | By the recipient's owner key: `the_demonstration_of_the_brief`. Several keys as recipient: simulated |
-| 2 Recipient verification | daemons, in part | Key, fingerprint and words are shown on the recipient's node. A mistyped key is refused: `a_mistyped_key_is_no_key`, simulated. **That the key belongs to the right person is not verified by anything.** A signed receive request is not designed |
-| 3 Transfer initiation | daemons | `the_demonstration_of_the_brief` |
-| 4 Explicit acceptance | daemons | The same; that nobody else can accept: `steps_2_and_3_bob_sees_the_offer_and_only_he_can_accept`, simulated |
+| 1 Recipient identification | routers | By the recipient's owner key. Several keys as recipient: simulated |
+| 2 Recipient verification | routers, in part | The offer with both keys is listed on the recipient's node; fingerprint and words: daemons. A mistyped key is refused: `a_mistyped_key_is_no_key`, simulated. **That the key belongs to the right person is not verified by anything.** A signed receive request is not designed |
+| 3 Transfer initiation | routers | Also `the_demonstration_of_the_brief` |
+| 4 Explicit acceptance | routers | Also the same test; that nobody else can accept: `steps_2_and_3_bob_sees_the_offer_and_only_he_can_accept`, simulated |
 | 5 Transfer configuration | simulated | `an_excluded_target_is_not_kept`; deadline: `an_offer_that_runs_out_of_time_changes_nothing`. The hash of an agreement is recorded and nothing more |
-| 6 Cryptographic authorisation | daemons | Ed25519. Two of three keys: `an_owner_with_three_keys_needs_two_of_them`, simulated |
-| 7 "Blockchain recording" | daemons | The name ledger: blocks, votes, finality. A chain of blocks kept by a fixed group, without a token |
-| 8 Ownership verification | daemons | Each follower replays and checks everything itself |
-| 9 Permission revocation | daemons, in part | An operation of the old owner's and one of the old administrator's are refused. That managers and recovery keys go too: `a_transfer_ends_every_appointment`, simulated |
-| 10 Transfer history | daemons | Three followers have the same six steps |
-| Cancellation before it is final | simulated | `of_a_cancellation_and_an_acceptance_exactly_one_counts`, `an_offer_is_cancelled_by_one_side_and_declined_by_the_other` |
+| 6 Cryptographic authorisation | routers | Ed25519, signed by the program `tur-names`. Two of three keys: `an_owner_with_three_keys_needs_two_of_them`, simulated |
+| 7 "Blockchain recording" | routers | The name ledger: blocks, votes, finality. A chain of blocks kept by a fixed group, without a token |
+| 8 Ownership verification | routers | Each follower replays and checks everything itself |
+| 9 Permission revocation | daemons, in part | An operation of the old owner's and one of the old administrator's are refused. Behind routers the owner's only: Alice had no administrator there. That managers and recovery keys go too: `a_transfer_ends_every_appointment`, simulated |
+| 10 Transfer history | routers | Three followers have the same six steps |
+| Cancellation before it is final | simulated | `of_a_cancellation_and_an_acceptance_exactly_one_counts`, every offer in the 128 schedules, `an_offer_is_cancelled_by_one_side_and_declined_by_the_other` |
 | Recipient and name clearly visible before confirmation | built; the text by tests of the command line | `a_transfer_shows_the_recipient_in_every_form`. **There is no graphical page,** and the program asks for no confirmation: `op show` and `names submit` are two commands |
 
 ### B. What moves with a name
 
 | Component | State | Policy |
 |---|---|---|
-| Ownership of the name | daemons | By transfer |
-| Reference to the site | daemons for "keep" without a pin and for a change afterwards; simulated for pinning, setting and clearing on acceptance | Keep, keep pinned, set, clear |
+| Ownership of the name | routers | By transfer |
+| Reference to the site | routers for "keep" without a pin and for a change afterwards; daemons for a pin that the owner sets; simulated for pinning, setting and clearing on acceptance | Keep, keep pinned, set, clear |
 | Source files, application packages, backend services, storage arrangements | not done | Not on the ledger. They have their own keys and owners. The two people can put the **hash** of an agreement into the offer. Nothing carries it out |
 | Sub-names | simulated | Delegated ones go along, independent ones do not |
 | Administrative permissions | daemons for an administrator; simulated for the rest | Never move |
@@ -564,10 +621,10 @@ from the old owner's computer.
 
 | Item | State |
 |---|---|
-| Stable identifier; previous and new owner; time; transaction identifier; ownership version; previous permissions; new controller; configuration | All in the history entry of the acceptance. The history over all followers: daemons. The fields of the acceptance: simulated, `step_9_everybody_reads_the_same_history` |
-| The epoch rises; old signatures have no effect | daemons: signatures from before are refused for the epoch, new ones of the old owner for the key |
-| The public content stays unless somebody decides otherwise | daemons: the old site is served under the name after the transfer |
-| The recipient can inspect, keep, replace, remove | Inspect, keep, replace: daemons. Remove: simulated. **With the warning of section 6 about the seller's key** |
+| Stable identifier; previous and new owner; time; transaction identifier; ownership version; previous permissions; new controller; configuration | All in the history entry of the acceptance. The history over all followers: routers. The fields of the acceptance: simulated, `step_9_everybody_reads_the_same_history` |
+| The epoch rises; old signatures have no effect | routers: signatures from before are refused for the epoch, new ones of the old owner for the key. The follower refuses them itself. That witnesses do too: simulated |
+| The public content stays unless somebody decides otherwise | routers: the old site is served under the name after the transfer |
+| The recipient can inspect, keep, replace, remove | Inspect, keep, replace: routers. Remove: simulated. **With the warning of section 6 about the seller's key** |
 
 ### D. Sub-names
 
@@ -589,17 +646,17 @@ Built, tested only on simulated witnesses.
 | Item | State | Why |
 |---|---|---|
 | Listings, offers | designed | Signed statements outside the ledger. They must never be executable without a new signature of the owner |
-| Direct sale | the transfer: daemons; the sale: designed | An ordinary transfer, and a payment outside. One of the two goes first and trusts the other |
+| Direct sale | the transfer: routers; the sale: designed | An ordinary transfer, and a payment outside. One of the two goes first and trusts the other |
 | Escrow | designed | A person or company both trust. "Smart-contract" escrow would need a contract language and an asset on the ledger |
 | **Atomic settlement** | not done | "Atomic" means that name and payment change hands together or not at all. That needs **both on one ledger**, so a payment asset here, which is a token. Between two ledgers it is only possible with somebody trusted or with assumptions about time: a swap with a hash lock gives one side a free option, and turns a stalled ledger into a loss (evaluation, 7.4). Such a swap is an option on paper. It is not called atomic |
-| Verification, history of a transfer | daemons | As for every transfer. Prices and payments are not recorded |
-| No forced payment, no token | daemons | There is no payment at all |
+| Verification, history of a transfer | routers | As for every transfer. Prices and payments are not recorded |
+| No forced payment, no token | by construction | There is no payment at all |
 
 ### F. Recovery
 
 | Item | State |
 |---|---|
-| Recovery keys | simulated: `a_name_whose_key_is_lost_is_recovered_after_the_delay` |
+| Recovery keys | simulated: `a_name_whose_key_is_lost_is_recovered_after_the_delay`, and recoveries in the 128 schedules |
 | Several keys for one owner | simulated: `an_owner_with_three_keys_needs_two_of_them` |
 | Time delay | simulated: the same as the first row, and `everybody_sees_a_recovery_and_the_owner_stops_it` |
 | Guard and veto, against a stolen key | simulated: `recovery_keys_that_watch_stop_a_thief` and unit tests of each row of section 8. Off unless the owner chose it |
@@ -613,44 +670,49 @@ Built, tested only on simulated witnesses.
 
 | Threat | State |
 |---|---|
-| Incorrect recipient | Nothing happens without acceptance: daemons. Checksum: simulated. An attacker's key does accept |
+| Incorrect recipient | Nothing happens without acceptance: routers. Checksum: simulated. An attacker's key does accept |
 | Unauthorised transfer | simulated: too few keys, an administrator, a stranger |
 | Compromised key | simulated: stopped with several keys, or with a guard and recovery keys that watch. **With one key and no guard it is the end** (section 8) |
-| Replay, reuse of signatures | After a transfer: daemons. On another ledger, and twice: simulated, `an_operation_counts_once_and_on_one_ledger` |
-| Conflicting requests | simulated: `a_name_is_offered_to_one_person_at_a_time`; one order for all |
+| Replay, reuse of signatures | After a transfer: routers. On another ledger, and twice: simulated, `an_operation_counts_once_and_on_one_ledger` |
+| Conflicting requests | simulated: `a_name_is_offered_to_one_person_at_a_time`; two people for one name, and an acceptance against a cancellation, in the 128 schedules |
 | Malicious administrators | simulated: named rights, an end date, nothing that cannot be undone |
 | Attacks on sub-names | simulated: `while_a_name_is_offered_nothing_below_it_changes` |
-| Atomic; never ambiguous | daemons: before acceptance the three followers name Alice, after it Bob. In between nothing can be asked of the witnesses there; the simulated test asks witnesses and followers |
+| Atomic; never ambiguous | routers: every owner that a follower ever named was the final one at the height it named. Witnesses were not asked for the owner there; the simulated tests ask both, also with crashes and a dishonest witness |
 | Not reversible | By construction: no operation undoes a transfer. Only the new owner can offer the name again, or lose it by the recovery the new owner chose |
 
 ### H. The demonstration
 
-It ran twice: with **simulated** witnesses (`tests/demonstration.rs`, `mycompany.ai` and
-`mycompany.tur.alt`) and with **daemons** (`tests/names.rs`, `mycompany.ai` only, once with
-four witnesses and once with one of them never started).
+It ran in three forms: with **simulated** witnesses (`tests/demonstration.rs`, `mycompany.ai`
+and `mycompany.tur.alt`), with **daemons** in one process (`tests/names.rs`, `mycompany.ai`,
+with four witnesses and with one never started), and with **separate processes behind
+simulated routers** (P10, `mycompany.ai`, one witness killed before the offer and back after
+the acceptance).
 
-| Step | Simulated | Daemons |
-|---|---|---|
-| 1 Alice owns the name | yes | yes: announced and revealed |
-| 2 Alice starts a transfer | yes | yes |
-| 3 Bob receives and accepts | yes | yes: the recipient's node shows the offer |
-| 4 The ledger validates and records it | yes | yes |
-| 5 Bob is the owner | every witness and follower says so | the three followers say so |
-| 6 Old credentials are dead | yes | yes: Alice's and her administrator's |
-| 7 The site stays available | the pointer only | the bytes, through the gateway |
-| 8 Bob publishes a new version | the pointer only | **a site of Bob's own**, under the same name. Not a next version of Alice's site: that key stays with Alice |
-| 9 Everybody reads the same history | yes | yes, three followers |
+| Step | Simulated | Daemons | Routers |
+|---|---|---|---|
+| 1 Alice owns the name | yes | yes: announced and revealed | yes |
+| 2 Alice starts a transfer | yes | yes | yes, with w4 killed |
+| 3 Bob receives and accepts | yes | yes: the recipient's node shows the offer | yes, with w4 down |
+| 4 The ledger validates and records it | yes | yes | yes |
+| 5 Bob is the owner | every witness and follower says so | the three followers say so | the three followers say so |
+| 6 Old credentials are dead | yes | yes: Alice's and her administrator's | Alice's. She had no administrator |
+| 7 The site stays available | the pointer only | the bytes, through the gateway | the bytes, through the gateway |
+| 8 Bob publishes a new version | the pointer only | **a site of Bob's own**, under the same name. Not a next version of Alice's site: that key stays with Alice | the same |
+| 9 Everybody reads the same history | yes | yes, three followers | yes, three followers |
 
-In the daemons' version the operations are signed by the library and handed to the control
-socket. The two command lines have not been used together by anybody.
+Every simulated step also ran with a witness that says nothing, and with one that makes two
+blocks and votes for everything, which the other three then can prove. It did not run with
+one that withholds blocks or serves forgeries. In P10 both programs were used as a person
+would use them, except that a script typed.
 
 **"The transfer mechanism must work between independently operated TUR nodes without
-requiring a centralized TUR administrator."** It is met only in this sense: separate
-daemons, each with a key and a state directory of its own, agree over QUIC connections
-without any node that has special rights. **They all ran in one process, on one CI
-machine, started by one test.** Nobody operated them independently. And one act is
-central: whoever writes the genesis document chooses the witnesses. To show what the
-sentence asks for takes several operators and a real network.
+requiring a centralized TUR administrator."** It is met only in this sense: seven separate
+processes, each with a key, a state directory and a network of its own, agree over QUIC
+through address translation, without any node that has special rights, and while one of four
+witnesses is dead. **They all ran on one CI machine with one clock, started by one script.**
+Nobody operated them independently. And one act is central: whoever writes the genesis
+document chooses the witnesses. To show what the sentence asks for takes several operators
+and a real network.
 
 ## 11. Open questions for the owner
 
@@ -696,47 +758,78 @@ them would be a decision too. The rest is open.
 7. **Is a name kept in step with its site by default after a transfer?** Today it is, and the
    seller controls it. (a) Keep, with a warning, as now. (b) Pin by default. (c) Force a
    choice.
-   *Recommendation: (c),* and a command that prints what pinning needs. It is one more
-   question at the most important moment.
+   *Recommendation: (c).* What pinning needs is printed now. It is one more question at
+   the most important moment.
 
 8. **The legal questions.** Eighteen are in the evaluation, 5.9: among others, who is liable,
    whether the keys of people may stay public for ever, and what a court can order. (a) Before
    any ledger that others can use. (b) Later.
    *Recommendation: (a).* Tests between the owner's own computers need nothing.
 
-9. **Does it go on, and how far?** N7 held in its narrow form. (a) Stop here, keep the code as
-   an experiment, and use local names. (b) Continue as an experiment only: routers, then
-   several computers, then the change of witnesses in the simulation. (c) Prepare a ledger for
-   others.
-   *Recommendation: (b), up to the routers, and then only if questions 1, 2 and 4 have
-   answers.* The technique works as far as it was tried. Whether anybody needs it is not
+9. **Does it go on, and how far?** N7 held as far as one machine can show it, now also behind
+   simulated routers. (a) Stop here, keep the code as an experiment, and use local names. (b)
+   Continue as an experiment only: the change of witnesses in the simulation, then several
+   computers of the owner. (c) Prepare a ledger for others.
+   *Recommendation: (a) until questions 1, 2 and 4 have answers, then (b).* What CI can show
+   cheaply has been shown. The technique works as far as it was tried. Whether anybody needs it is not
    shown, and the evaluation's evidence from other projects is against it.
+
+10. **Who may run `witness-init`, and how is a lost witness replaced?** The command says "this
+    node has never voted here", and nothing can check it. If it is false, that witness can
+    vote twice, which one dishonest witness of four may do without harm and two may not. (a)
+    Each operator decides. (b) Only when a ledger begins, on a day all operators agree on, and
+    never after the first block. Whoever loses a disk later accepts the silence. (c) Do
+    without the command: a new ledger waits two minutes.
+    *Recommendation: (c) for a real ledger, since it costs two minutes once, and (b) for
+    tests.* A witness that is gone **for good** cannot be replaced at all today. With four
+    witnesses, one more lost disk then stops the ledger. So: at least six, better seven
+    (question 4), and no real ledger before the set can change (question 5).
 
 ## 12. What is not known
 
 - **Whether it works between computers.** No two have ever tried. The daemons shared a
-  machine, a clock and a process.
+  machine and a clock. Behind simulated routers it ran once.
 - Whether the two added rules (A and G) keep the safety of the published protocol. Reasons
-  are in the evaluation, 3.5. Three hundred schedules found no counter-example. That is no
-  proof, and nobody from outside has looked.
-- How the rules for names behave under the worst schedules: those contain announcements
-  only. And how the *daemons* behave with a witness that lies: none did.
-- How long a registration or a transfer takes with the usual epoch of two seconds. It was
-  not measured.
+  are in the evaluation, 3.5. 128 schedules with trade and 300 older ones found no
+  counter-example. That is no proof, and nobody from outside has looked. The same holds for
+  the third rule, the silence of a witness that lost its disk: its reasons are in
+  `src/witness.rs`, written by whoever wrote the code.
+- How *daemons* behave with a witness that lies: none did. The proofs that they keep have
+  been written by unit tests only.
+- How administrators, names below names, the guard and expiry behave in the worst schedules:
+  they are not in them.
+- Whether a witness that is killed never votes twice. In the simulation it does not. The one
+  that was really killed gave the others nothing to notice, which is not the same.
+- How long anything takes with the usual epoch of two seconds.
 - How it behaves with clocks that disagree, with more than four witnesses, with full
   queues, or after weeks.
 - How large a ledger becomes. Every follower keeps and replays all of it, nothing is
   pruned, and a witness keeps it twice.
-- Whether the commands of the next section work together.
+- Whether the commands of the next section work as they stand there.
 - Whether anybody wants such names.
 
 ## 13. How to try it
 
-> **From the code, not run by hand.** These lines were written by reading
-> `services/tur-names/src/cli.rs` and `services/tur-networkd/src/cli.rs` and
-> `cli_names.rs`. The tests cover the parts, not this sequence. If a line does not work, the
-> line is wrong. Everything is on one computer. It shows how the programs are used and
-> nothing about independence.
+> **From the code, not run by hand.** Nobody has typed this sequence. If a line does not
+> work, the line is wrong. Everything is on one computer. It shows how the programs are used
+> and nothing about independence.
+
+**What did run, and where.** The router experiment (run 51265837835) used these commands, by
+a script, as separate processes, with `--json`, as root with `--allow-root`, with addresses
+in network namespaces in place of `--allow-loopback`, and with the suffix `ai`:
+
+- `tur-names`: `genesis new`, `key new`, `op register-commit`, `op register`,
+  `op transfer-start`, `op transfer-accept`, `op set-target`, `op set-admin`, always with
+  `--genesis`, `--epoch` and `--record-version`, **not** `--state`;
+- `tur-networkd`: `run` with the `--names-…` options and `--gateway`, `names witness-init`,
+  `names status`, `show`, `resolve`, `history`, `offers`, `submit`, `wait`, `site create`,
+  `site publish`, `site fetch`.
+
+The tests with daemons (run 51255306781) ran `names state export`, `names submit`, `names
+show`, `names witness-init`, `site status` and `site list` as a program, and the command line
+of `tur-names` with `--state` and `--pin`, called from the test. **Run by neither:**
+`genesis show`, `op show`, `transfer-cancel` and `transfer-decline` against a daemon, and the
+sequence below as a whole.
 
 Both programs exist as source only. Capital letters stand for values that an earlier
 command printed.
@@ -765,8 +858,22 @@ Usual values: epochs of two seconds, an announcement at least 60 seconds old, a 
 `--max-ops`, `--registrations-per-day`, `--min-recovery-hours`, `--min-commit-seconds`,
 `--max-commit-hours`, `--lifetime-days`, `--grace-days`.
 
-**3. Four witnesses.** The first is shown. The others are the same with their own number,
-port and contacts.
+**3. Say that the four witnesses are new.** Once, before their first start, while no daemon
+runs.
+
+```sh
+for n in w1 w2 w3 w4; do
+  tur-networkd names witness-init --names-ledger genesis.json --state-dir /tmp/tur-$n
+done
+```
+
+**It is a statement: "this node has never voted on this ledger."** Never run it for a witness
+that ran before, whatever was lost. Without it everything works too, about two minutes
+later: a new witness is silent for 66 epochs and until it has heard the three others (section
+3).
+
+**4. Start the witnesses.** The first is shown. The others are the same with their own
+number, port and contacts.
 
 ```sh
 tur-networkd run --state-dir /tmp/tur-w1 --control /tmp/run-w1/s --label W1 \
@@ -775,9 +882,10 @@ tur-networkd run --state-dir /tmp/tur-w1 --control /tmp/run-w1/s --label W1 \
     --names-contact NODE2@127.0.0.1:4432 \
     --names-contact NODE3@127.0.0.1:4433 \
     --names-contact NODE4@127.0.0.1:4434 &
+tur-networkd --control /tmp/run-w1/s names status       # "The witness here votes."
 ```
 
-**4. Two followers, each with a gateway.** Alice's is shown. Bob's is the same with
+**5. Two followers, each with a gateway.** Alice's is shown. Bob's is the same with
 `tur-b`, `run-b` and port 8089.
 
 ```sh
@@ -786,13 +894,12 @@ tur-networkd run --state-dir /tmp/tur-a --control /tmp/run-a/s --label A \
     --names-ledger genesis.json \
     --names-contact NODE1@127.0.0.1:4431 --names-contact NODE2@127.0.0.1:4432 \
     --names-contact NODE3@127.0.0.1:4433 --names-contact NODE4@127.0.0.1:4434 &
-tur-networkd --control /tmp/run-a/s names status
 ```
 
 `--names-max-stale SECONDS` changes how old a confirmation may be before the gateway
 answers 503. It is 600.
 
-**5. Alice registers the name.** Both operations can be handed in at once. Her node keeps
+**6. Alice registers the name.** Both operations can be handed in at once. Her node keeps
 the second to itself until the first is final and a minute old.
 
 ```sh
@@ -813,43 +920,60 @@ tur-networkd --control /tmp/run-a/s names show mycompany.tur.alt
 computer, if it knows names below `localhost`, then opens
 **`http://mycompany.tur.alt.localhost:8088/`**.
 
-**6. Alice offers it to Bob.** `names show` prints for which epoch and version the next
-operation is made: EPOCH and VERSION.
+**7. Alice offers it to Bob.** From here on the daemon writes what it has verified to a
+file, and `tur-names` takes the epoch, the version and the identifiers from it. **Export
+again before every operation:** each is made for one version of the record.
 
 ```sh
 tur-names key new bob.json                                # Bob does this; prints BOBS-KEY
+tur-networkd --control /tmp/run-a/s names state export state-a.json
 tur-names op transfer-start --name mycompany.tur.alt --key alice.json \
-    --genesis genesis.json --epoch EPOCH --record-version VERSION \
-    --to BOBS-KEY --out offer.json
-tur-names op show offer.json                              # read it before handing it in
+    --state state-a.json --to BOBS-KEY --out offer.json
+tur-names op show offer.json --state state-a.json         # read it before handing it in
 tur-networkd --control /tmp/run-a/s names submit offer.json
 ```
 
-**7. Bob reads and accepts it.** `names offers` shows the key in every form, what the name
-shows, the names below, and the identifier of the offer.
+The export is refused while the witnesses do not confirm what the node has. `--even-if-stale`
+does it all the same.
+
+**8. Bob reads and accepts it.** `names offers` shows the key in every form, what the name
+shows, and the names below.
 
 ```sh
 tur-networkd --control /tmp/run-b/s names offers BOBS-KEY
+tur-networkd --control /tmp/run-b/s names state export state-b.json
 tur-names op transfer-accept --name mycompany.tur.alt --key bob.json \
-    --genesis genesis.json --epoch EPOCH --transfer OFFER --out accept.json
+    --state state-b.json --out accept.json
 tur-networkd --control /tmp/run-b/s names submit accept.json
 tur-networkd --control /tmp/run-b/s names history mycompany.tur.alt
 ```
 
 Without a further option the name keeps showing **Alice's site, which Alice can still
-change**. `--target SITE` shows another one from the first moment, `--clear-target` none.
-To refuse: `op transfer-decline`. To withdraw the offer, Alice: `op transfer-cancel`. Both
-take the same options.
+change**. `--target SITE` shows another one from the first moment, `--clear-target` none, and
+`--pin NUMBER:RECORD` one version only. To refuse: `op transfer-decline`. To withdraw the
+offer, Alice: `op transfer-cancel`. Both take the same options.
 
-**8. Bob shows another site.** The epoch is one higher now. `names show` prints it.
+**9. Bob shows another site, here one version of it.** `site status` prints `pin:
+NUMBER:RECORD`. Without `--pin` the name follows the site.
 
 ```sh
-tur-names op set-target --name mycompany.tur.alt --key bob.json --genesis genesis.json \
-    --epoch EPOCH --record-version VERSION --target BOBS-SITE --out target.json
+tur-networkd --control /tmp/run-b/s site create home      # prints BOBS-SITE
+tur-networkd --control /tmp/run-b/s site publish ./pages-b --site home --wait
+tur-networkd --control /tmp/run-b/s site status home
+tur-networkd --control /tmp/run-b/s names state export state-b.json
+tur-names op set-target --name mycompany.tur.alt --key bob.json --state state-b.json \
+    --target BOBS-SITE --pin NUMBER:RECORD --out target.json
 tur-networkd --control /tmp/run-b/s names submit target.json
 ```
 
+Wait until that is recorded before the next version is published. Otherwise the old one may
+be gone before the name asks for it.
+
 A gateway serves only sites that are on its own computer. To see Bob's site on Alice's node,
 the two have to be paired ("Two daemons by hand" in the
-[daemon's README](../../services/tur-networkd/README.md)), and Alice runs
+[daemon's README](../../services/tur-networkd/README.md)), Bob's node has to allow it with
+`peer set NODE-OF-A --abilities connect,message,blob-fetch`, and Alice runs
 `site fetch BOBS-SITE --wait`. The names themselves need no pairing.
+
+**Without `--state`**, give `--genesis genesis.json --epoch EPOCH --record-version VERSION`,
+and `--transfer OFFER` for an answer. `names show` and `names offers` print all three.
