@@ -320,7 +320,7 @@ evaluation's part 2 D says what to expect.
 | **Success** | N7, then the same at E2. "Independently operated" is E5 and needs four operators |
 | **Kill or pivot** | N7: "Any counter-example in the safety test, or any step that needs trust in a single witness's word". Pivot, if no policy against squatting or no witnesses can be found: local names, and claims in the DNS that are checked again and again |
 | **Complexity** | large for the ledger. research for who the witnesses are and how they change |
-| **State** | First version of the core **written, not compiled** (branch `feat/tur-names`, commit `6d0fc94`). No transport, no gateway |
+| **State** | First version of the core **written, not compiled** (branch `feat/tur-names`, commit `bd8b2b5`). No transport, no gateway |
 
 ---
 

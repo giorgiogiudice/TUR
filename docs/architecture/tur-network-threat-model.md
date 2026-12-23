@@ -166,7 +166,7 @@ Three properties that users will rely on need their exact wording:
 A separate proposal ([ADR-0031](../adr/0031-tur-names.md), design
 [tur-names.md](tur-names.md)), here because it would be the first part of the pillar
 that deals with strangers. **Its code is written and has never been compiled**
-(`services/tur-names/`, branch `feat/tur-names`, commit 6d0fc94). So every defence
+(`services/tur-names/`, branch `feat/tur-names`, commit bd8b2b5). So every defence
 below is *written* or *designed*, and none protects anybody. The letters are the
 amendments listed in the design; the findings D1 to D21 are those of the
 [naming evaluation](../reports/tur-names-evaluation.md), section 9.

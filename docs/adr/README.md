@@ -43,6 +43,7 @@ the [specification](../architecture/specification.md).
 | [0025](0025-live-session-and-graphical-installer.md) | The installer medium's live session and graphical installer | Proposed |
 | [0026](0026-windows-device-drivers-in-user-space.md) | Windows device drivers: hand-off and HID first, a user-space driver host only as an experiment | Proposed |
 | [0030](0030-tur-network.md) | TUR Network: a layer between a person's own nodes and the peers they trust, optional and off by default | Proposed |
+| [0031](0031-tur-names.md) | TUR names: a ledger without a token, for names only, kept by a fixed group of witnesses | Proposed |
 
 ## Open questions from the specification
 
