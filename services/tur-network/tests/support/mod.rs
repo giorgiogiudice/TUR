@@ -19,6 +19,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tur_network::backoff::PathKind;
@@ -44,12 +45,20 @@ const MAX_EVENTS: usize = 100_000;
 
 /// A store that the node and the test both hold.
 #[derive(Debug, Clone, Default)]
-pub struct SharedStore(Arc<Mutex<MemoryStore>>);
+pub struct SharedStore {
+    blobs: Arc<Mutex<MemoryStore>>,
+    most_bytes: Arc<AtomicU64>,
+}
 
 impl SharedStore {
     /// The store itself.
     pub fn lock(&self) -> MutexGuard<'_, MemoryStore> {
-        self.0.lock().expect("not poisoned")
+        self.blobs.lock().expect("not poisoned")
+    }
+
+    /// The most bytes there have ever been in it at once.
+    pub fn most_bytes(&self) -> u64 {
+        self.most_bytes.load(Ordering::Relaxed)
     }
 }
 
@@ -63,7 +72,10 @@ impl BlobStore for SharedStore {
     }
 
     fn put(&mut self, bytes: &[u8]) -> Result<ContentId, NetworkError> {
-        self.lock().put(bytes)
+        let id = self.lock().put(bytes)?;
+        let total = self.total_bytes()?;
+        self.most_bytes.fetch_max(total, Ordering::Relaxed);
+        Ok(id)
     }
 
     fn delete(&mut self, id: &ContentId) -> Result<(), NetworkError> {

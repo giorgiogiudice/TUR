@@ -61,6 +61,10 @@ fn files(text: &str) -> Files {
 
 /// Publishes the next version of the site on a node.
 fn publish_on(network: &mut Network, node: NodeId, text: &str) -> SiteRecord {
+    publish_files(network, node, files(text))
+}
+
+fn publish_files(network: &mut Network, node: NodeId, files: Files) -> SiteRecord {
     let previous = network
         .node(node)
         .state()
@@ -73,7 +77,7 @@ fn publish_on(network: &mut Network, node: NodeId, text: &str) -> SiteRecord {
         &mut store,
         &secret(),
         previous.as_ref(),
-        files(text),
+        files,
         "A site",
         now,
     );
@@ -554,6 +558,48 @@ fn a_host_never_stores_more_than_it_allows() {
     assert_eq!(blobs(&network, c), Vec::new());
     assert_eq!(network.node(c).state().pins.iter().count(), 0);
     assert_eq!(copies(&network, a), Some((1, 0)));
+}
+
+#[test]
+fn an_update_is_taken_if_what_is_new_fits_next_to_the_old_version() {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = add_host(&mut network, a, 2);
+    publish_on(&mut network, a, "version 1");
+    replicate(&mut network, a, 1);
+    network.advance(5);
+    assert_eq!(copies(&network, a), Some((1, 1)));
+    // The site takes 60 % of what B allows.
+    let store = network.store(b);
+    let quota = store.total_bytes().expect("counted") * 10 / 6;
+    set_hosting(&mut network, b, true, quota);
+
+    // One chunk is new.
+    let second = publish_on(&mut network, a, "version 2");
+    network.advance(5);
+    assert!(is_hosted(&network, b, a, &second.root));
+    assert_eq!(copies(&network, a), Some((1, 1)));
+    assert!(store.most_bytes() <= quota);
+
+    // Most chunks are new. B keeps what it has, all of it.
+    let mut changed = files("version 3");
+    for byte in &mut changed[1].1[3 * CHUNK_SIZE..] {
+        *byte ^= 0x55;
+    }
+    let third = publish_files(&mut network, a, changed.clone());
+    network.advance(5);
+    assert!(refused(&network, b, a, NetworkCode::UpdateNeedsRoom));
+    assert!(is_hosted(&network, b, a, &second.root));
+    assert_eq!(read(&network, b, &second.root), files("version 2"));
+    assert_eq!(copies(&network, a), Some((1, 0)));
+    assert!(store.most_bytes() <= quota);
+
+    // With more room it takes the new version.
+    set_hosting(&mut network, b, true, ROOMY);
+    network.leap(62);
+    assert!(is_hosted(&network, b, a, &third.root));
+    assert_eq!(read(&network, b, &third.root), changed);
+    assert_eq!(copies(&network, a), Some((1, 1)));
 }
 
 #[test]

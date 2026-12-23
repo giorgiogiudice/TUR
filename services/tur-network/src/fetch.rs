@@ -135,6 +135,48 @@ impl Download {
         Ok(download)
     }
 
+    /// The most bytes the version may be, as in [`Download::new`].
+    pub fn limit(&self) -> Option<u64> {
+        self.limit
+    }
+
+    /// Lowers the limit. A higher one than there is changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::QuotaExceeded`] if the version is known to be larger. The
+    /// download is to be given up then.
+    pub fn tighten(&mut self, limit: u64) -> Result<(), NetworkError> {
+        self.limit = Some(self.limit.map_or(limit, |before| before.min(limit)));
+        self.check_limit()
+    }
+
+    /// Counts blobs that are not held for another reason any more. `still` are
+    /// those that are.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::QuotaExceeded`] if that brings the version above the
+    /// limit. The download is to be given up then.
+    pub fn unhold(
+        &mut self,
+        still: &BTreeSet<ContentId>,
+        store: &dyn BlobStore,
+    ) -> Result<(), NetworkError> {
+        let gone: Vec<ContentId> = self.held.difference(still).copied().collect();
+        for id in gone {
+            self.held.remove(&id);
+            // One that is not known to belong to the version is counted when
+            // that turns out, and one that is not here when it arrives.
+            if self.parts.contains_key(&id)
+                && let Some(len) = store.size_of(&id)
+            {
+                self.count(id, len)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The tree manifest of the version.
     pub fn root(&self) -> ContentId {
         self.root
@@ -319,6 +361,10 @@ impl Download {
             return Ok(());
         }
         self.bytes = self.bytes.saturating_add(len);
+        self.check_limit()
+    }
+
+    fn check_limit(&self) -> Result<(), NetworkError> {
         match self.limit {
             Some(limit) if self.bytes > limit => Err(NetworkError::new(
                 NetworkCode::QuotaExceeded,
@@ -606,8 +652,25 @@ mod tests {
         }
         // What is held already is not counted.
         let held: BTreeSet<ContentId> = Walk::of(&source, &root).expect("walked").ids;
-        let download = Download::new(root, Some(0), held, &source, 0);
+        let download = Download::new(root, Some(0), held.clone(), &source, 0);
         assert!(download.expect("begun").is_complete());
+
+        // It is as soon as it is not held any more.
+        let mut download =
+            Download::new(root, Some(total), held.clone(), &source, 0).expect("begun");
+        assert_eq!(download.unhold(&held, &source), Ok(()));
+        assert_eq!(download.bytes(), 0);
+        assert_eq!(download.unhold(&BTreeSet::new(), &source), Ok(()));
+        assert_eq!(download.bytes(), total);
+        assert_eq!(download.tighten(total + 1), Ok(()));
+        assert_eq!(download.limit(), Some(total));
+        let error = download.tighten(total - 1).expect_err("too large");
+        assert_eq!(error.code, NetworkCode::QuotaExceeded);
+        let mut download = Download::new(root, Some(0), held, &source, 0).expect("begun");
+        let error = download
+            .unhold(&BTreeSet::new(), &source)
+            .expect_err("too large");
+        assert_eq!(error.code, NetworkCode::QuotaExceeded);
     }
 
     #[test]

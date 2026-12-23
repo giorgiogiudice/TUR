@@ -219,6 +219,8 @@ string_enum! {
         AuditFailed => "TUR-NETWORK-HOST-004",
         /// The number of copies asked for is not usable.
         GoalInvalid => "TUR-NETWORK-HOST-005",
+        /// A new version of a hosted site does not fit next to the old one.
+        UpdateNeedsRoom => "TUR-NETWORK-HOST-006",
     }
 }
 
@@ -1281,8 +1283,9 @@ impl NetworkCode {
                             of the limit for one node or for all, or above what was offered.",
                 user_message: "Content of another computer was not stored, because it needs more \
                                space than you allow.",
-                technical_explanation: "The limits count every blob once for each node. While a \
-                                        new version replaces an old one, both count.",
+                technical_explanation: "The limits count every blob once for each node. Space that \
+                                        was promised to a download that is not finished counts as \
+                                        used.",
                 recovery_action: "Raise the limits for hosted content if you want to store it.",
             },
             NetworkCode::HostRefused => CodeEntry {
@@ -1324,6 +1327,21 @@ impl NetworkCode {
                 technical_explanation: "Copies are asked for only for sites this computer \
                                         publishes.",
                 recovery_action: "Choose a number up to 32 for a site that is published here.",
+            },
+            NetworkCode::UpdateNeedsRoom => CodeEntry {
+                code: self,
+                title: "No space for a new version",
+                severity: Severity::Notice,
+                detection: "What a new version of a hosted site adds to the old one is above what \
+                            is left of the limits, or above what was offered.",
+                user_message: "A new version of a site you host for another computer was not \
+                               stored, because it needs more space than you allow. The old version \
+                               was kept.",
+                technical_explanation: "The old version stays complete until the new one is, so \
+                                        for a while both are here. Only what they do not share \
+                                        counts twice.",
+                recovery_action: "Raise the limits for hosted content by the size of the site, at \
+                                  least until the new version is here.",
             },
         }
     }

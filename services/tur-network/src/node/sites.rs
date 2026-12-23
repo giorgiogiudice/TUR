@@ -369,6 +369,23 @@ impl Node {
         settings.hosting_quota_per_peer_bytes = per_peer_bytes;
         out.push(Action::Persist(StateFile::Settings));
         self.drop_unentitled(now_ms, out);
+        // What is under way may not fit any more. What is complete stays, also
+        // when it is above a lower limit.
+        let reserved: Vec<(Key, NodeId, u64)> = self
+            .work
+            .fetches
+            .iter()
+            .filter_map(|(key, fetch)| match key.1 {
+                Purpose::Host(peer) => Some((*key, peer, fetch.reserved)),
+                Purpose::Own => None,
+            })
+            .collect();
+        for (key, peer, bytes) in reserved {
+            let fits = self.room(&key, &peer).is_ok_and(|room| bytes <= room);
+            if !fits {
+                self.give_up(key, NetworkCode::QuotaExceeded, out);
+            }
+        }
     }
 
     /// The person changes what a node may do and where they say it is.
@@ -421,6 +438,31 @@ impl Node {
         self.work.garbage = true;
         out.push(Action::Persist(StateFile::Sites));
         out.push(Action::Persist(StateFile::Pins));
+        // A download for a node does not count what is hosted for that node
+        // anyway, and has to as soon as that is not so any more.
+        let hosted: Vec<(Key, NodeId)> = self
+            .work
+            .fetches
+            .keys()
+            .filter_map(|key| match key.1 {
+                Purpose::Host(peer) => Some((*key, peer)),
+                Purpose::Own => None,
+            })
+            .collect();
+        for (key, peer) in hosted {
+            if let Err(error) = self.recount(&key, &peer) {
+                self.give_up(key, error.code, out);
+            }
+        }
+    }
+
+    fn recount(&mut self, key: &Key, peer: &NodeId) -> Result<(), NetworkError> {
+        let still = self.state.pins.walk_hosted(&*self.store, peer)?.ids;
+        let fetch = self.work.fetches.get_mut(key);
+        if let Some(target) = fetch.and_then(|fetch| fetch.target.as_mut()) {
+            target.download.unhold(&still, &*self.store)?;
+        }
+        Ok(())
     }
 
     /// Deletes what is not needed any more, if there may be something.
@@ -1103,6 +1145,48 @@ impl Node {
         )
     }
 
+    /// How many bytes are on the disk that are not needed and not deleted yet,
+    /// apart from what belongs to this download, which is to take the place of
+    /// the one with this key.
+    fn leftovers(&self, key: &Key, download: &Download) -> Result<u64, NetworkError> {
+        let mut needed = self.state.pins.reachable(&*self.store)?;
+        needed.extend(download.ids());
+        for (other, fetch) in &self.work.fetches {
+            if other != key
+                && let Some(target) = &fetch.target
+            {
+                needed.extend(target.download.ids());
+            }
+        }
+        let mut bytes: u64 = 0;
+        for id in self.store.ids()? {
+            if !needed.contains(&id) {
+                bytes = bytes.saturating_add(self.store.size_of(&id).unwrap_or(0));
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Makes sure that a download for another node cannot bring this one above
+    /// its limits, not even for a moment.
+    ///
+    /// The old version stays complete until the new one is, so both are on the
+    /// disk at once. What they share is there once, and is counted once.
+    fn fit(&self, key: &Key, download: &mut Download) -> Result<(), NetworkError> {
+        let (site, Purpose::Host(for_peer)) = *key else {
+            return Ok(());
+        };
+        let reason = PinReason::Hosted { site, for_peer };
+        let pinned = self.state.pins.get(&reason);
+        // To repair a version that has its place already takes no new space.
+        if pinned.is_some_and(|pin| pin.root == download.root()) {
+            return Ok(());
+        }
+        let leftovers = self.leftovers(key, download)?;
+        let room = self.room(key, &for_peer)?;
+        download.tighten(room.saturating_sub(leftovers))
+    }
+
     /// Fetches this version, unless a later one is being fetched already.
     fn aim(
         &mut self,
@@ -1136,9 +1220,14 @@ impl Node {
                 return Ok(());
             }
         };
+        if let Err(error) = self.fit(&key, &mut download) {
+            self.give_up(key, error.code, out);
+            return Ok(());
+        }
         for source in sources {
             download.add_source(*source);
         }
+        let limit = download.limit();
         let complete = download.is_complete();
         let fetch = self
             .work
@@ -1146,11 +1235,15 @@ impl Node {
             .entry(key)
             .or_insert_with(|| Fetch::new(None, now_ms));
         fetch.reserved = limit.unwrap_or(0);
-        fetch.target = Some(Target {
+        let before = fetch.target.replace(Target {
             record: record.clone(),
             envelope: envelope.clone(),
             download,
         });
+        if before.is_some() {
+            // What it had fetched of the older version is of no use now.
+            self.work.garbage = true;
+        }
         if complete {
             self.complete(key, now_ms, out);
         }
@@ -1215,9 +1308,24 @@ impl Node {
         match key.1 {
             Purpose::Own => out.push(Action::Notify(Notice::SiteFetchFailed { site, code })),
             Purpose::Host(peer) => {
+                let code = match code {
+                    NetworkCode::QuotaExceeded => self.no_room(site, peer),
+                    code => code,
+                };
                 out.push(Action::Notify(Notice::Refused { peer, code }));
                 self.answer_offer(&peer, &site, &host_refusal(), out);
             }
+        }
+    }
+
+    /// Why there is no room for a site: for the first version, or for a new one
+    /// next to the one that is here.
+    fn no_room(&self, site: SiteId, for_peer: NodeId) -> NetworkCode {
+        let reason = PinReason::Hosted { site, for_peer };
+        if self.state.pins.get(&reason).is_some() {
+            NetworkCode::UpdateNeedsRoom
+        } else {
+            NetworkCode::QuotaExceeded
         }
     }
 
@@ -1659,10 +1767,16 @@ impl Node {
                 |pin| matches!(&pin.reason, PinReason::Hosted { for_peer, .. } if for_peer == peer),
             )
             .count();
-        let room = self.room(&(site, Purpose::Host(*peer)), peer)?;
+        let mut room = self.room(&(site, Purpose::Host(*peer)), peer)?;
+        if present.is_some() {
+            // What the new version shares with what is here needs no room. How
+            // much that is turns out when its manifests are here.
+            let held = self.state.pins.walk_hosted(&*self.store, peer)?;
+            room = room.saturating_add(held.size(&*self.store));
+        }
         if bytes > room || (present.is_none() && count >= MAX_SITES_PER_PEER) {
             return Err(NetworkError::new(
-                NetworkCode::QuotaExceeded,
+                self.no_room(site, *peer),
                 format!("{bytes} bytes were offered, and there is room for {room}"),
             ));
         }

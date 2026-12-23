@@ -542,6 +542,12 @@ pub fn draw_challenges(
 
 /// How many more bytes may be stored here for a node.
 ///
+/// What is hosted never takes more space than the limits, not even while a new
+/// version takes the place of an old one: the old one stays complete until the
+/// new one is, and what they do not share has to fit next to it. A host that
+/// is more than half full may therefore have to refuse an update that changes
+/// most of a site. It keeps the old version then.
+///
 /// Each blob counts once for every node that has it hosted. `reserved` is what
 /// downloads that are not finished may still take, for this node and for all
 /// nodes together.
