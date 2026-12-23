@@ -178,13 +178,13 @@ that is not honest, or never connected again, keeps what it has.
 
 ## What is not
 
-- **No transport.** No program here contacts another computer. The node is
-  tested in memory with a simulated network (`tests/support/mod.rs`), not
-  between real computers.
-- **No daemon** and no D-Bus interface. The setting `enabled` is stored, but
-  there is nothing yet that acts on it.
-- No command for copies on other nodes, for fetching or for withdrawing a site:
-  they need a running node. The library has them (`node::Command`).
+- **No transport here.** No program of this component contacts another
+  computer. The daemon in [`tur-networkd`](../tur-networkd) does, and acts on
+  the setting `enabled`. The node itself is tested in memory with a simulated
+  network (`tests/support/mod.rs`).
+- No D-Bus interface.
+- No command here for copies on other nodes, for fetching or for withdrawing a
+  site: they need a running node. `tur-networkd` has them.
 - No synchronisation or remote computing. The abilities `sync` and
   `compute-run` are reserved names.
 - Reserved for later, without a field or a format now: encrypted content,

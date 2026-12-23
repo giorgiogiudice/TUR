@@ -11,7 +11,9 @@ The transport is [iroh](https://github.com/n0-computer/iroh) 1.7.0: QUIC
 connections that are dialled by Ed25519 key. The key is that of the node, so
 the identity iroh proves is the node identifier.
 
-Status: written without a compiler (ADR-0005); CI is the first to build it.
+Status: written without a compiler (ADR-0005); CI is the first to build it. The
+transport and messages have passed there. Sites, hosting, the confirmed pairing
+and the gateway are newer, and have not been built yet.
 
 ## What it never does
 
@@ -28,6 +30,10 @@ Status: written without a compiler (ADR-0005); CI is the first to build it.
   certificate (PEM). It is accepted in addition to the public authorities.
 - **It logs no secret and no message.** Nodes are written as fingerprints
   unless `--verbose-ids` is given.
+- **It trusts nobody because of a ticket alone**, unless the invitation was made
+  with `--no-confirm`. A person compares six digits first.
+- **It serves browsers only on this computer**, and only if it was started with
+  `--gateway`. An address others could reach is refused.
 - **It does not run as root**, except with `--allow-root`, which is there for
   tests in network namespaces.
 
@@ -49,14 +55,74 @@ tur-networkd run --state-dir /tmp/tur-a --control /tmp/run-a/s --label A --allow
 tur-networkd run --state-dir /tmp/tur-b --control /tmp/run-b/s --label B --allow-loopback --bind 127.0.0.1:0 &
 
 tur-networkd --control /tmp/run-a/s invite --role peer > /tmp/run-a/ticket
-tur-networkd --control /tmp/run-b/s join - --role peer < /tmp/run-a/ticket
-tur-networkd --control /tmp/run-b/s peers
+tur-networkd --control /tmp/run-b/s join - --role peer --no-wait < /tmp/run-a/ticket
+tur-networkd --control /tmp/run-b/s pairings
+tur-networkd --control /tmp/run-a/s pairings
+tur-networkd --control /tmp/run-a/s confirm NODE-ID-OF-B
 tur-networkd --control /tmp/run-b/s send NODE-ID-OF-A "Hello"
 tur-networkd --control /tmp/run-a/s mailbox
 ```
 
-Both people see the same code in `peers`. If the codes differ, somebody is in
-between. A ticket is a secret until it is used.
+Both people see the same digits in `pairings`. If they differ, somebody else
+used the ticket: use `reject`, and make a new one. A ticket is a secret until it
+is used. Without `--no-wait`, `join` shows the digits itself and waits.
+
+## Commands
+
+Everything but `run` asks a daemon that is running. All but `watch` take
+`--json`. `tur-networkd help` has every option.
+
+| Command | |
+|---|---|
+| `run` | the daemon; `--gateway 127.0.0.1:PORT` serves browsers |
+| `status`, `watch`, `shutdown` | how it is, what happens, stop |
+| `enable`, `disable` | take part or not |
+| `invite`, `join`, `pairings`, `confirm`, `reject` | pairing |
+| `peers`, `peer set`, `revoke` | who is trusted, what they may do, and in which failure domain they are |
+| `send`, `mailbox` | messages |
+| `site create`, `site publish DIR --site NAME` | the key of a site, and its next version |
+| `site list`, `site status`, `operations` | what there is, and what is being done |
+| `site fetch`, `site unpin` | a copy of a site for oneself, and its end |
+| `site replicate --copies N`, `site withdraw` | copies on other nodes, and the end of a site |
+| `site export`, `site import` | a site as a directory, to carry it on a disk |
+| `hosting status`, `hosting set` | how much is kept for others |
+| `store status` | what is stored, and why |
+
+A peer may fetch only after `peer set NODE --abilities connect,message,blob-fetch`.
+To keep sites for a node, it needs `blob-store` here, and `hosting set --on`.
+
+`site publish`, `fetch`, `export` and `import` answer at once with the number of
+an operation; with `--wait` they return when it has ended. `site status` says
+how many hosts **answered an audit** within the last day. That is not the number
+of copies that will be there tomorrow. Hosts with the same failure-domain label
+count once.
+
+## Sites in a browser
+
+```sh
+tur-networkd run --gateway 127.0.0.1:8088
+# http://<site identifier>.localhost:8088/
+```
+
+- Each site has a host name of its own, so for the browser it is another origin
+  and cannot read what others have stored.
+- Only `<site identifier>.localhost` with the port of the gateway is answered.
+  Any other name gets 421, also an IP address. That is what stops a page
+  elsewhere whose name is pointed at this computer (DNS rebinding).
+- Only the current version of sites that were published, fetched or imported
+  here is served. What is kept for others is not, nor what was withdrawn.
+- Paths are looked up in the manifest of the site, never in the file system.
+  Every piece is checked against its content identifier before it is sent. If
+  the store is damaged, the answer breaks off.
+- Only GET and HEAD. A page may load only from its own site
+  (`Content-Security-Policy: default-src 'self'`), so scripts and styles inside
+  the HTML do not run, and neither does WebAssembly.
+- There is no password. **Every user of this computer can read the sites**
+  through the gateway.
+- The browser has to know that names below `localhost` are this computer. Not
+  every browser does.
+
+`src/gateway.rs` has the exact rules and codes.
 
 Without `--control`, the socket is `$XDG_RUNTIME_DIR/tur-network/control.sock`.
 Without `--state-dir`, the state is where `tur-network` has it.
@@ -82,8 +148,11 @@ parameters and results, `src/notices.rs` for the events of `subscribe`, and
   node with the lower identifier stays.
 - A connection is closed with one of these codes: 1 not wanted, 2 collision, 3
   replaced, 4 busy, 5 stopping. A revoked node and an unknown one both get 1.
-- Limits: 32 streams the other side opened for each connection, 64 frames
-  waiting on a stream, `max_peers` + 8 connections, 8 of them with nodes that
+- A frame is taken from a stream only after the node has dealt with the one
+  before and at most 1 MiB waits to be written there. So a peer that asks for
+  much and reads slowly waits, and fills no memory.
+- Limits: 32 streams the other side opened for each connection, 8 MiB waiting on
+  a stream, 30 seconds without progress when writing, `max_peers` + 8 connections, 8 of them with nodes that
   are not trusted, 10 000 messages in the mailbox.
 
 ## What peers learn
@@ -113,7 +182,13 @@ a new ticket helps.
 - Finding nodes in the local network (mDNS). The setting `lan_discovery` has no
   effect.
 - Finding nodes anywhere else, other than through addresses that were exchanged.
-- The gateway for websites.
+- Encryption of what is stored. Whoever can read the disk can read the sites.
+- Going on with a fetch after a restart. Blobs that are there are not fetched
+  again, but the fetch has to be asked for again.
+- In the gateway: parts of a file (`Range`), so a long video cannot be skipped
+  in; `Date`; the character set in `Content-Type`.
+- Through the daemon: other names for a site, and exporting the key of a site.
+  `tur-network` can do that while the daemon is stopped.
 - systemd units, and a place in the system image.
 - Evidence that hole punching works through real routers. An experiment with
   simulated ones is in [`tests/nat`](tests/nat/README.md); it is started by
@@ -121,7 +196,8 @@ a new ticket helps.
 
 ## Tests
 
-`tests/loopback.rs` runs whole daemons in one process on 127.0.0.1.
+`tests/loopback.rs` runs whole daemons in one process on 127.0.0.1, and
+`tests/sites.rs` does so with sites, hosts, the gateway and the digits.
 `tests/relay.rs` runs two that have no direct address, with a relay in the test
 process. The setting that accepts the certificate of that relay exists only if
 iroh is built with its feature `test-utils`, which is a dependency for tests
