@@ -176,11 +176,11 @@ tur-networkd site open SITE --to ./diary --wait
 |---|---|
 | `site create NAME --sealed` | A site is sealed from the beginning or never. `site publish` then needs no word for it, and never publishes it open |
 | `site share SITE --with NODE` | The node is given the key when it is connected and asks. **It also needs `blob-fetch`**, here or at a node with a copy, and `sealed_keys` switched on |
-| `site unshare SITE --with NODE --yes` | No more keys from the next version on. The node keeps what it has, and can read later what did not change |
+| `site unshare SITE --with NODE --yes` | No more keys from the next version on. The node keeps what it has, and can read later every part that is the same as in a version it could read |
 | `site rotate SITE` | The same content as the next version, under a new key, at once |
 | `site reseal SITE [--directory DIR] --yes` | Other keys for everything. It is all stored again and sent again to every node |
 | `site open SITE --to DIR` | The files, readable, in a new directory that only you can enter. For one file: `tur-network site cat`, which works while the daemon runs |
-| `site read-key show SITE` | Prints the key. **Whoever has it can read the site for ever.** Whoever loses every key has lost the site |
+| `site read-key show SITE` | Prints the key of the epoch the site is in. **Whoever has it can read every version of that epoch for ever.** It does not open a later epoch: print it again when `site status` shows another one. Whoever loses every key has lost the site |
 | `site read-key take -` | Takes such a key from the standard input. A version for it has to be known here |
 | `settings set sealed_keys true` | Ask for keys and keep them. `false` deletes those of the sites of others |
 | `settings set hosting_sealed VALUE` | For whom sealed sites are hosted: `nobody`, `own-nodes` (the default) or `everyone-allowed`. **Fewer than before deletes the copies of the others** |
@@ -194,11 +194,20 @@ tur-networkd site open SITE --to ./diary --wait
   in `sites/SITE.sealed.json`, with its title and the directory it was published from.
   If that file is damaged, the site is not published. If you move the key of a site by
   hand, take this file along.
-- The command line of the core does not know that second file. Do not publish a sealed
-  site with `tur-network site publish` while the daemon is stopped: it refuses only as
-  long as `sealed-sites.json` or a version of the site is there.
-- The gateway answers 404 as for a site it does not have. The log says
-  `gateway_refused` with `TUR-NETWORK-SEAL-009`, at most once a minute for a site.
+- `tur-network site publish`, which works while the daemon is stopped, refuses a site
+  that has that second file.
+- **The key file of a site does not say that the site is sealed.** A key that is moved
+  with `tur-network site key export` and `import`, or copied without the file beside
+  it, is the key of an open site on the other computer, and `site publish` there
+  sends the files out unsealed. Until that is changed (design, section 14): move a
+  sealed site only with its package and with `sites/SITE.sealed.json`.
+- `site unpin` deletes the read keys of a sealed site with the copy, and does not ask.
+  They come back only from the publisher's node or from a printed key.
+- Give `site read-key take` the key on the standard input (`-`). As an argument it can
+  be read by every user of the computer while the command runs.
+- The gateway answers for a sealed site exactly as for a site it has never heard of,
+  so that no program on the computer learns from it that the site is here. The log
+  says `gateway_refused` with `TUR-NETWORK-SEAL-009`, at most once a minute for a site.
 - `site import` does not replace a version that can be read by one that cannot, unless
   `--replace-readable` is given.
 
@@ -528,7 +537,9 @@ a new ticket helps.
 `tests/sealed.rs` does it with sealed sites: hosts without a key, readers that come and
 go, and state files that cannot be written. It searches what the daemons sent, stored
 and logged for keys and plain text. Two fields in `config.rs` (`Testing`) let a test
-record frames and log lines; no argument and no setting leads there.
+record frames and log lines; no argument and no setting leads there. They are compiled
+into every build, and one of them keeps read keys in memory: they have to move behind a
+feature before the daemon holds real data.
 `tests/names.rs` runs four witnesses and up to three followers, with short epochs.
 `tests/relay.rs` runs two that have no direct address, with a relay in the test
 process. The setting that accepts the certificate of that relay exists only if

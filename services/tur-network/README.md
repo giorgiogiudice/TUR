@@ -230,6 +230,12 @@ and sharing one takes a program around the node that asks it to. That is
 [`tur-networkd`](../tur-networkd/README.md#sealed-sites), whose part is written and
 **not yet compiled or run**.
 
+`site publish` here refuses a site that the list of sealed sites, a record of the site,
+or the file that the daemon writes beside its key (`sites/SITE.sealed.json`) calls
+sealed. **`site key export` and `site key import` carry none of the three**: on another
+computer the key of a sealed site is the key of an open one, until the key file itself
+says so ([design](../../docs/architecture/tur-network-private-data.md), section 14).
+
 A node does not give up a version it can read for one it cannot. While it has no key
 for a newer version, it keeps the older one, says so once and asks for the key. The
 newer one takes its place when it is here and opens. A package is held to the same

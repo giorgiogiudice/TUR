@@ -157,7 +157,9 @@ In detail:
    what did not change. No text calls this "revoking access" without that sentence.
 6. **A node reads sealed sites only if it was switched to.** The default node holds
    no read key. That is the kind of node to leave running unattended.
-7. **The gateway does not serve sealed sites** until it can tell who asks.
+7. **The gateway does not serve sealed sites** until it can tell who asks. Its answer
+   for one is the answer for a site the computer has never heard of, so that nobody
+   who asks learns that the site is there.
 8. **The person's key is on paper and on no node.** It signs the list of the
    person's nodes and nothing else. It is not an owner key of the name ledger, and
    neither is ever derived from the other without a new record.
@@ -242,25 +244,27 @@ Harder, and what must now be true elsewhere:
 
 ## Verification
 
-Nothing has run, so nothing has been shown. Stage 1 was written on 23 December 2026
-without a compiler; "written" below means that the test exists as text. Each stage is
-verified in CI, by the workflow that runs the network's tests today, and by nothing
-else. The test names are those of the design, section 13, which also says where a
-written test is less than what was asked.
+Stage 1 was written on 23 December 2026 without a compiler. The tests of the core ran
+in CI at commit `ca1d094` (run 51355800700, 294 tests): "ran" below means that, and
+nothing more. The daemon's part and its tests were written after that run; "written"
+means that the test exists as text and has never been compiled. Each stage is verified
+in CI, by the workflow that runs the network's tests today, and by nothing else. The
+test names are those of the design, section 13, which also says where a test is less
+than what was asked.
 
 | To be shown | By | State |
 |---|---|---|
-| The primitives are called correctly | RFC 8439 §2.8.2, RFC 5869 A.1 (T1, T2); from stage 3, RFC 9180 A.2 | T1, T2 written, not run |
-| The formats are unambiguous | An independent reference in Python, written from the document alone, gives the same bytes (T8) | The reference runs and checks itself against the RFCs; a third program written from the document reproduces its vectors. The Rust side is written, not run. The document had to be made exact about how JSON is written |
-| No chunk key meets two plaintexts | T3, T4, T10; review of the one sealing function | Written, not run. Read by the design's author: one sealing function, and no way in for a key or a hash from outside |
-| A host works without a key, and is given nothing that names content | Three daemons, the host blind (T12); a search of everything it was sent and stored for paths, the title, plaintext and plaintext hashes (T13) | Written for simulated nodes of the core, not run. Not written for daemons: the daemon has no command for sealed sites |
-| Hosts refuse what the format forbids | T14 to T16 | Written, not run |
-| Keys go only to the entitled, and wrong keys are never stored | T21 to T26 | Written for simulated nodes, not run. T26 searches no daemon's log |
-| Rotation closes later content, and only that | T27 and T29; **and T28, which shows that a removed reader still reads what did not change** | Written, not run. T27 has to change with the code (design, section 16) |
-| A sealed site stays sealed; an epoch never goes back | T31 | Written, not run |
-| A lying publisher is refused | T35 to T37; fuzzing of the four new parsers | T35 to T37 written, not run; T37 does not cover a key that comes after the broken version. Fuzzing not started |
-| The gateway serves no sealed site | T20 | Not started. A sealed site is left out of what the gateway is given, with a test of that choice; written, not run |
-| Nothing is lost by a crash while publishing | T11 | Written for the node's requests, not run. The program that publishes does not exist |
+| The primitives are called correctly | RFC 8439 §2.8.2, RFC 5869 A.1 (T1, T2); from stage 3, RFC 9180 A.2 | T1, T2 ran |
+| The formats are unambiguous | An independent reference in Python, written from the document alone, gives the same bytes (T8) | The reference runs and checks itself against the RFCs; a third program written from the document reproduces its vectors; the Rust code gave the same bytes in CI. The document had to be made exact about how JSON is written |
+| No chunk key meets two plaintexts | T3, T4, T10; review of the one sealing function | Ran. Read by the design's author: one sealing function, and no way in for a key or a hash from outside |
+| A host works without a key, and is given nothing that names content | Three daemons, the host blind (T12); a search of everything it was sent and stored for paths, the title, plaintext and plaintext hashes (T13) | Ran for simulated nodes of the core. Written for four daemons on loopback, never compiled; the design says what that search cannot find |
+| Hosts refuse what the format forbids | T14 to T16 | Ran |
+| Keys go only to the entitled, and wrong keys are never stored | T21 to T26 | Ran for simulated nodes. Written for daemons, with their logs, never compiled |
+| Rotation closes later content, and only that | T27 and T29; **and T28, which shows that a removed reader still reads what did not change** | Ran, with T27 changed as the design asked: the removed reader keeps the version it had |
+| A sealed site stays sealed; an epoch never goes back | T31 | Ran. **Not shown, because not written: that a sealed site whose key was moved to another node stays sealed there** (design, 14 and 16) |
+| A lying publisher is refused | T35 to T37; fuzzing of the four new parsers | T35 to T37 ran, T37 also with a key that comes after the broken version. Fuzzing not started |
+| The gateway serves no sealed site | T20 | A sealed site is left out of what the gateway is given, with a test of that choice. The test through a running gateway is written, never compiled |
+| Nothing is lost by a crash while publishing | T11 | Ran for the node's requests. For the daemon that publishes: written, never compiled, and only for a key file that cannot be written before the sealing |
 | The cost | One benchmark in CI, reported and not enforced | Not started |
 | A stolen node cannot act for the person; a suspension can be lifted | Stage 2 tests | Not started |
 | Recovery from the words alone | Stage 3: every state directory destroyed, a fourth node recovers through the host | Not started |
