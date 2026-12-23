@@ -12,6 +12,10 @@
 //! site: its package holds ciphertext, and is taken in without a key. Whoever
 //! has the package can verify all of it from the identifier of the site alone,
 //! and [`import`] does, before it takes anything.
+//!
+//! A version of a sealed site that can be read here is not given up for one in a
+//! package that cannot ([`check_readable`]), as it is not for one that another
+//! node has. The person can decide otherwise.
 
 use std::fs;
 use std::path::Path;
@@ -25,7 +29,8 @@ use crate::envelope::Envelope;
 use crate::files::{
     check_header, create_private_directory, from_document, read_optional, to_document, write_atomic,
 };
-use crate::sealed::Listing;
+use crate::sealed::{Listing, SealedVersion};
+use crate::sealkeys::SealedKeys;
 use crate::site::{SiteBook, SiteId, SiteRecord, verify_chain};
 
 /// The file with the records.
@@ -147,12 +152,16 @@ fn unusable(detail: String) -> NetworkError {
 /// of the records and every blob, and only then is anything stored. The site
 /// is pinned as fetched. The caller writes the book and the pins to the disk.
 ///
+/// With `replace_readable` the version in the package is taken even if
+/// [`check_readable`] would refuse it.
+///
 /// # Errors
 ///
 /// * [`NetworkCode::SitePackageInvalid`] if anything is missing or does not
 ///   verify.
 /// * [`NetworkCode::SiteRecordOld`] if a newer version is here already, and
 ///   the other codes of [`SiteBook::check`].
+/// * Those of [`check_readable`].
 /// * [`NetworkCode::StateUnwritable`], [`NetworkCode::StateUnreadable`]. Blobs
 ///   may be stored then, and nothing is pinned.
 pub fn import(
@@ -160,6 +169,8 @@ pub fn import(
     store: &mut dyn BlobStore,
     book: &mut SiteBook,
     pins: &mut Pins,
+    keys: &SealedKeys,
+    replace_readable: bool,
     now: u64,
 ) -> Result<SiteRecord, NetworkError> {
     let chain = read_chain(directory)?;
@@ -190,6 +201,9 @@ pub fn import(
             Listing::read(&source, &record.root).and_then(|listing| listing.check_lengths(&source));
         checked.map_err(|error| unusable(error.to_string()))?;
     }
+    if !replace_readable {
+        check_readable(&*store, &source, (&*book, &*pins, keys), record)?;
+    }
     let mut changed = book.clone();
     changed.insert_chain(&chain, now)?;
     for id in &walk.ids {
@@ -207,6 +221,52 @@ pub fn import(
         sealed: record.sealed.is_some(),
     });
     Ok(record.clone())
+}
+
+/// Makes sure that the version of a package, whose blobs are in `source`, does
+/// not take the place of one that can be read here unless it can be read too.
+///
+/// A version can be read if its head and its manifest open with a key that is
+/// here. If the person keeps none of the site, or none that can be read, every
+/// version is taken: a node that only stores a sealed site never has a key.
+///
+/// # Errors
+///
+/// * [`NetworkCode::SealKeyMissing`] if there is no key for the version in the
+///   package.
+/// * Those of [`SealedVersion::open`] if there is one and it does not open.
+pub fn check_readable(
+    store: &dyn BlobStore,
+    source: &dyn BlobStore,
+    (book, pins, keys): (&SiteBook, &Pins, &SealedKeys),
+    record: &SiteRecord,
+) -> Result<(), NetworkError> {
+    let site = record.site;
+    let pin = pins.get(&PinReason::Fetched { site });
+    let kept = pin
+        .filter(|pin| pin.root != record.root)
+        .and_then(|pin| book.version(&site, &pin.root));
+    let Some(kept) = kept else {
+        return Ok(());
+    };
+    let readable = keys
+        .for_record(kept)
+        .is_some_and(|key| SealedVersion::open(store, kept, key).is_ok());
+    if !readable {
+        return Ok(());
+    }
+    let epoch = record.sealed.as_ref().map_or(0, |sealed| sealed.epoch);
+    let Some(key) = keys.get(&site, epoch) else {
+        return Err(NetworkError::new(
+            NetworkCode::SealKeyMissing,
+            format!(
+                "version {} can be read here and there is no key for version {} in the package, \
+                 so nothing was imported",
+                kept.seq, record.seq
+            ),
+        ));
+    };
+    SealedVersion::open(source, record, key).map(|_| ())
 }
 
 fn read_chain(directory: &Path) -> Result<Vec<Envelope>, NetworkError> {
@@ -231,7 +291,9 @@ mod tests {
     use crate::blobstore::MemoryStore;
     use crate::content::{ContentId, sha_256};
     use crate::encoding::hex_encode;
-    use crate::sealed::{SealedVersion, check_read_key};
+    use crate::seal::{ReadKey, SealRandom};
+    use crate::sealed::{SealedBuilder, check_read_key, sign_sealed_version};
+    use crate::sealkeys::SealedSites;
     use crate::site::publish;
     use crate::testing::{Scratch, publish_sealed, site_secret};
 
@@ -263,7 +325,16 @@ mod tests {
         let mut store = MemoryStore::new();
         let mut book = SiteBook::default();
         let mut pins = Pins::default();
-        let result = import(directory, &mut store, &mut book, &mut pins, NOW);
+        let keys = SealedKeys::default();
+        let result = import(
+            directory,
+            &mut store,
+            &mut book,
+            &mut pins,
+            &keys,
+            false,
+            NOW,
+        );
         assert_eq!(store.ids(), Ok(Vec::new()));
         assert_eq!(book, SiteBook::default());
         assert_eq!(pins, Pins::default());
@@ -285,7 +356,15 @@ mod tests {
         let mut other_book = SiteBook::default();
         let mut pins = Pins::default();
         for _ in 0..2 {
-            let imported = import(&directory, &mut other, &mut other_book, &mut pins, NOW);
+            let imported = import(
+                &directory,
+                &mut other,
+                &mut other_book,
+                &mut pins,
+                &SealedKeys::default(),
+                false,
+                NOW,
+            );
             assert_eq!(imported, Ok(exported.clone()));
         }
         assert_eq!(other_book.history(&site), book.history(&site));
@@ -381,7 +460,15 @@ mod tests {
         let mut other = MemoryStore::new();
         let mut other_book = SiteBook::default();
         let mut pins = Pins::default();
-        let imported = import(&directory, &mut other, &mut other_book, &mut pins, NOW);
+        let imported = import(
+            &directory,
+            &mut other,
+            &mut other_book,
+            &mut pins,
+            &SealedKeys::default(),
+            false,
+            NOW,
+        );
         assert_eq!(imported, Ok(record.clone()));
         let pin = pins.iter().next().expect("a pin");
         assert!(pin.sealed && pin.root == record.root);
@@ -399,6 +486,117 @@ mod tests {
         assert_eq!(refused(&directory), NetworkCode::SitePackageInvalid);
     }
 
+    /// Seals and signs the version after `previous` as another epoch, with a
+    /// read key and a generation made of `number`.
+    fn next_epoch(
+        store: &mut MemoryStore,
+        previous: &Envelope,
+        number: u8,
+    ) -> (Envelope, SiteRecord, ReadKey) {
+        let secret = site_secret(1);
+        let site = secret.site_id();
+        let newest = SiteRecord::open(previous, NOW).expect("a record");
+        let random = SealRandom::from_bytes([number; 48]);
+        let key = random.read_key();
+        let (mut sites, mut keys) = (SealedSites::default(), SealedKeys::default());
+        // Without an entry the next version is a re-seal under a new epoch.
+        let fresh = (&key, random.generation());
+        sites
+            .prepare(site, &mut keys, Some(&newest), fresh, NOW)
+            .expect("prepared");
+        let mut builder = SealedBuilder::new(&secret, &random.generation());
+        builder.add_bytes(store, "a", b"later").expect("added");
+        let content = builder.finish(store).expect("finished");
+        let signed = sign_sealed_version(
+            store,
+            &secret,
+            &sites,
+            &keys,
+            Some(previous),
+            &content,
+            "title",
+            NOW,
+        );
+        let (envelope, record) = signed.expect("signed");
+        (envelope, record, key)
+    }
+
+    #[test]
+    fn a_package_does_not_replace_a_readable_version_with_one_that_is_not() {
+        let scratch = Scratch::new("package-readable");
+        let directory = scratch.path().join("out");
+        let mut store = MemoryStore::new();
+        let files: [(&str, &[u8]); 1] = [("a", b"first")];
+        let (first, old, old_key) = publish_sealed(&mut store, 1, &files, "title");
+        let (second, new, new_key) = next_epoch(&mut store, &first, 9);
+        let mut book = SiteBook::default();
+        book.insert(&first, NOW).expect("accepted");
+        // A reader of the first version.
+        let mut held = SealedKeys::default();
+        assert_eq!(held.take(&old, &old_key, None, NOW), Ok(true));
+        let kept = Pin {
+            root: old.root,
+            reason: PinReason::Fetched { site: old.site },
+            since: NOW,
+            sealed: true,
+        };
+        let mut readable = Pins::default();
+        readable.replace(kept);
+        let reader = (store.clone(), book.clone(), readable);
+
+        book.insert(&second, NOW).expect("accepted");
+        export(&store, &book, &new.site, &directory).expect("exported");
+
+        // Without the new key it is refused, and nothing is changed.
+        let (mut target, mut theirs, mut pins) = reader.clone();
+        let mut take = |keys: &SealedKeys, anyway: bool| {
+            let result = import(
+                &directory,
+                &mut target,
+                &mut theirs,
+                &mut pins,
+                keys,
+                anyway,
+                NOW,
+            );
+            let root = pins.iter().next().map(|pin| pin.root);
+            (result.map_err(|error| error.code), root)
+        };
+        let refused = (Err(NetworkCode::SealKeyMissing), Some(old.root));
+        assert_eq!(take(&held, false), refused);
+        // Whoever has no key loses nothing, and neither does who says so.
+        let taken = (Ok(new.clone()), Some(new.root));
+        assert_eq!(take(&held, true), taken);
+        let (mut target, mut theirs, mut pins) = reader.clone();
+        let blind = SealedKeys::default();
+        let result = import(
+            &directory,
+            &mut target,
+            &mut theirs,
+            &mut pins,
+            &blind,
+            false,
+            NOW,
+        );
+        assert_eq!(result, Ok(new.clone()));
+
+        // With the key that fits, it is taken.
+        let mut both = held.clone();
+        assert_eq!(both.take(&new, &new_key, None, NOW), Ok(true));
+        let (mut target, mut theirs, mut pins) = reader;
+        let result = import(
+            &directory,
+            &mut target,
+            &mut theirs,
+            &mut pins,
+            &both,
+            false,
+            NOW,
+        );
+        assert_eq!(result, Ok(new.clone()));
+        assert!(pins.holds(&new.site, &new.root));
+    }
+
     #[test]
     fn an_older_package_brings_nothing_back() {
         let scratch = Scratch::new("package-old");
@@ -412,7 +610,15 @@ mod tests {
         let mut target = store.clone();
         let mut newer = book.clone();
         let mut pins = Pins::default();
-        let result = import(scratch.path(), &mut target, &mut newer, &mut pins, NOW);
+        let result = import(
+            scratch.path(),
+            &mut target,
+            &mut newer,
+            &mut pins,
+            &SealedKeys::default(),
+            false,
+            NOW,
+        );
         assert_eq!(
             result.expect_err("refused").code,
             NetworkCode::SiteRecordOld

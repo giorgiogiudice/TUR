@@ -81,6 +81,10 @@ pub enum SiteCommand {
     Import {
         /// The directory
         directory: PathBuf,
+        /// Of a sealed site, take the version in the package even if it cannot
+        /// be read here and the one that is here can. That one is then given up
+        #[arg(long)]
+        replace_readable: bool,
     },
     /// Give up the copy of a site that was fetched or imported, and delete what
     /// nothing else needs. Nobody else can do this, not even its publisher
@@ -394,7 +398,10 @@ pub(super) fn site(
             site,
             directory: target,
         } => export(directory, site, target, json, out),
-        SiteCommand::Import { directory: source } => import(directory, source, json, out),
+        SiteCommand::Import {
+            directory: source,
+            replace_readable,
+        } => import(directory, source, *replace_readable, json, out),
         SiteCommand::Unpin { site } => unpin(directory, site, json, out),
         SiteCommand::Cat { site, path } => cat(directory, site, path, json, out),
         SiteCommand::Key { command } => match command {
@@ -803,13 +810,22 @@ fn export(
     print_version("site-exported", &record, json, out)
 }
 
-fn import(directory: &Path, source: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
+fn import(
+    directory: &Path,
+    source: &Path,
+    replace_readable: bool,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
     let mut local = Local::load(directory)?;
+    let keys = SealedKeys::load(&directory.join(StateFile::SealedKeys.as_str()))?;
     let record = package::import(
         source,
         &mut local.store,
         &mut local.book,
         &mut local.pins,
+        &keys,
+        replace_readable,
         now()?,
     )?;
     local.save_book()?;

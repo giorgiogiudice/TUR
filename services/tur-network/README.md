@@ -226,15 +226,16 @@ everything again. It takes nothing back that was read.
 | `hosting_sealed` | `own-nodes` | for whom sealed sites are hosted: `nobody`, `own-nodes` or `everyone-allowed` |
 
 The commands here show, print, export and import a sealed site. Creating, publishing
-and sharing one takes a program around the node that asks it to, and **none is
-written yet**: the daemon has no command for sealed sites, so today only the tests
-make one.
+and sharing one takes a program around the node that asks it to. That is
+[`tur-networkd`](../tur-networkd/README.md#sealed-sites), whose part is written and
+**not yet compiled or run**.
 
 A node does not give up a version it can read for one it cannot. While it has no key
 for a newer version, it keeps the older one, says so once and asks for the key. The
-newer one takes its place when it is here and opens. **Importing a package is the
-exception:** it replaces the version that is here, whatever keys there are
-([design](../../docs/architecture/tur-network-private-data.md), 7.2 and 16).
+newer one takes its place when it is here and opens. A package is held to the same
+rule: `site import` refuses it with `TUR-NETWORK-SEAL-001` if the version here can be
+read and there is no key for the one in the package. `--replace-readable` takes it
+anyway, and the readable version is then given up. (Written, not yet compiled or run.)
 
 | Code | Meaning |
 |---|---|
@@ -246,7 +247,7 @@ exception:** it replaces the version that is here, whatever keys there are
 | `TUR-NETWORK-SEAL-006` | Sealed and open versions are mixed, or an epoch went back |
 | `TUR-NETWORK-SEAL-007` | A node asked for a key it is not entitled to. It is not told why |
 | `TUR-NETWORK-SEAL-008` | A sealed site was offered, and is not hosted for that node |
-| `TUR-NETWORK-SEAL-009` | The gateway does not serve sealed sites. For the daemon; nothing here gives it |
+| `TUR-NETWORK-SEAL-009` | The gateway does not serve sealed sites. Only the log of the daemon has it |
 | `TUR-NETWORK-SEAL-010` | The file with the read keys cannot be used, or others can read it |
 
 ## What is not
