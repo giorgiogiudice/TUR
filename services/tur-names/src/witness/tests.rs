@@ -29,8 +29,10 @@ fn epoch_of(number: u8, from: u64) -> u64 {
         .expect("it leads one day")
 }
 
+/// A witness that has stored nothing yet, because nothing happened.
 fn fresh(number: u8) -> Witness {
-    Witness::new(witness(number), genesis(4), &Saved::default()).expect("a witness")
+    let nothing = Saved::default();
+    Witness::new(witness(number), genesis(4), &nothing, Store::Restored).expect("a witness")
 }
 
 fn proposal(block: SignedBlock) -> Message {
@@ -87,8 +89,9 @@ fn evidence(actions: &[Action]) -> Vec<Evidence> {
 #[test]
 fn a_witness_alone_finalises_and_then_rests() {
     let genesis = genesis(1);
+    let nothing = Saved::default();
     let mut alone =
-        Witness::new(witness(0), Arc::clone(&genesis), &Saved::default()).expect("a witness");
+        Witness::new(witness(0), Arc::clone(&genesis), &nothing, Store::Restored).expect("one");
     assert_eq!(proposals(&alone.handle(Event::Tick, 10 * EPOCH_MS)), 0);
     let operation = note(alone.chain().final_state(), 1);
     let id = operation.id();
@@ -115,7 +118,7 @@ fn a_witness_alone_finalises_and_then_rests() {
     assert_eq!(alone.waiting(), 0);
 
     // All of it is on the disk.
-    let again = Witness::new(witness(0), genesis, &saved).expect("restarted");
+    let again = Witness::new(witness(0), genesis, &saved, Store::Restored).expect("restarted");
     assert_eq!(again.chain().final_id(), alone.chain().final_id());
     assert_eq!(again.chain().tip(), alone.chain().tip());
     assert_eq!(again.votes(), alone.votes());
@@ -123,7 +126,8 @@ fn a_witness_alone_finalises_and_then_rests() {
 
 #[test]
 fn a_stranger_is_no_witness() {
-    let error = Witness::new(witness(9), genesis(4), &Saved::default()).expect_err("a stranger");
+    let error = Witness::new(witness(9), genesis(4), &Saved::default(), Store::New)
+        .expect_err("a stranger");
     assert_eq!(error.code, NamesCode::NotAWitness);
 }
 
@@ -232,7 +236,8 @@ fn a_restarted_witness_does_not_vote_twice() {
             saved.store(stored);
         }
     }
-    let mut again = Witness::new(witness(0), genesis(4), &saved).expect("restarted");
+    let mut again =
+        Witness::new(witness(0), genesis(4), &saved, Store::Restored).expect("restarted");
     let actions = give(&mut again, from, proposal(second), epoch);
     assert!(votes(&actions).is_empty());
 }
@@ -254,7 +259,8 @@ fn a_witness_that_forgot_a_chain_does_not_help_a_shorter_one() {
         },
         ..Saved::default()
     };
-    let mut forgetful = Witness::new(witness(0), genesis(4), &saved).expect("restarted");
+    let mut forgetful =
+        Witness::new(witness(0), genesis(4), &saved, Store::Restored).expect("restarted");
     let actions = give(&mut forgetful, from, proposal(block()), epoch);
     assert!(votes(&actions).is_empty());
     // The same without that memory votes.
@@ -502,4 +508,161 @@ fn the_waiting_operations_for_one_name_are_bounded() {
         voter.handle(Event::Submitted(operation), 100 * EPOCH_MS);
     }
     assert_eq!(voter.waiting(), MAX_PENDING_PER_NAME);
+}
+
+/// What is on the disk after some actions.
+fn on_disk(actions: &[Action]) -> Saved {
+    let mut saved = Saved::default();
+    for action in actions {
+        if let Action::Persist(stored) = action {
+            saved.store(stored.clone());
+        }
+    }
+    saved
+}
+
+#[test]
+fn a_crash_after_any_action_does_not_lead_to_two_votes() {
+    let epoch = epoch_of_another(0, 100);
+    let from = leader(&genesis(4), epoch);
+    let root = Chain::new(genesis(4)).final_id();
+    let make = |number: u8| {
+        let chain = Chain::new(genesis(4));
+        block_after(&chain, root, 1, epoch, vec![noted(number)])
+    };
+    let actions = give(&mut fresh(0), from, proposal(make(1)), epoch);
+    assert_eq!(votes(&actions).len(), 1);
+    let mut given = [0, 0];
+    for done in 0..=actions.len() {
+        let (carried_out, _) = actions.split_at(done);
+        let saved = on_disk(carried_out);
+        let mut again =
+            Witness::new(witness(0), genesis(4), &saved, Store::Restored).expect("restarted");
+        let before = votes(carried_out).len();
+        let after = votes(&give(&mut again, from, proposal(make(2)), epoch)).len();
+        assert!(before + after <= 1, "after {done} actions");
+        given[0] += before;
+        given[1] += after;
+    }
+    // Both happened: the first vote had left, and it was not even stored.
+    assert!(given[0] > 0 && given[1] > 0, "{given:?}");
+}
+
+/// What another witness says in an epoch: that it has nothing, or a notarized
+/// chain of this height.
+fn head(number: u8, epoch: u64, tip_height: u64) -> Message {
+    let genesis = genesis(4);
+    let nothing = genesis.ledger().genesis_block();
+    let head = Head {
+        v: 1,
+        ledger: genesis.ledger(),
+        at: epoch * EPOCH_MS,
+        final_height: 0,
+        final_block: nothing,
+        tip_height,
+        tip: nothing,
+    };
+    let head = SignedHead::sign(&witness(number), &head).expect("signed");
+    Message::Head { head }
+}
+
+/// A witness with a new store, and the first epoch after its window.
+fn forgetful() -> (Witness, u64, Vec<Action>) {
+    let mut voter =
+        Witness::new(witness(0), genesis(4), &Saved::default(), Store::New).expect("a witness");
+    let actions = voter.handle(Event::Tick, 100 * EPOCH_MS);
+    (voter, 100 + SILENT_EPOCHS, actions)
+}
+
+/// Whether a witness votes for a good block of another one, in the first epoch
+/// from one on that it does not lead.
+fn helps(voter: &mut Witness, from: u64) -> bool {
+    let epoch = epoch_of_another(0, from);
+    let root = voter.chain().final_id();
+    let block = block_after(voter.chain(), root, 1, epoch, vec![noted(1)]);
+    let by = leader(&genesis(4), epoch);
+    !votes(&give(voter, by, proposal(block), epoch)).is_empty()
+}
+
+#[test]
+fn a_witness_with_a_new_store_is_silent_until_it_has_heard_a_quorum() {
+    let (mut voter, first, actions) = forgetful();
+    assert!(voter.votes().silent);
+    // It says how far it is all the same. Else nobody could begin.
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        Action::Broadcast {
+            message: Message::Head { .. }
+        }
+    )));
+    assert!(!helps(&mut voter, 101));
+    // What the others say before the window is over does not count.
+    for number in 1..=3 {
+        give(&mut voter, number, head(number, first - 1, 0), first - 1);
+    }
+    voter.handle(Event::Tick, first * EPOCH_MS);
+    assert!(voter.votes().silent);
+    // Two are not a quorum, and nobody counts twice.
+    for number in [1, 2, 2] {
+        give(&mut voter, number, head(number, first, 0), first);
+    }
+    assert!(voter.votes().silent);
+    let actions = give(&mut voter, 3, head(3, first, 0), first);
+    assert!(!voter.votes().silent);
+    assert!(!on_disk(&actions).votes.silent);
+    assert!(helps(&mut voter, first + 1));
+}
+
+#[test]
+fn a_witness_with_a_new_store_does_not_lead_either() {
+    let (mut voter, first, _) = forgetful();
+    let epoch = epoch_of(0, 101);
+    assert!(epoch < first, "it leads one of many epochs");
+    voter.handle(Event::Submitted(noted(1)), (epoch - 1) * EPOCH_MS);
+    let actions = voter.handle(Event::Tick, epoch * EPOCH_MS);
+    assert_eq!(proposals(&actions), 0);
+}
+
+#[test]
+fn a_statement_counts_only_when_its_blocks_are_known() {
+    let (mut voter, first, _) = forgetful();
+    voter.handle(Event::Tick, first * EPOCH_MS);
+    for number in 1..=3 {
+        give(&mut voter, number, head(number, first, 1), first);
+    }
+    assert!(voter.votes().silent);
+    // Now it gets the block, and they say it again.
+    let root = voter.chain().final_id();
+    let block = block_after(voter.chain(), root, 1, 90, vec![noted(1)]);
+    let blocks = Message::Blocks {
+        blocks: vec![certify(&genesis(4), block, 90, 2)],
+        more: false,
+    };
+    give(&mut voter, 1, blocks, first);
+    assert!(voter.votes().silent);
+    for number in 1..=3 {
+        give(&mut voter, number, head(number, first, 1), first);
+    }
+    assert!(!voter.votes().silent);
+}
+
+#[test]
+fn another_restart_does_not_end_the_silence() {
+    let (_, first, actions) = forgetful();
+    let saved = on_disk(&actions);
+    assert!(saved.votes.silent);
+    assert_eq!(saved.votes.epoch, first - 1);
+    let mut again =
+        Witness::new(witness(0), genesis(4), &saved, Store::Restored).expect("restarted");
+    assert!(!helps(&mut again, 110));
+    again.handle(Event::Tick, first * EPOCH_MS);
+    assert!(again.votes().silent);
+    for number in 1..=3 {
+        give(&mut again, number, head(number, first, 0), first);
+    }
+    assert!(!again.votes().silent);
+    // A record that was written before there was such a silence is read.
+    let old = r#"{"epoch":7,"notarized_height":3,"halted":false}"#;
+    let old: VoteRecord = serde_json::from_str(old).expect("read");
+    assert!(!old.silent);
 }

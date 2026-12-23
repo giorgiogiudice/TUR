@@ -90,6 +90,13 @@ identifier and the number of the epoch.
    each other without a gap (`e`, `e + 1`, `e + 2`), everything up to the
    **second** of them is final, for ever.
 
+A witness that begins with an **empty store** cannot know whether it voted
+before. Whoever starts it says so (`Store::New`), and it stays silent for 66
+epochs and until it has heard from a quorum of others how far they are. So a new
+ledger needs that long to begin (about two minutes with the usual epoch of two
+seconds), and with up to five witnesses all of them have to be heard once.
+`src/witness.rs` has the reasons and what this does not cover.
+
 Witnesses pass on every block, vote and operation once, so nobody can tell half
 of them something in private for long. An operation waits at a witness until it
 is in a *final* block, or can never be valid after the last final block.
@@ -359,13 +366,18 @@ prevent.
 
 - Unit tests beside each module: every rule and every refusal with its code.
 - `tests/demonstration.rs`: the demonstration of the owner's brief, step by
-  step, with both names, and its variants.
+  step, with both names, and its variants. Every step also runs with a witness
+  that says nothing, and with one that makes two blocks and votes for everything.
 - `tests/names.rs`: names below names, several keys, recovery, the guard, and
   front-running: a client that shows a name too early loses it, a follower does
   not. Lifetimes are tested beside the rules, because the simulation is short.
-- `tests/consensus.rs`: three hundred schedules with late and lost messages,
-  partitions, crashes and one dishonest witness, checked for contradictions,
-  and the bounds for speed and silence in a calm network.
+- `tests/consensus.rs`: 128 schedules with late and lost messages, partitions,
+  crashes and one dishonest witness, in which six people register, change, trade
+  and recover three names. The final blocks are executed again independently: no
+  two nodes contradict each other, no name has two owners, one of an acceptance
+  and a cancellation counts, and the follower said nothing else. 48 schedules
+  with crashes at the moment of a vote, and 24 with a disk that is lost then. And
+  the bounds for speed and silence in a calm network.
 - `tests/cli.rs`: the program itself.
 
 The simulation in `tests/support` replaces the network. It shows how the rules

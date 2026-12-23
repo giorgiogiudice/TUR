@@ -13,11 +13,17 @@
 //! * Each node has a disk that holds what it asked to have written. A node can
 //!   crash, also in the middle of a list of actions, and begins again with its
 //!   disk.
+//! * A witness can crash at the moment it votes, with its disk or without
+//!   ([`Network::crash_at_vote`]).
+//! * What a witness says in its own name is remembered, and two votes in one
+//!   epoch are noticed ([`Network::double_votes`]).
 //! * A witness can be dishonest ([`Behaviour`]). The engine itself is honest;
 //!   the simulation knows its key and changes, adds or drops what it sends.
 
 // Each test program that uses this module uses only part of it.
 #![allow(dead_code)]
+
+pub mod traders;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -31,10 +37,10 @@ use tur_names::follower::{self, Outcome};
 use tur_names::op::{Operation, VerifiedOperation, commitment};
 use tur_names::record::NameRecord;
 use tur_names::wire::Message;
-use tur_names::witness::{self, Evidence, Saved};
+use tur_names::witness::{self, Evidence, Saved, Store};
 use tur_names::{
-    Action, BlockId, Commitment, Follower, Genesis, Name, OpId, OwnerSecret, OwnerSpec, Salt,
-    SignedOperation, State, Target, Witness,
+    Action, BlockId, Commitment, Follower, Genesis, Name, NameId, OpId, OwnerSecret, OwnerSpec,
+    Salt, SignedOperation, State, Target, Witness,
 };
 use tur_network::{NodeId, NodeSecret, SiteId, SiteSecret};
 
@@ -68,6 +74,10 @@ pub enum Behaviour {
     ServesNothing,
     /// It gives followers a block that only it signed, and claims to have many.
     ServesForgery,
+    /// It makes two blocks when it leads, and votes for everything.
+    Equivocates,
+    /// It hears everything and says nothing.
+    Silent,
     /// The next time it leads, it puts its favourites ([`Network::favour`])
     /// into its block and nothing else.
     FrontRuns,
@@ -83,8 +93,11 @@ struct Host {
     /// None while it is down.
     engine: Option<Engine>,
     disk: Saved,
+    /// What the next start of a witness is told about its disk.
+    store: Store,
     /// It crashes after so many more actions of a list.
     doom: Option<usize>,
+    trap: Option<Trap>,
     is_witness: bool,
 }
 
@@ -103,6 +116,25 @@ pub struct Links {
     pub most_ms: u64,
     /// How many of 1000 messages are lost.
     pub loss: u64,
+}
+
+/// What is left of the disk of a witness after a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disk {
+    /// Everything that was stored.
+    Kept,
+    /// Nothing, and whoever starts the witness again says so.
+    Lost,
+    /// Nothing, and whoever starts the witness again does not notice.
+    LostUnnoticed,
+}
+
+/// A crash that waits for a witness to vote.
+#[derive(Debug, Clone, Copy)]
+struct Trap {
+    /// How many actions that are not for the disk are carried out before.
+    messages: usize,
+    disk: Disk,
 }
 
 /// Quick and reliable.
@@ -124,7 +156,17 @@ pub struct Network {
     letters: BTreeMap<(u64, u64), Letter>,
     sent: u64,
     chance: u64,
-    evidence: Vec<Evidence>,
+    /// Which witness found out what about another one.
+    evidence: Vec<(NodeId, Evidence)>,
+    /// For which block a witness stood in an epoch, by what left it.
+    votes: BTreeMap<(NodeId, u64), BlockId>,
+    double_votes: Vec<(NodeId, u64)>,
+    falls: usize,
+    /// Who sent anything to anybody.
+    speakers: BTreeSet<NodeId>,
+    /// The names, their owners and their epochs after a final block, as the
+    /// first honest node had them.
+    owners: BTreeMap<u64, Vec<(NameId, OwnerSpec, u64)>>,
     outcomes: BTreeMap<(NodeId, OpId), Outcome>,
     rejections: BTreeMap<NodeId, Vec<NamesCode>>,
     halted: BTreeSet<NodeId>,
@@ -203,6 +245,12 @@ pub fn name(text: &str) -> Name {
 
 /// The genesis document of a ledger with the witnesses 1 to `count`.
 pub fn genesis(count: u8) -> Arc<Genesis> {
+    // Short, so that a recovery fits into a simulation.
+    genesis_with_delay(count, 10)
+}
+
+/// As [`genesis`], with this many epochs as the shortest delay of a recovery.
+pub fn genesis_with_delay(count: u8, epochs: u64) -> Arc<Genesis> {
     let body = GenesisBody {
         note: "simulation".to_owned(),
         witnesses: (1..=count).map(node).collect(),
@@ -210,8 +258,7 @@ pub fn genesis(count: u8) -> Arc<Genesis> {
         open_suffixes: vec!["ai".to_owned(), "tur".to_owned(), "tur.alt".to_owned()],
         max_ops: 16,
         max_registrations_per_key_per_day: 5,
-        // Short, so that a recovery fits into a simulation.
-        min_recovery_delay_ms: 10 * EPOCH_MS,
+        min_recovery_delay_ms: epochs * EPOCH_MS,
         min_commit_age_ms: COMMIT_EPOCHS * EPOCH_MS,
         max_commit_age_ms: DAY_MS,
         name_lifetime_ms: 365 * DAY_MS,
@@ -272,8 +319,14 @@ pub fn signed(
 impl Network {
     /// Witnesses with the numbers 1 to `witnesses`, in a calm network.
     pub fn new(witnesses: u8, seed: u64) -> Network {
+        Network::on(genesis(witnesses), seed)
+    }
+
+    /// The witnesses of a genesis document of [`genesis_with_delay`].
+    pub fn on(genesis: Arc<Genesis>, seed: u64) -> Network {
+        let witnesses = genesis.witnesses().len() as u8;
         let mut network = Network {
-            genesis: genesis(witnesses),
+            genesis,
             links: CALM,
             now_ms: START_MS,
             hosts: BTreeMap::new(),
@@ -284,6 +337,11 @@ impl Network {
             // Any number but zero.
             chance: (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
             evidence: Vec::new(),
+            votes: BTreeMap::new(),
+            double_votes: Vec::new(),
+            falls: 0,
+            speakers: BTreeSet::new(),
+            owners: BTreeMap::new(),
             outcomes: BTreeMap::new(),
             rejections: BTreeMap::new(),
             halted: BTreeSet::new(),
@@ -308,7 +366,10 @@ impl Network {
                 number,
                 engine: None,
                 disk: Saved::default(),
+                // As if it had run for a while and nothing had happened.
+                store: Store::Restored,
                 doom: None,
+                trap: None,
                 is_witness,
             },
         );
@@ -418,6 +479,56 @@ impl Network {
         let host = self.hosts.get_mut(&id).expect("a node");
         host.engine = None;
         host.doom = None;
+        host.trap = None;
+    }
+
+    /// Stops a witness the next time it votes or proposes, after it has stored
+    /// everything and carried out so many of the other actions. It begins again
+    /// at once, with what is left of its disk.
+    pub fn crash_at_vote(&mut self, id: NodeId, messages: usize, disk: Disk) {
+        let host = self.hosts.get_mut(&id).expect("a node");
+        if host.engine.is_some() {
+            host.trap = Some(Trap { messages, disk });
+        }
+    }
+
+    /// Stops a witness and deletes its disk. It begins again at once and is
+    /// told so.
+    pub fn delete_disk(&mut self, id: NodeId) {
+        self.fall(id, Disk::Lost);
+    }
+
+    fn fall(&mut self, id: NodeId, disk: Disk) {
+        self.crash(id);
+        self.falls += 1;
+        let host = self.hosts.get_mut(&id).expect("a node");
+        if disk != Disk::Kept {
+            host.disk = Saved::default();
+        }
+        host.store = match disk {
+            Disk::Lost => Store::New,
+            Disk::Kept | Disk::LostUnnoticed => Store::Restored,
+        };
+        self.restart(id);
+    }
+
+    /// How often a witness fell into [`Network::crash_at_vote`] or lost its
+    /// disk.
+    pub fn falls(&self) -> usize {
+        self.falls
+    }
+
+    /// Ends everything that is bad about the network and the honest nodes:
+    /// everybody runs, hears everybody, and does not crash.
+    pub fn heal(&mut self) {
+        self.reunite();
+        self.links = CALM;
+        for id in self.nodes() {
+            self.restart(id);
+            let host = self.hosts.get_mut(&id).expect("a node");
+            host.doom = None;
+            host.trap = None;
+        }
     }
 
     /// Stops a node in the middle of what it does next: after so many actions.
@@ -437,7 +548,12 @@ impl Network {
         }
         host.engine = Some(if host.is_witness {
             let secret = node_secret(host.number);
-            let witness = Witness::new(secret, genesis, &host.disk).expect("a witness");
+            // It stores something with its first event. Without one, it is
+            // still new.
+            if host.disk != Saved::default() {
+                host.store = Store::Restored;
+            }
+            let witness = Witness::new(secret, genesis, &host.disk, host.store).expect("a witness");
             Engine::Witness(Box::new(witness))
         } else {
             let sources = genesis.witnesses().to_vec();
@@ -470,6 +586,7 @@ impl Network {
     // ----- Messages -----------------------------------------------------
 
     fn post(&mut self, from: NodeId, to: NodeId, message: Message) {
+        self.speakers.insert(from);
         if self.random(1000) < self.links.loss {
             return;
         }
@@ -490,10 +607,26 @@ impl Network {
             Some(Engine::Witness(witness)) => witness.handle(event, now),
             _ => return,
         };
+        let votes = actions.iter().any(is_vote);
+        let final_blocks = actions
+            .iter()
+            .any(|action| matches!(action, witness::Action::Notify(witness::Notice::Final(_))));
+        let trap = self
+            .hosts
+            .get_mut(&id)
+            .and_then(|host| host.trap.take_if(|_| votes));
+        let mut messages = 0;
         for (number, action) in actions.into_iter().enumerate() {
             if self.is_doomed(id, number) {
                 return;
             }
+            if !matches!(action, witness::Action::Persist(_)) {
+                if trap.is_some_and(|trap| messages >= trap.messages) {
+                    break;
+                }
+                messages += 1;
+            }
+            self.note_vote(id, &action);
             match action {
                 witness::Action::Send { to, message } => self.speak(id, vec![to], message),
                 witness::Action::Broadcast { message } => {
@@ -505,7 +638,9 @@ impl Network {
                     host.disk.store(stored);
                 }
                 witness::Action::Notify(notice) => match notice {
-                    witness::Notice::Evidence(evidence) => self.evidence.push(*evidence),
+                    witness::Notice::Evidence(evidence) => {
+                        self.evidence.push((id, *evidence));
+                    }
                     witness::Notice::Halted(_) => {
                         self.halted.insert(id);
                     }
@@ -513,6 +648,53 @@ impl Network {
                 },
             }
         }
+        if final_blocks {
+            self.note_owners(id);
+        }
+        if let Some(trap) = trap {
+            self.fall(id, trap.disk);
+        }
+    }
+
+    /// Remembers for which block a witness stands, when that leaves it.
+    fn note_vote(&mut self, id: NodeId, action: &witness::Action) {
+        let witness::Action::Broadcast { message } = action else {
+            return;
+        };
+        let (epoch, block) = match message {
+            Message::Vote { vote } => {
+                let vote = vote.open(&self.genesis).expect("its own vote");
+                (vote.epoch, vote.block)
+            }
+            Message::Proposal { block } => {
+                let content = content(block).expect("its own block");
+                (content.epoch, block.id())
+            }
+            _ => return,
+        };
+        let known = *self.votes.entry((id, epoch)).or_insert(block);
+        if known != block {
+            self.double_votes.push((id, epoch));
+        }
+    }
+
+    /// Checks that after the last final block of a node every name has the
+    /// owner that it has at every other honest node after the same block.
+    fn note_owners(&mut self, id: NodeId) {
+        if self.behaviours.contains_key(&id) {
+            return;
+        }
+        let Some(chain) = self.chain(id) else {
+            return;
+        };
+        let height = chain.final_height();
+        let owners: Vec<(NameId, OwnerSpec, u64)> = chain
+            .final_state()
+            .records()
+            .map(|record| (record.id, record.owner.clone(), record.epoch))
+            .collect();
+        let known = self.owners.entry(height).or_insert_with(|| owners.clone());
+        assert_eq!(*known, owners, "two owners after block {height}");
     }
 
     fn follower_event(&mut self, id: NodeId, event: follower::Event) {
@@ -525,6 +707,9 @@ impl Network {
             Some(Engine::Follower(follower)) => follower.handle(event, now),
             _ => return,
         };
+        let final_blocks = actions
+            .iter()
+            .any(|action| matches!(action, follower::Action::Notify(follower::Notice::Final(_))));
         for (number, action) in actions.into_iter().enumerate() {
             if self.is_doomed(id, number) {
                 return;
@@ -548,6 +733,9 @@ impl Network {
                     follower::Notice::Final(_) => {}
                 },
             }
+        }
+        if final_blocks {
+            self.note_owners(id);
         }
     }
 
@@ -579,7 +767,8 @@ impl Network {
     fn speak(&mut self, from: NodeId, to: Vec<NodeId>, message: Message) {
         let behaviour = self.behaviours.get(&from).copied();
         match (behaviour, &message) {
-            (Some(Behaviour::TwoBlocks), Message::Proposal { block })
+            (Some(Behaviour::Silent), _) => {}
+            (Some(Behaviour::TwoBlocks | Behaviour::Equivocates), Message::Proposal { block })
                 if to.len() > 1 && self.is_own_block(from, block) =>
             {
                 let other = self.other_block(from, block);
@@ -654,7 +843,11 @@ impl Network {
 
     /// What a witness that votes for everything does when it gets a block.
     fn temptation(&mut self, from: NodeId, to: NodeId, message: &Message) {
-        if self.behaviours.get(&to) != Some(&Behaviour::VotesForAll) {
+        let behaviour = self.behaviours.get(&to);
+        if !matches!(
+            behaviour,
+            Some(Behaviour::VotesForAll | Behaviour::Equivocates)
+        ) {
             return;
         }
         let Message::Proposal { block } = message else {
@@ -812,9 +1005,53 @@ impl Network {
         self.hosts.keys().copied().collect()
     }
 
-    /// What was found out about dishonest witnesses.
-    pub fn evidence(&self) -> &[Evidence] {
-        &self.evidence
+    /// What was found out about dishonest witnesses, by anybody.
+    pub fn evidence(&self) -> Vec<&Evidence> {
+        self.evidence.iter().map(|(_, found)| found).collect()
+    }
+
+    /// What one witness found out about others.
+    pub fn evidence_at(&self, id: NodeId) -> Vec<&Evidence> {
+        self.evidence
+            .iter()
+            .filter(|(finder, _)| *finder == id)
+            .map(|(_, found)| found)
+            .collect()
+    }
+
+    /// The witnesses that stood for two blocks in one epoch by what their
+    /// engine said, and the epochs. What the simulation makes a dishonest one
+    /// say does not count.
+    pub fn double_votes(&self) -> &[(NodeId, u64)] {
+        &self.double_votes
+    }
+
+    /// The last epoch in which a witness voted or proposed.
+    pub fn last_vote(&self, id: NodeId) -> Option<u64> {
+        let own = self.votes.keys().filter(|(voter, _)| *voter == id);
+        own.map(|(_, epoch)| *epoch).max()
+    }
+
+    /// Whether a node ever sent anything.
+    pub fn has_spoken(&self, id: NodeId) -> bool {
+        self.speakers.contains(&id)
+    }
+
+    /// The epoch that it is.
+    pub fn epoch(&self) -> u64 {
+        self.genesis.epoch_at(self.now_ms)
+    }
+
+    /// Whether all honest nodes run and have the same last final block.
+    pub fn is_level(&self) -> bool {
+        let mut ends = BTreeSet::new();
+        for id in self.hosts.keys() {
+            if self.behaviours.contains_key(id) {
+                continue;
+            }
+            ends.insert(self.chain(*id).map(Chain::final_id));
+        }
+        ends.len() == 1 && !ends.contains(&None)
     }
 
     /// The nodes that found a contradiction and stopped.
@@ -944,6 +1181,7 @@ impl Network {
     /// Returns the height of the highest final block.
     pub fn assert_consistent(&self) -> u64 {
         assert!(self.halted.is_empty(), "somebody found a contradiction");
+        assert!(self.double_votes.is_empty(), "{:?}", self.double_votes);
         let mut longest: Option<&Chain> = None;
         for id in self.hosts.keys() {
             if self.behaviours.contains_key(id) {
@@ -973,8 +1211,18 @@ impl Network {
     }
 }
 
+/// Whether a witness stands for a block with this.
+fn is_vote(action: &witness::Action) -> bool {
+    matches!(
+        action,
+        witness::Action::Broadcast {
+            message: Message::Vote { .. } | Message::Proposal { .. },
+        }
+    )
+}
+
 /// What a block says, without any check.
-fn content(block: &SignedBlock) -> Option<Block> {
+pub fn content(block: &SignedBlock) -> Option<Block> {
     let envelope = serde_json::to_value(block).ok()?;
     let payload = envelope.get("payload")?.as_str()?;
     serde_json::from_str(payload).ok()

@@ -31,13 +31,50 @@
 //! restart it neither votes nor proposes until it knows a chain that is at
 //! least as high again.
 //!
+//! # A witness that lost its store
+//!
+//! If the store is gone, none of that helps, and an empty store looks the same
+//! as that of a witness that never ran. So whoever starts a witness says which
+//! it is ([`Store`]). With a new store the witness passes on, answers and says
+//! how far it is, but it is **silent**: it neither votes nor proposes until
+//! both of these are so.
+//!
+//! 1. **[`SILENT_EPOCHS`] epochs have passed since it began.** That is about the
+//!    vote it may have given just before. By a clock that never goes back, one
+//!    epoch would do. But the clock can have been ahead by one epoch before,
+//!    since others take a vote that early, and it can be behind now. Others take
+//!    a vote for up to [`KEEP_EPOCHS`] epochs after its time. So after two more
+//!    than that, every epoch that it could have voted in before is one for which
+//!    nobody takes a vote any more, or one for which it does not vote.
+//! 2. **A quorum of *other* witnesses said after that how far they are, and it
+//!    knows a notarized chain at least as high as each of theirs.** That is about
+//!    the chain it knew. If a block is final because of its vote, a quorum voted
+//!    for the block after that one, and each of them knew the final block to be
+//!    notarized. Any quorum of others has at least a third of all witnesses in
+//!    common with them, and fewer are dishonest. Its statement is from after the
+//!    window, so it was made after that vote. If there are not as many others,
+//!    all of them have to say so.
+//!
+//! The silence is part of [`VoteRecord`], so another restart does not end it.
+//!
+//! What this does **not** cover: a clock that is behind by more than
+//! [`KEEP_EPOCHS`] epochs after the loss; a disk that brings back an *older*
+//! store, which looks like a good one; a ledger with a single witness, which has
+//! nobody to ask; and somebody who says that a store is not new although it is.
+//!
+//! What it costs: a new ledger begins only after the window, and with up to
+//! five witnesses only when every one of them has been heard. A witness that lost
+//! its store does not come back while too many others are away. With four, one
+//! that is away is too many. Two of the three others would be enough if nobody
+//! were dishonest, but a witness without a memory cannot know that.
+//!
 //! # What the surrounding program does
 //!
 //! * It proves who a message is from before it reports it.
 //! * It reports an [`Event::Tick`] several times in each epoch.
 //! * It carries out the actions **in the order they are given** and does not
 //!   begin with a later one before a [`Action::Persist`] is on the disk. If a
-//!   write fails it stops the witness.
+//!   write fails it stops the witness. [`Stored`] says what that is good for.
 //! * It limits how much a stranger may send. The witness has limits for what
 //!   it keeps, not for how often it is asked.
 //!
@@ -72,20 +109,56 @@ pub const MAX_PENDING_PER_NAME: usize = 8;
 /// How many epochs old proposals and votes are remembered.
 pub const KEEP_EPOCHS: u64 = 64;
 
+/// How many epochs a witness with a new store is silent at least. The
+/// documentation of this module says why it is this number.
+pub const SILENT_EPOCHS: u64 = KEEP_EPOCHS + 2;
+
+/// Where the [`Saved`] that a witness begins with is from. Only the surrounding
+/// program can know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    /// There was no record of votes: the witness never ran, or what it stored is
+    /// lost. Nobody can tell which, so it is silent for a while.
+    New,
+    /// It was read from the disk, with the record of votes that was written
+    /// last.
+    Restored,
+}
+
 /// What a witness must never forget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoteRecord {
-    /// The last epoch in which it voted or proposed.
+    /// The last epoch in which it voted or proposed, or in which it will not
+    /// do so because it began with a new store.
     pub epoch: u64,
     /// The height of the longest notarized chain it has known.
     pub notarized_height: u64,
     /// Whether it saw two final blocks that contradict each other. Then it
     /// does nothing any more.
     pub halted: bool,
+    /// Whether it began with a new store ([`Store::New`]) and has not heard from
+    /// enough others since. Then it neither votes nor proposes.
+    #[serde(default)]
+    pub silent: bool,
 }
 
 /// Something that has to be on the disk before the next action.
+///
+/// # The contract
+///
+/// Whatever is **after** an [`Action::Persist`] in a list of actions may begin
+/// only when that is on the disk for good, so that it survives a loss of power.
+/// All actions of one event are carried out before those of the next.
+///
+/// * **Allowed:** everything was stored, and then the program ended before some
+///   or all of the messages left. The vote is lost, and nobody gets another one
+///   for that epoch. Also allowed is that the program ended between two things
+///   that were to be stored, because no message had left then.
+/// * **Not allowed:** a message left, and something that was to be stored before
+///   it is missing after the restart. Then the witness can vote twice in an
+///   epoch, or for a chain that is too short, and nothing here can notice. If
+///   the store is known to be lost, say so with [`Store::New`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stored {
     /// Blocks that became final. They are added to the ones before.
@@ -97,6 +170,10 @@ pub enum Stored {
 }
 
 /// Everything that was stored, as it is needed after a restart.
+///
+/// It has to be the result of **all** that was to be stored before the last
+/// message that left ([`Stored`]), in that order. More is fine, less is not, and
+/// neither is a copy from an earlier time.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Saved {
     /// The final blocks from height 1.
@@ -281,10 +358,18 @@ pub struct Witness {
     asked: BTreeMap<NodeId, u64>,
     /// The notarized blocks that were stored last.
     stored: BTreeSet<BlockId>,
+    /// Whether the silence of a new store has not begun yet. It begins with
+    /// the first event, because that says what time it is.
+    new_store: bool,
+    /// While it is silent: the others that said in time how far they are, and
+    /// are not further than what is known here.
+    heard: BTreeSet<NodeId>,
 }
 
 impl Witness {
-    /// A witness that begins, or goes on with what it stored.
+    /// A witness that begins, or goes on with what it stored. `store` says which
+    /// of the two it is, as far as anybody can know. The documentation of this
+    /// module says what follows from [`Store::New`].
     ///
     /// # Errors
     ///
@@ -294,6 +379,7 @@ impl Witness {
         secret: NodeSecret,
         genesis: Arc<Genesis>,
         saved: &Saved,
+        store: Store,
     ) -> Result<Witness, NamesError> {
         let me = secret.node_id();
         if !genesis.is_witness(&me) {
@@ -304,11 +390,14 @@ impl Witness {
         }
         let chain = Chain::restore(genesis, &saved.finals, &saved.open)?;
         let stored = chain.firm().clone();
+        let new_store = store == Store::New;
+        let mut votes = saved.votes;
+        votes.silent |= new_store;
         Ok(Witness {
             secret,
             me,
             chain,
-            votes: saved.votes,
+            votes,
             epoch: 0,
             now_ms: 0,
             first: BTreeMap::new(),
@@ -318,6 +407,8 @@ impl Witness {
             arrivals: 0,
             asked: BTreeMap::new(),
             stored,
+            new_store,
+            heard: BTreeSet::new(),
         })
     }
 
@@ -357,6 +448,12 @@ impl Witness {
         // A clock that was set back shows an epoch that is over. Nothing is
         // signed until it is past the highest one again.
         let current = epoch == self.epoch;
+        if self.new_store {
+            self.new_store = false;
+            let last = epoch.saturating_add(SILENT_EPOCHS - 1);
+            self.votes.epoch = self.votes.epoch.max(last);
+            out.votes = true;
+        }
 
         match event {
             Event::Tick => {}
@@ -378,6 +475,7 @@ impl Witness {
             }
         }
         self.settle(&mut out);
+        self.end_silence(&mut out);
         if begins {
             self.begin_epoch(&mut out);
         }
@@ -449,6 +547,18 @@ impl Witness {
         out.votes = true;
         if let Some(conflict) = self.chain.conflict() {
             out.notices.push(Notice::Halted(Box::new(conflict.clone())));
+        }
+    }
+
+    /// Ends the silence of a new store if the time is over and enough others
+    /// have said how far they are.
+    fn end_silence(&mut self, out: &mut Outbox) {
+        let genesis = self.chain.genesis();
+        let others = genesis.witnesses().len() - 1;
+        let enough = self.heard.len() >= genesis.quorum().min(others);
+        if self.votes.silent && enough && self.epoch > self.votes.epoch {
+            self.votes.silent = false;
+            out.votes = true;
         }
     }
 
@@ -705,7 +815,8 @@ impl Witness {
     /// it is asked.
     fn other_head(&mut self, from: NodeId, signed: &SignedHead, out: &mut Outbox) {
         match signed.open(self.chain.genesis()) {
-            Ok((_, head)) => {
+            Ok((witness, head)) => {
+                self.listen(witness, &head);
                 let behind = head.final_height > self.chain.final_height();
                 let height = self.chain.tip().1;
                 if behind || (head.tip_height >= height && !self.chain.is_firm(&head.tip)) {
@@ -713,6 +824,16 @@ impl Witness {
                 }
             }
             Err(error) => out.reject(from, error),
+        }
+    }
+
+    /// While this witness is silent: notes that another one said how far it is,
+    /// if that was after the window and no notarized chain is missing here.
+    fn listen(&mut self, witness: NodeId, head: &Head) {
+        let after = self.chain.genesis().epoch_at(head.at) > self.votes.epoch;
+        let known = self.chain.tip().1 >= head.tip_height;
+        if self.votes.silent && after && known && witness != self.me {
+            self.heard.insert(witness);
         }
     }
 
@@ -811,6 +932,7 @@ impl Witness {
     fn propose(&mut self, out: &mut Outbox) {
         let epoch = self.epoch;
         if self.votes.halted
+            || self.votes.silent
             || self.votes.epoch >= epoch
             || self.chain.genesis().leader(epoch) != self.me
         {
@@ -865,7 +987,7 @@ impl Witness {
     /// it.
     fn vote(&mut self, out: &mut Outbox) {
         let epoch = self.epoch;
-        if self.votes.halted || self.votes.epoch >= epoch {
+        if self.votes.halted || self.votes.silent || self.votes.epoch >= epoch {
             return;
         }
         let Some(&id) = self.first.get(&epoch) else {
