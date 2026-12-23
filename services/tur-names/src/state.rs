@@ -197,6 +197,18 @@ pub struct Applied {
     pub changed: Vec<NameId>,
 }
 
+/// The names below a name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Below<'a> {
+    /// The delegated names. They are part of the name, and whoever gets it
+    /// gets them.
+    pub included: Vec<&'a NameRecord>,
+    /// All others, at any depth. They have owners of their own, and a transfer
+    /// of the name does **not** include them. The owner of the name can neither
+    /// change nor remove them.
+    pub not_included: Vec<&'a NameRecord>,
+}
+
 /// Whether an operation is valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -525,6 +537,24 @@ impl State {
     /// long as it is remembered.
     pub fn spent_at(&self, operation: &OpId) -> Option<u64> {
         self.spent.get(operation).map(|one| one.height)
+    }
+
+    /// The names below a name, by what a transfer of it includes, each list in
+    /// the order of the names.
+    pub fn below(&self, name: &Name) -> Below<'_> {
+        let id = name.id(&self.rules.ledger);
+        let mut below = Below::default();
+        for record in self.records().filter(|record| record.name.is_below(name)) {
+            if record.mode == Mode::Delegated && record.parent == Some(id) {
+                below.included.push(record);
+            } else {
+                below.not_included.push(record);
+            }
+        }
+        for list in [&mut below.included, &mut below.not_included] {
+            list.sort_unstable_by(|one, other| one.name.as_str().cmp(other.name.as_str()));
+        }
+        below
     }
 
     /// The hash of the whole state. The documentation of this module defines

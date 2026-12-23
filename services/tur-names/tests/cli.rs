@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use support::{DAY_MS, Network, node, owner, shows, single, site};
+use tur_names::op::SubnameMode;
 use tur_names::owner::write_new_owner_key;
 use tur_names::{Genesis, NamesError, OwnerSpec, SignedOperation, State, Target};
 use tur_network::ContentId;
@@ -147,6 +148,14 @@ fn saved_state(scratch: &Scratch, offered: bool) {
     network.epochs(1);
     network.register(office, "example.tur", 1, shows(1));
     if offered {
+        for (child, mode) in [
+            ("www.example.tur", SubnameMode::Delegated { manager: None }),
+            ("shop.example.tur", SubnameMode::Independent { owner: single(5) }),
+        ] {
+            let child = support::name(child);
+            let action = tur_names::Action::SubnameCreate { child, mode };
+            network.done(office, "example.tur", action, &[&owner(1)]);
+        }
         let keys = vec![owner(21).key(), owner(22).key(), owner(23).key()];
         let offer = tur_names::Action::TransferStart {
             to: OwnerSpec::new(keys, 2).expect("2 of 3"),
@@ -285,6 +294,13 @@ fn two_of_three_people_sign_the_same_file() {
     ]);
     // Who accepts an unpinned site is told what that means.
     assert!(shown.contains("PREVIOUS OWNER"), "{shown}");
+    // And which names come with it and which do not.
+    assert!(shown.contains("DO NOT GO ALONG: 1"), "{shown}");
+    assert!(shown.contains("shop.example.tur, owned by"), "{shown}");
+    let show = ["op", "show", "accept.json", "--state", "state.json"];
+    let below = scratch.json(&show)["below"].clone();
+    assert_eq!(below["included"][0]["name"], "www.example.tur");
+    assert_eq!(below["not_included"][0]["name"], "shop.example.tur");
     let id = scratch.operation("accept.json").id();
     scratch.ok(&["op", "sign", "accept.json", "--key", &second]);
     let both = scratch.operation("accept.json");
@@ -366,11 +382,13 @@ fn a_saved_state_is_shown_and_damage_is_noticed() {
     assert!(shown.contains("example.tur"), "{shown}");
     let shown = scratch.ok(&["state", "show", "state.json", "--name", "example.tur"]);
     assert!(shown.contains("OFFERED TO"), "{shown}");
+    assert!(shown.contains("www.example.tur, showing"), "{shown}");
+    assert!(shown.contains("shop.example.tur, owned by"), "{shown}");
     let expected = Target::newest(site(1)).to_string();
     assert!(shown.contains(&expected), "{shown}");
     let history = scratch.json(&["state", "history", "state.json", "--name", "example.tur"]);
     let entries = history["history"].as_array().expect("a list");
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 4);
     let other = ["state", "show", "state.json", "--name", "other.tur"];
     scratch.refused(&other, "TUR-NAMES-NAME-004");
 

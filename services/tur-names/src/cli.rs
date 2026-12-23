@@ -11,7 +11,8 @@
 //!   from a state snapshot.
 //! * `op sign`: add the signature of another owner.
 //! * `op show`: say in plain words what an operation does, who has signed it
-//!   and who still has to.
+//!   and who still has to. For an acceptance and with a saved state also which
+//!   names below the name go along and which do not.
 //! * `state show`, `state history`: look at a state snapshot.
 //! * `codes`: the error-code registry.
 //!
@@ -52,6 +53,7 @@ use crate::owner::{OwnerKey, OwnerSpec, load_owner_key, write_new_owner_key};
 use crate::parties::{Party, parties};
 use crate::record::{HistoryEntry, NameRecord};
 use crate::snapshot::{ReadSnapshot, Snapshot};
+use crate::state::Below;
 
 /// One second in milliseconds.
 const SECOND_MS: u64 = 1000;
@@ -575,6 +577,9 @@ struct OperationReport<'a> {
     description: Vec<String>,
     signers: &'a [OwnerKey],
     parties: Vec<Party>,
+    /// For an acceptance and with a saved state only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    below: Option<BelowReport<'a>>,
 }
 
 #[derive(Serialize)]
@@ -605,6 +610,14 @@ struct RecordReport<'a> {
     height: u64,
     at: u64,
     record: &'a NameRecord,
+    below: BelowReport<'a>,
+}
+
+/// The names below a name. A transfer includes only the first list.
+#[derive(Serialize)]
+struct BelowReport<'a> {
+    included: Vec<NameLine<'a>>,
+    not_included: Vec<NameLine<'a>>,
 }
 
 #[derive(Serialize)]
@@ -1130,6 +1143,12 @@ fn print_operation(
         .zip(operation.name.as_ref())
         .and_then(|(snapshot, name)| snapshot.state.record(name));
     let parties = parties(&verified, record);
+    // Whoever accepts a name has to know what comes with it and what not.
+    let accepts = matches!(operation.action, Action::TransferAccept { .. });
+    let below = snapshot
+        .zip(operation.name.as_ref())
+        .filter(|_| accepts)
+        .map(|(snapshot, name)| snapshot.state.below(name));
     if json {
         let report = OperationReport {
             schema_version: SCHEMA_VERSION,
@@ -1140,6 +1159,7 @@ fn print_operation(
             description: operation.action.describe(),
             signers: verified.signers(),
             parties,
+            below: below.as_ref().map(below_report),
         };
         return print_json(&report, out);
     }
@@ -1153,6 +1173,15 @@ fn print_operation(
     }
     for party in &parties {
         lines.extend(party.describe());
+    }
+    if let Some(below) = &below {
+        lines.extend(below_lines(below));
+    } else if accepts {
+        lines.push(
+            "Some names below it may belong to others and not go along. A saved state tells \
+             (--state)."
+                .to_owned(),
+        );
     }
     lines.push(
         "The signatures are good. Whether these keys may do this is decided by the ledger."
@@ -1385,6 +1414,7 @@ fn state_show(
         .state
         .record(&name)
         .ok_or_else(|| NamesError::new(NamesCode::NameUnknown, format!("{name} is not there")))?;
+    let below = snapshot.state.below(&name);
     if json {
         let report = RecordReport {
             schema_version: SCHEMA_VERSION,
@@ -1393,6 +1423,7 @@ fn state_show(
             height: snapshot.height,
             at: snapshot.at,
             record,
+            below: below_report(&below),
         };
         return print_json(&report, out);
     }
@@ -1437,7 +1468,56 @@ fn state_show(
             recovery.ready_at
         ));
     }
+    lines.extend(below_lines(&below));
     print_lines(&lines, out)
+}
+
+fn name_line(record: &NameRecord) -> NameLine<'_> {
+    NameLine {
+        id: record.id,
+        name: &record.name,
+        owner: &record.owner,
+        epoch: record.epoch,
+        version: record.version,
+        target: record.target,
+    }
+}
+
+fn below_report<'a>(below: &Below<'a>) -> BelowReport<'a> {
+    let lines = |records: &[&'a NameRecord]| -> Vec<NameLine<'a>> {
+        records.iter().map(|&one| name_line(one)).collect()
+    };
+    BelowReport {
+        included: lines(&below.included),
+        not_included: lines(&below.not_included),
+    }
+}
+
+/// The names below a name, in words.
+fn below_lines(below: &Below<'_>) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Names below it that go along on a transfer: {}",
+        below.included.len()
+    )];
+    for record in &below.included {
+        lines.push(format!(
+            "  {}, showing {}",
+            record.name,
+            target_text(record.target.as_ref())
+        ));
+    }
+    lines.push(format!(
+        "NAMES BELOW IT THAT BELONG TO OTHERS AND DO NOT GO ALONG: {}",
+        below.not_included.len()
+    ));
+    for record in &below.not_included {
+        lines.push(format!(
+            "  {}, owned by {}",
+            record.name,
+            record.owner.describe()
+        ));
+    }
+    lines
 }
 
 fn print_names(snapshot: &ReadSnapshot, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
@@ -1446,14 +1526,7 @@ fn print_names(snapshot: &ReadSnapshot, json: bool, out: &mut dyn Write) -> Resu
         let names = snapshot
             .state
             .records()
-            .map(|record| NameLine {
-                id: record.id,
-                name: &record.name,
-                owner: &record.owner,
-                epoch: record.epoch,
-                version: record.version,
-                target: record.target,
-            })
+            .map(name_line)
             .collect();
         let report = NamesReport {
             schema_version: SCHEMA_VERSION,

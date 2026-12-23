@@ -98,6 +98,13 @@ impl Name {
         Name::parse(self.after_first_label()).ok()
     }
 
+    /// Whether this is below another name, by one label or more.
+    pub fn is_below(&self, above: &Name) -> bool {
+        self.as_str()
+            .strip_suffix(above.as_str())
+            .is_some_and(|rest| rest.ends_with('.'))
+    }
+
     /// Whether this name is exactly one label below another.
     pub fn is_child_of(&self, parent: &Name) -> bool {
         self.after_first_label() == parent.0

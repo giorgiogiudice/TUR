@@ -275,6 +275,11 @@ fn while_a_name_is_offered_nothing_below_it_changes() {
         let code = town.refused(subject, action, &[&owner(signer)]);
         assert_eq!(code, NamesCode::TransferPending, "{word} on {subject}");
     }
+    // The recipient sees what comes along.
+    let answer = town.network.follower(town.office).below(&name(NAME));
+    assert_eq!(answer.value.included, [town.record(CHILD)]);
+    assert!(answer.value.not_included.is_empty());
+    assert!(answer.verified_as_of.is_some());
     // What was offered is what is transferred.
     let shown = town.record(CHILD).target;
     town.done(NAME, accept(transfer), &[&owner(2)]);

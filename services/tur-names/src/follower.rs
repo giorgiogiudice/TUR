@@ -56,7 +56,7 @@ use crate::op::{Action as Change, SignedOperation, Target, VerifiedOperation};
 use crate::owner::OwnerKey;
 use crate::record::{HistoryEntry, NameRecord};
 use crate::snapshot::Snapshot;
-use crate::state::Verdict;
+use crate::state::{Below, Verdict};
 use crate::wire::Message;
 use crate::witness::{Saved, Stored};
 
@@ -567,6 +567,13 @@ impl Follower {
     /// The record of a name.
     pub fn record(&self, name: &Name) -> Answer<Option<&NameRecord>> {
         self.answer(self.chain.final_state().record(name))
+    }
+
+    /// The names below a name: those that a transfer of it includes, and those
+    /// that have an owner of their own. Whoever is offered a name looks here
+    /// before accepting it.
+    pub fn below(&self, name: &Name) -> Answer<Below<'_>> {
+        self.answer(self.chain.final_state().below(name))
     }
 
     /// What happened to a name, oldest first. Empty if it never existed.

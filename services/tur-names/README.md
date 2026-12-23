@@ -175,8 +175,9 @@ so nobody can make a signed acceptance void by changing something else.
 **Names below** a name are of two kinds. A *delegated* name is part of the name
 above: it follows it on a transfer and can be removed, and a manager may change
 its target. An *independent* name has an owner of its own, and the owner above
-can never change or remove it. Whoever buys a name should look at which names
-below it are independent. A name that was removed and is created again goes on
+can never change or remove it. **A transfer does not include it.** Whoever is
+offered a name should look first: `state show --name`, `op show --state` for the
+acceptance and `Follower::below` list both kinds. A name that was removed and is created again goes on
 with its counters, so nothing old becomes valid again.
 
 **Recovery** is for a key that is **lost**. The recovery keys start it,

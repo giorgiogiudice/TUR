@@ -1375,3 +1375,41 @@ fn a_recovery_is_signed_by_the_new_owner_as_well() {
     ledger.ok(NAME, recovery(3), &[&owner(1)]);
     ledger.ok(NAME, recover_for(3), &[&owner(3)]);
 }
+
+#[test]
+fn a_name_is_listed_with_what_a_transfer_includes_and_what_not() {
+    let mut ledger = Ledger::with_name();
+    ledger.registered("other.tur", 2);
+    ledger.registered("notexample.tur", 2);
+    ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
+    let independent = |child: &str, number: u8| Action::SubnameCreate {
+        child: name(child),
+        mode: SubnameMode::Independent {
+            owner: single(number),
+        },
+    };
+    ledger.ok(NAME, independent("shop.example.tur", 5), &[&owner(1)]);
+    ledger.ok(NAME, independent("mail.example.tur", 6), &[&owner(1)]);
+    // What is part of an independent name is not part of the name above that.
+    let deeper = Action::SubnameCreate {
+        child: name("eu.shop.example.tur"),
+        mode: SubnameMode::Delegated { manager: None },
+    };
+    ledger.ok("shop.example.tur", deeper, &[&owner(5)]);
+    let names = |records: &[&NameRecord]| -> Vec<String> {
+        records.iter().map(|one| one.name.to_string()).collect()
+    };
+    let below = ledger.state.below(&name(NAME));
+    assert_eq!(names(&below.included), [CHILD]);
+    let others = ["eu.shop.example.tur", "mail.example.tur", "shop.example.tur"];
+    assert_eq!(names(&below.not_included), others);
+    let below = ledger.state.below(&name("shop.example.tur"));
+    assert_eq!(names(&below.included), ["eu.shop.example.tur"]);
+    assert_eq!(ledger.state.below(&name("other.tur")), Below::default());
+
+    // That is what a transfer does.
+    let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+    ledger.ok(NAME, accept(transfer), &[&owner(2)]);
+    assert_eq!(ledger.record(CHILD).owner, single(2));
+    assert_eq!(ledger.record("shop.example.tur").owner, single(5));
+}
