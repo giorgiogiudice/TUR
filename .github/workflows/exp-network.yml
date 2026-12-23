@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+#
+# TUR Network, the experiment (docs/frontier.md; issue to be opened by the
+# owner). Started by hand only, by the lead, one run at a time (AGENTS.md,
+# "Never overload GitHub"). No push, pull request or schedule starts it, and
+# the gate does not count it (exp-*).
+#
+# Development machines have no Rust toolchain (ADR-0005), so this workflow
+# is also where the component is compiled while it is being written: one
+# run answers with the lockfile, rustfmt's patch, Clippy's output and the
+# tests' output, all in one artifact, whether or not they passed.
+name: exp-network
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "check = lockfile, rustfmt, Clippy, tests."
+        type: choice
+        options: [check]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exp-network-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  COMPONENT: services/tur-network
+
+jobs:
+  check:
+    name: Compile and test the component
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      ok: ${{ steps.verdict.outputs.ok }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Toolchain
+        timeout-minutes: 10
+        working-directory: ${{ env.COMPONENT }}
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version; cargo --version
+          mkdir -p "$RUNNER_TEMP/out"
+
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ env.COMPONENT }}/target
+          key: exp-network-${{ hashFiles('rust-toolchain.toml', 'services/tur-network/Cargo.toml', 'services/tur-network/Cargo.lock') }}
+          restore-keys: exp-network-
+
+      # The same step as the `rust` workflow's: CI computes the lockfile and
+      # rustfmt's output, uploads what had to change, and the checks below
+      # run on the corrected tree.
+      - name: Lockfile and formatting
+        id: fix
+        timeout-minutes: 10
+        working-directory: ${{ env.COMPONENT }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          if ! cargo metadata --locked --format-version 1 >/dev/null 2>&1; then
+            # A manifest that cannot be resolved at all must be seen, not hidden.
+            cargo metadata --format-version 1 >/dev/null 2> "$out/metadata.txt" || { cat "$out/metadata.txt"; exit 1; }
+            cp Cargo.lock "$out/Cargo.lock"
+            echo "::warning::Cargo.lock was missing or stale"
+          fi
+          cargo fmt --all 2> "$out/rustfmt-errors.txt" || { cat "$out/rustfmt-errors.txt"; echo "::warning::rustfmt could not parse the sources"; }
+          if ! git diff --quiet -- . ':!Cargo.lock'; then
+            git diff -- . ':!Cargo.lock' > "$out/rustfmt.patch"
+            echo "::warning::the component was not formatted with rustfmt"
+          fi
+          cargo tree --locked --edges normal,build --prefix none --format '{p} {l}' 2>/dev/null | sort -u > "$out/tree-licences.txt" || true
+
+      - name: Clippy
+        id: clippy
+        timeout-minutes: 20
+        working-directory: ${{ env.COMPONENT }}
+        run: |
+          set -o pipefail
+          cargo clippy --all-targets --all-features --keep-going -- -D warnings 2>&1 | tee "$RUNNER_TEMP/out/clippy.txt"
+
+      - name: Test
+        id: test
+        if: ${{ !cancelled() && steps.fix.outcome == 'success' }}
+        timeout-minutes: 20
+        working-directory: ${{ env.COMPONENT }}
+        run: |
+          set -o pipefail
+          cargo test --all-targets --all-features --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/out/test.txt"
+
+      - name: Doc tests
+        id: doc
+        if: ${{ !cancelled() && steps.fix.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: ${{ env.COMPONENT }}
+        run: |
+          set -o pipefail
+          cargo test --doc --all-features 2>&1 | tee "$RUNNER_TEMP/out/doctest.txt"
+
+      - name: Verdict
+        id: verdict
+        if: ${{ always() }}
+        timeout-minutes: 2
+        env:
+          FIX: ${{ steps.fix.outcome }}
+          CLIPPY: ${{ steps.clippy.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          DOC: ${{ steps.doc.outcome }}
+        run: |
+          out="$RUNNER_TEMP/out"; mkdir -p "$out"
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "lockfile and formatting step: $FIX"
+            echo "clippy: $CLIPPY"
+            echo "test: $TEST"
+            echo "doc tests: $DOC"
+            if [ -e "$out/Cargo.lock" ]; then echo "Cargo.lock: had to be written (in this artifact)"; else echo "Cargo.lock: as committed"; fi
+            if [ -e "$out/rustfmt.patch" ]; then echo "rustfmt: a patch was needed (in this artifact)"; else echo "rustfmt: clean"; fi
+            grep -h '^test result:' "$out/test.txt" "$out/doctest.txt" 2>/dev/null || true
+          } | tee "$out/verdict.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$out/verdict.txt"
+          ok=true
+          for s in "$FIX" "$CLIPPY" "$TEST" "$DOC"; do [ "$s" = success ] || ok=false; done
+          if [ -e "$out/Cargo.lock" ] || [ -e "$out/rustfmt.patch" ]; then ok=false; fi
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ always() }}
+        with:
+          name: exp-network-check
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: warn
+
+      - name: Fail unless everything passed as committed
+        if: ${{ always() }}
+        timeout-minutes: 1
+        env:
+          OK: ${{ steps.verdict.outputs.ok }}
+        run: |
+          [ "$OK" = true ] || { echo "Not everything passed as committed: see the artifact exp-network-check."; exit 1; }
