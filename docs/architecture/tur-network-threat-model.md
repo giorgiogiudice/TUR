@@ -6,8 +6,8 @@ Date: 23 December 2026. Design: [tur-network.md](tur-network.md). Decision:
 [technology evaluation](../reports/tur-network-technology-evaluation.md),
 section 9 (hard problems) and part 2.
 
-**State of the code this describes.** Branch `feat/tur-networkd` at commit
-f56ae4f: the core `services/tur-network/` and the daemon `services/tur-networkd/`,
+**State of the code this describes.** Branch `feat/tur-networkd`. Everything but
+section 4.2 at commit f56ae4f: the core `services/tur-network/` and the daemon `services/tur-networkd/`,
 which opens network connections, keeps sites for others and serves browsers on the
 same computer. File names below without a directory are in the core's `src/`;
 those with `networkd/` are in the daemon's `src/`. Both pass their tests in CI: the
@@ -17,15 +17,15 @@ runners. **Nothing has run between two real computers or across a real network**
 and nothing is in the OS image. The first version of this document described commit
 57fd819, before there was a daemon.
 
-Section 4.2 is about the name ledger, a separate component on another branch. Its
-code is written and has not been compiled.
+Section 4.2 is about the name ledger, at commit a0d2296: the component
+`services/tur-names/` and the part of the daemon that carries it. It is off unless a
+person starts the daemon with a ledger. The daemon's 90 tests passed again there, among
+119 (run 51249210086).
 
-Four words are used strictly:
+Three words are used strictly:
 
 - **Implemented**: in a committed file, which is named.
 - **Designed**: decided, not in committed code. It protects nobody today.
-- **Written**: in committed code that has never been compiled. It protects nobody
-  today either.
 - **None yet**: no defence, or only a statement that one is needed.
 
 A *node* is a computer on TUR Network; a *peer* is another node.
@@ -43,7 +43,9 @@ A *node* is a computer on TUR Network; a *peer* is another node.
   encryption of anything stored, no protected key storage, no security log, no fuzzing
   and no outside review.
 - The gateway for browsers is readable by every user and program of the computer.
-- None of this is fit for strangers. Section 7 lists what must exist first.
+- None of this is fit for strangers. Section 7 lists what must exist first. One role
+  serves strangers all the same, if a person switches it on: a witness of a name
+  ledger (4.2).
 
 ## 1. What is protected, and for whom
 
@@ -66,6 +68,7 @@ everything (`node.rs`). The table describes a node that has been switched on.
 | Actor | What it can do | What it cannot do |
 |---|---|---|
 | **A stranger on the internet** | Try to reach the node's address. While an invitation is open: speak the pairing protocol, and void the invitation with three wrong proofs. Learn whether an invitation is open, because the pairing stream is then accepted. Flood the address | Open any other protocol; learn the person's peers from the node; pair without the secret **and** the person's confirmation |
+| **A stranger to a witness of a name ledger** (only if the person made the node one) | Connect without being paired, read the whole ledger, hand in operations within the limits, take places for guests | Reach any other protocol of the node; get onto its trust list; vote |
 | **A stranger on the same LAN** | The same, more easily. If LAN discovery is switched on (designed): see that a node is here, and its identifier. Forge LAN announcements | Be believed: an announcement will be a hint, and the peer's key must match |
 | **The operator of a relay** | See node identifiers, IP addresses, times and volumes. Delay, drop or refuse traffic | Read or change content: the transport encrypts between the two nodes |
 | **A trusted peer that turns hostile, or is compromised** | Everything its abilities allow, for as long as it is trusted: connect, send messages within a budget, know all the node's current addresses, including those on the local network. With `blob-fetch`: read every site this node has. With `blob-store`: fill the quota it was given. Keep copies | Use an ability it was not given; learn the node's other peers (unless it is one of the person's *own* nodes); introduce another node |
@@ -164,34 +167,71 @@ Three properties that users will rely on need their exact wording:
 ### 4.2 The name ledger
 
 A separate proposal ([ADR-0031](../adr/0031-tur-names.md), design
-[tur-names.md](tur-names.md)), here because it would be the first part of the pillar
-that deals with strangers. **Its code is written and has never been compiled**
-(`services/tur-names/`, branch `feat/tur-names`, commit bd8b2b5). So every defence
-below is *written* or *designed*, and none protects anybody. The letters are the
-amendments listed in the design; the findings D1 to D21 are those of the
-[naming evaluation](../reports/tur-names-evaluation.md), section 9.
+[tur-names.md](tur-names.md)), here because it is the first part of the pillar
+that deals with strangers. The letters are the amendments listed in the design; the
+findings D1 to D21 are those of the
+[naming evaluation](../reports/tur-names-evaluation.md), section 9. "Today" says how far
+each defence was tested:
 
-| Threat | The attack | Defence | Residual risk |
+- **(D)** also with whole daemons on loopback, in one process on one CI machine: run
+  51249210086, commit a0d2296.
+- **(U)** by unit tests of the daemon, in the same run.
+- **(S)** only with simulated witnesses or on the rules alone: run 51245346235, commit
+  12aedd4.
+- **(code)** implemented, and no test was found that attacks it.
+
+**No daemon in a test ever lied, and nobody has attacked any of this from outside.** File
+names are in `services/tur-names/src/`; those with `networkd/` in the daemon's.
+
+**The rules and the agreement**
+
+| Threat | The attack | Today | Residual risk |
 |---|---|---|---|
-| **Front-running of a registration** | Every witness sees a name before it is final and can take it first (D1) | Written: a hash is announced first and has to be old enough before the name is revealed (H, `state.rs`) | It holds only if the person waits until the announcement is final. It hides which name, not that somebody takes ten thousand of them |
-| **Squatting** | A script registers every good word (D4) | Written: a daily limit for each key. Designed: expiry with free renewal (K) | **None that works.** The limit is got round with more keys. The closest precedent ended with 28 real sites among 196,023 names. The owner has to choose a policy |
-| **Censorship by witnesses** | More than one third of the witnesses, 2 of 4, refuse to vote for an operation, a name or anything (D7) | Written, against **one** witness: leaders change, operations are passed on to all of them | **None against more than a third**, and withholding leaves no evidence of who did it |
-| **Witnesses that sign two histories** | At a third or more, for n = 4 at two, contradicting votes can make two histories final | Written: every node keeps the proof, reports it, and stops when it sees both | Detected only by somebody who sees both. With no stake there is nothing to take away. The fixed set cannot replace the guilty |
-| **A malicious administrator of the ledger** | Whoever writes the genesis document chooses the witnesses, or hands out a different document (D17) | Written: the ledger's identifier is the hash of the document, and no administrator exists after that | **The choice is trust, and nothing removes it.** How people get the right document is not designed |
-| **Key theft: an owner key is stolen** | One operation gives the name away, for good (D3) | Written: owners of several keys with a threshold; new keys for the same owner (L), which makes everything the old keys signed void. Designed: a delay with a veto by the recovery keys, for owners who switch it on (P) | With one key, theft is **instant, final and not reversible by anybody**. The thief can cancel a recovery, and can remove the recovery keys if none is pending |
-| **Key loss** | The owner's key is gone | Written: recovery keys, a delay, and notice on the ledger; the owner key can cancel | Without recovery keys the name is lost for good until it expires (K, designed). Recovery keys are a second way to take a name from an owner who does not watch |
-| **The wrong recipient** | A name goes to a mistyped, swapped or look-alike key | Written: nothing changes until the recipient's key accepts, so a transfer to nobody runs out; owner keys carry a checksum, and fingerprints exist in words (I, `owner.rs`, `words.rs`) | An attacker's key accepts gladly. Only a person who compares, or a contact already known, stops that. The words are short, and a patient attacker can make a key that has the same ones |
-| **Replay, and reuse on another ledger** | A signed operation is sent again, later or elsewhere | Written: every operation names the ledger, the name, the ownership epoch, the version and its last moment; removed names keep their counters (E, D14) | A test ledger made from the same document would be the same ledger |
-| **Two operations at once** | Accept and cancel, or two transfers, at the same moment | Written: the ledger's order decides, the other is invalid for everybody; one pending transfer for each name; an answer is bound to the offer, so nobody can void a signed acceptance by changing something else (D) | None known in the rules. Not tested |
-| **A malicious administrator of a name** | Somebody with a delegated right gives away parts of the name | Written: named permissions with an end date, void after a transfer; administrators can create delegated sub-names only, never independent ones (E) | An administrator can still point the name at another site, until the owner sees it |
-| **Attacks on sub-names** | A parent takes or removes a child, or a seller empties the name before the buyer accepts (D8) | Written: independent sub-names are out of the parent's reach; everything is frozen while a transfer is pending, delegated sub-names included | A buyer inherits every independent sub-name ever created. The acceptance screen has to list them; there is no screen |
-| **The old owner still controls the content** | The name still points at the seller's site key (D16) | Written: a recipient can pin the target to one version when they accept (M) | Without a pin the seller decides what visitors see. The command line has to say so, and people have to read it |
-| **A stale follower** | Somebody is kept from new blocks and shown an old owner (D6) | Written: signed statements of the witnesses about their last final block; every answer says whether two thirds of them confirmed it lately (O) | That needs two thirds of the witnesses to be honest about it. A person has to read the mark |
-| **Forks with old keys** | Keys of retired witnesses sign another past (D17) | Not possible while the set is fixed | It opens on the day the set can change. No analysis exists for a ledger without stake. Checkpoints are an idea, not a design |
-| **A clock moved, or a time far ahead** | A deadline is passed early | Written: an operation is judged at the time of its own block; a block needs votes from witnesses whose clocks agree; a follower does not use a block ahead of its own clock (G) | Whoever moves the clocks of the honest witnesses moves the ledger's. They need authenticated time |
-| **Look-alike names** | `rn` for `m`; labels that display as other scripts (D15) | Written: lower-case ASCII only, and no `--` at the third and fourth character, which shuts out `xn--` (F, `name.rs`) | ASCII alone is confusing enough. No warning about near matches is designed |
-| **Collision with a real name of the DNS** | `mycompany.ai` exists on the internet, and any program that does not know the ledger goes there (D2) | **None in code can help.** The choice of the suffix decides it | The brief asks for that name. A suffix under `.alt` cannot collide. The owner decides |
-| **A permanent public record of people** | Owner keys and every transfer are public for good (D19) | None. Written: the state keeps a hash of the history (N), but the blocks keep all of it | Keys of people are personal data by the European guidance of July 2026. A lawyer has to answer it before a real ledger exists |
+| **Front-running of a registration** | Every witness sees a name before it is final and can take it first (D1) | (D) A hash is announced first and has to be old enough before the name is revealed (H, `state.rs`). The follower holds the registration back until the announcement is final and old enough, so a person need not wait. (S) A witness that tries to take the name fails; a person who reveals too early loses it | It holds only with a program that waits. It hides which name, not that somebody takes ten thousand of them. Whoever reads the follower's files sees the name earlier |
+| **Squatting** | A script registers every good word (D4) | (S) A daily limit for each key; names expire (K) | **None that works.** The limit is got round with more keys, and a script can renew. The closest precedent ended with 28 real sites among 196,023 names. The owner has to choose a policy |
+| **Censorship by witnesses** | More than one third of the witnesses, 2 of 4, refuse to vote for an operation, a name or anything (D7) | Against **one** witness: (D) with one missing all goes on; (S) with one that withholds, too. Leaders change, and operations are passed on to all | **None against more than a third**, and withholding leaves no evidence of who did it. (D) With two missing nothing becomes final, and nothing wrong does either |
+| **Witnesses that sign two histories** | At a third or more, for n = 4 at two, contradicting votes can make two histories final | (S) One contradicting witness of four misled nobody in 300 schedules. A node that sees two final histories stops. (code) The gateway then shows no name | Detected only by somebody who sees both. **The daemon counts and logs the evidence and does not keep it.** With no stake there is nothing to take away. The fixed set cannot replace the guilty |
+| **A forged history or a forged owner** | A single witness serves blocks or a state of its own making | (S) A follower checks every block, vote and operation itself; a forgery is refused, and a follower that hears only a liar says "unconfirmed" | Three of four witnesses together decide what comes next. They still cannot sign for an owner |
+| **A malicious administrator of the ledger** | Whoever writes the genesis document chooses the witnesses, or hands out a different document (D17) | (S) The ledger's identifier is the hash of the document, and no administrator exists after that | **The choice is trust, and nothing removes it.** How people get the right document is not designed |
+| **Forks with old keys** ("long range") | Keys of retired witnesses sign another past (D17) | Not possible while the set is fixed: nobody retires | A witness key that leaks later can sign for old epochs too; at three of four, a new follower has no way to tell. It opens fully on the day the set can change. No analysis exists for a ledger without stake |
+| **Replay, and reuse on another ledger** | A signed operation is sent again, later or elsewhere | (D) After a transfer, what was signed before is refused. (S) Every operation names the ledger, the name, the ownership epoch, its version or what it answers, and its last moment; it counts once, on one ledger; removed and expired names keep their counters (E, D14) | A test ledger made from the same document is the same ledger |
+| **Two operations at once** | Accept and cancel, or two transfers, at the same moment | (S) The ledger's order decides, the other is invalid for everybody; one pending offer for each name; an answer is bound to the offer, so nobody can void it by changing something else (D) | None known in the rules. Not tried with daemons |
+| **A clock moved, or a time far ahead** | A deadline is passed early | (S) An operation is judged at the time of its own block; a block needs votes from witnesses whose clocks agree; a follower does not use a block ahead of its own clock (G) | Whoever moves the clocks of the honest witnesses moves the ledger's. They need authenticated time |
+
+**Owners and people**
+
+| Threat | The attack | Today | Residual risk |
+|---|---|---|---|
+| **Key theft: an owner key is stolen** | One operation gives the name away, for good (D3) | (S) Several keys with a threshold; new keys for the same owner (L); for owners who switch it on, a guard with a veto and a recovery that the owner alone cannot cancel (P). Who wins in which case is in the table of [tur-names.md](tur-names.md), section 8 | **With one key and no guard, which is the default, theft is instant, final and not reversible by anybody.** With a guard it depends on recovery keys that somebody watches. A guard does not cover the site shown, administrators, sub-names or expiry |
+| **Hostile recovery keys** | Friends, or a thief of their keys, take the name | (S) By default the owner can cancel, and choose other recovery keys | If the owner chose "cannot cancel", they take it after the delay and nobody can stop them. With a guard they can block transfers for ever |
+| **Key loss** | The owner's key is gone | (S) Recovery keys and a delay, visible on the ledger. Without them the name expires and is free again (K) | Without recovery keys the owner has lost the name. If the recovery keys are lost while a recovery is pending that cannot be cancelled, it can never be transferred again |
+| **Nobody notices** | A recovery, a guarded change, an offer or the end of a lifetime passes unseen | `names show` and `names offers` say it, if asked. The library can list recoveries, guarded changes and renewals for a key | **Nothing tells anybody.** No program watches. Every defence that needs an answer in time rests on a person who looks |
+| **The wrong recipient** | A name goes to a mistyped, swapped or look-alike key | (D) Nothing changes until the recipient's key accepts; the recipient's node shows the offer with key, fingerprint and words of both sides. (S) Owner keys carry a checksum (I, `owner.rs`, `words.rs`) | An attacker's key accepts gladly. Only a person who compares, or a contact already known, stops that. The words are short, and a patient attacker can make a key that has the same ones |
+| **A malicious administrator of a name** | Somebody with a delegated right gives away parts of the name | (D) What an administrator signs after a transfer is refused. (S) Named permissions with an end date; delegated sub-names only, never independent ones (E); dismissal cannot be voided by the administrator | An administrator can point the name at another site, until the owner sees it. The guard does not cover that |
+| **Attacks on sub-names** | A parent takes or removes a child, or a seller empties the name before the buyer accepts (D8) | (S) Independent sub-names are out of the parent's reach; everything is frozen while an offer is pending; both kinds are listed for the recipient | A buyer inherits every independent sub-name ever created, and has to read the list. Not tried with daemons |
+| **The old owner still controls the content** | The name still points at the seller's site key (D16) | (S) A recipient can pin the target to one version, or show another site or none, when they accept (M). The program warns. (U) The gateway shows a pinned version or nothing | Without a pin, which is the default, the seller decides what visitors see. **No program prints the identifier that a pin needs** |
+| **Look-alike names** | `rn` for `m`; labels that display as other scripts (D15) | (S) Lower-case ASCII only, and no `--` at the third and fourth character, which shuts out `xn--` (F, `name.rs`) | ASCII alone is confusing enough. No warning about near matches is designed |
+| **Collision with a real name of the DNS** | `mycompany.ai` exists on the internet, and any program that does not know the ledger goes there (D2) | (S) A warning when a ledger with such a suffix is made. **Otherwise none in code can help.** The choice of the suffix decides it | The brief asks for that name. A suffix under `.alt` cannot collide. The owner decides |
+| **A permanent public record of people** | Owner keys and every transfer are public for good (D19) | None. The state keeps a hash of the history (N), but the blocks keep all of it | Keys of people are personal data by the European guidance of July 2026. A lawyer has to answer it before a real ledger exists |
+
+**The daemon's part**
+
+| Threat | The attack | Today | Residual risk |
+|---|---|---|---|
+| **A stranger uses the way in** | A node that is not trusted reaches other protocols through the ledger's | (D) The ledger has a protocol of its own; a follower and a node without a ledger refuse it, and it is not on the trust list's path (`networkd/names/link.rs`) | One process and one socket serve both. A flaw in the parser of the ledger's messages gives everything the daemon has. It is not fuzzed |
+| **All guest places are taken** | A witness has 64 places for followers | (D) A connection that floods or sends nonsense is closed. (code) A silent one is closed after three epochs and 30 seconds | **Somebody with 64 keys takes them all.** There is no limit for an address. The other witnesses have their own places, so the agreement goes on; new followers wait |
+| **The way to connect is exhausted** | Many half-open attempts | (code) 32 attempts at a time | The limit is shared with the core: a flood of one delays the other |
+| **The queue of waiting operations is filled** | A witness lets 1,024 operations wait, and 8 for one name or one announcing key (`witness.rs`) | (S) A thief does not take the places of others for one name. (code) The limit of all; an operation has to be valid to be let in | Announcements are cheap and need only a new key each. A script fills the queue, and others are refused until there is room. No limit for an address |
+| **A hostile witness towards followers** | It sends without end, sends rubbish, or tells a follower it is far behind | (S) Its word is a hint only: nothing is believed without votes. (code) Messages of at most 1 MiB, a bounded queue | **A follower sets no limit to how many messages a witness sends.** It can keep a follower busy. It learns the follower's address and node key |
+| **A stale follower** | Somebody is kept from new blocks and shown an old owner (D6) | (D) Every answer has a standing and "verified as of", from signed statements of two thirds of the witnesses (O); after ten minutes without them the gateway answers 503; after a restart it shows no name until they have confirmed | Ten minutes of an old answer are allowed. A person has to read the mark in `names show` |
+| **The clock of this computer** | "Verified as of" is by the witnesses' clocks, and the gateway compares it with the local one | (code) The comparison only | A local clock that runs slow, or is set back, makes an old answer look fresh. Nothing warns. No test has clocks that disagree |
+| **A witness that forgot its votes** | A witness is restored, or its directory is deleted, and it votes twice | (D) Votes are written before they are sent; stopped and started three times it contradicted nobody; (U) it never votes in the epoch it starts in, and damaged files stop it | The restarts in the test were orderly, not a crash. **A directory that was deleted is not noticed:** it starts as new. One restored from a backup neither, beyond its first epoch |
+| **Evidence is lost** | A witness contradicts itself, and nobody can prove it later | (code) Counted since the start, and logged | The two signatures are not stored |
+| **What witnesses learn** | Who follows a ledger, from where, and who hands in which operation | None. A follower connects with its own node key, which is permanent | **A witness can link a node and its address to a name and its owner key.** Which names a person looks up it does not learn: the follower has the whole ledger |
+| **Which sites are on this computer** | Another user, or a page in the browser, asks the gateway for known names | (D) A name whose site is not here gets another answer than one whose site is. A page of another origin cannot read the answer | Names are public and can be guessed; site identifiers were hard to. Another user of the computer can try all names |
+| **Browser storage after a transfer** | The new owner's site reads cookies and storage that the old owner's site left under the same name | None | **Not solved, and not tested.** An origin is the name, not the site or its owner. The gateway sends the epoch in a header, which no browser acts on |
+| **The files of the ledger** | Another program of the person reads or changes them | (U) Mode 0600. A follower checks its chain when it starts, and begins anew if it is damaged | A registration that is held back is in `submitted.json` with its name. Anything that runs as the person can read it and hand in others |
+| **It grows without end** | Every follower keeps and replays all blocks | (code) At most 48 KiB a block, and none when nothing happens | No pruning. A witness keeps the chain twice. The time to start was not measured with a long chain |
 
 ## 5. The brief's twelve items
 
@@ -280,4 +320,7 @@ decision record of its own. Before it:
 8. **Revocation between own nodes** (`revocation.rs`): what a stolen node can reach
    before it is revoked, and whether any order of messages brings trust back.
 9. **If names are ever used by anybody:** the ledger's vote record across a restart,
-   and the one rule by which every node checks a signature.
+   and after its directory was lost; the one rule by which every node checks a
+   signature; the two rules that were added to the published protocol (A and G in
+   [tur-names.md](tur-names.md), section 3); and the path from a stranger's connection
+   to a witness (`networkd/names/link.rs`, `networkd/names/actor.rs`).

@@ -632,13 +632,13 @@ four witnesses and once with one of them never started).
 | Step | Simulated | Daemons |
 |---|---|---|
 | 1 Alice owns the name | yes | yes: announced and revealed |
-| 2 She starts a transfer | yes | yes |
-| 3 Bob receives and accepts | yes | yes: his node shows the offer |
+| 2 Alice starts a transfer | yes | yes |
+| 3 Bob receives and accepts | yes | yes: the recipient's node shows the offer |
 | 4 The ledger validates and records it | yes | yes |
 | 5 Bob is the owner | every witness and follower says so | the three followers say so |
 | 6 Old credentials are dead | yes | yes: Alice's and her administrator's |
 | 7 The site stays available | the pointer only | the bytes, through the gateway |
-| 8 Bob publishes a new version | the pointer only | **a site of his own**, under the same name. Not a next version of Alice's site: her site key is hers |
+| 8 Bob publishes a new version | the pointer only | **a site of Bob's own**, under the same name. Not a next version of Alice's site: that key stays with Alice |
 | 9 Everybody reads the same history | yes | yes, three followers |
 
 In the daemons' version the operations are signed by the library and handed to the control
@@ -825,7 +825,7 @@ tur-names op show offer.json                              # read it before handi
 tur-networkd --control /tmp/run-a/s names submit offer.json
 ```
 
-**7. Bob reads and accepts it.** `names offers` shows his key in every form, what the name
+**7. Bob reads and accepts it.** `names offers` shows the key in every form, what the name
 shows, the names below, and the identifier of the offer.
 
 ```sh
@@ -841,7 +841,7 @@ change**. `--target SITE` shows another one from the first moment, `--clear-targ
 To refuse: `op transfer-decline`. To withdraw the offer, Alice: `op transfer-cancel`. Both
 take the same options.
 
-**8. Bob shows a site of his own.** The epoch is one higher now. `names show` prints it.
+**8. Bob shows another site.** The epoch is one higher now. `names show` prints it.
 
 ```sh
 tur-names op set-target --name mycompany.tur.alt --key bob.json --genesis genesis.json \
@@ -851,5 +851,5 @@ tur-networkd --control /tmp/run-b/s names submit target.json
 
 A gateway serves only sites that are on its own computer. To see Bob's site on Alice's node,
 the two have to be paired ("Two daemons by hand" in the
-[daemon's README](../../services/tur-networkd/README.md)), and she runs
+[daemon's README](../../services/tur-networkd/README.md)), and Alice runs
 `site fetch BOBS-SITE --wait`. The names themselves need no pairing.

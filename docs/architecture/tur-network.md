@@ -5,7 +5,9 @@
 with copies on other nodes, and a gateway for browsers are written and pass
 their tests in CI. The tests ran on a simulated network, between daemons in one
 process on the loopback interface, and between daemons in network namespaces
-with simulated routers on one runner. **Nothing has run between two real
+with simulated routers on one runner. A ledger for names that everybody shares,
+which is a separate proposal, is carried by the daemon and tested on loopback only.
+**Nothing has run between two real
 computers or across a real network**, and nothing is in the image. Decision:
 [ADR-0030](../adr/0030-tur-network.md) (Proposed). Every statement below is
 labelled as one of: **implemented** (code is committed, and a CI run is named),
@@ -14,11 +16,12 @@ labelled as one of: **implemented** (code is committed, and a CI run is named),
 
 - Code: `services/tur-network/` (the core) and `services/tur-networkd/` (the
   daemon) on branch `feat/tur-networkd`. This document describes commit
-  `f56ae4f`. File names without a component are relative to
+  `f56ae4f`; what it says about names (4.18) describes `a0d2296`. File names without a component are relative to
   `services/tur-network/`.
 - Proof: workflow `exp-network` (section 10). The daemon with everything in it:
-  run 51234066928. The core with everything in it: run 51228353618. Simulated
-  routers: run 51234890429.
+  run 51234066928, and with the ledger of names run 51249210086. The core with
+  everything in it: run 51228353618. Simulated routers: run 51234890429, without
+  names.
 - Components' own references: [core](../../services/tur-network/README.md),
   [daemon](../../services/tur-networkd/README.md),
   [router experiment](../../services/tur-networkd/tests/nat/README.md).
@@ -124,7 +127,7 @@ simulated routers. All of it on single hosted runners.
 | AI: a whole request sent to a trusted peer | **Designed** | |
 | Settings page, D-Bus interface, P@x tools | **Designed** | The desktop has no page for it |
 | The SDK | **Designed** | A library over the control socket, later |
-| Names that everybody shares | First version **written, not yet run**; not connected to anything here | [tur-names.md](tur-names.md) |
+| Names that everybody shares: a ledger, carried by the daemon, shown by the gateway | An **experiment, implemented**, off by default. E1 and E2; not E3 | [tur-names.md](tur-names.md); runs 51245346235, 51249210086 |
 | Anything in the OS image | **Nothing** | Not before a decision record is accepted |
 | Real networks, real hardware, independent machines | **Not run** | The project has CI runners only |
 | Token, credit with value | **Not planned** | Section 9 |
@@ -183,7 +186,8 @@ Three consequences:
    core's lockfile. The core depends on `serde`, `serde_json`, `clap`,
    `ring`, `zeroize` and `tur-core`, and what those need (`Cargo.toml`);
    content, sites and hosting added none. The daemon's tree has 242
-   packages, as Cargo listed them in run 51234066928.
+   packages, as Cargo listed them in run 51234066928, and 243 with the ledger of
+   names (run 51249210086).
 
 ### 3.2 Components
 
@@ -934,12 +938,29 @@ of name, and only the first is part of TUR Network:
 |---|---|---|
 | A local name ("petname") | Nobody. It means something on one computer | **Implemented** (`tur-network site name`) |
 | A claim in the DNS, shown as "claimed by example.org" | Whoever controls that DNS name | **Designed**, no code |
-| A name in the name ledger, the same for everybody who follows that ledger | A fixed group of witnesses, chosen by whoever set the ledger up | First version of the code **written, not yet run**. Not connected to the daemon or the gateway |
+| A name in the name ledger, the same for everybody who follows that ledger | A fixed group of witnesses, chosen by whoever set the ledger up | **Implemented as an experiment**, off by default: E1 (run 51245346235, commit `12aedd4`) and E2, in one process (run 51249210086, commit `a0d2296`). No ledger exists outside the tests |
 
 The ledger is described in [tur-names.md](tur-names.md), proposed in
 [ADR-0031](../adr/0031-tur-names.md), and what is known about systems of this kind
 is in the [naming evaluation](../reports/tur-names-evaluation.md). A node that
 never hears of it loses nothing described in this document.
+
+What it adds to the daemon, only if that is started with `--names-ledger`:
+
+- a second protocol name on the same endpoint, `tur/ledger/1`. It is not a stream of
+  4.7: neither the trust list nor the admission table is asked. A follower opens it to
+  the witnesses it was told about. Only a witness accepts it, **also from strangers**,
+  with limits of its own;
+- with `--names-witness`, the role of a witness, if the node's key is in the ledger's
+  first document;
+- the control methods and commands `names …`, and the directory `names/` in the state
+  directory;
+- in the gateway, `http://<name>.localhost:<port>/` beside the address by identifier.
+  A name has two labels or more. If the ledger was not confirmed lately, the answer is
+  503.
+
+The [daemon's README](../../services/tur-networkd/README.md#names) has the details and
+the limits.
 
 ### 4.19 Error codes
 
@@ -948,9 +969,10 @@ severity, detection, user message, technical explanation and recovery action:
 `TUR-NETWORK-NODE` (13: identity, settings, saved data), `-PEER` (14: trust,
 admission, budgets, revocation), `-PAIR` (12), `-WIRE` (10: frames and signed
 statements), `-MSG` (5), `-BLOB` (9), `-SITE` (20) and `-HOST` (6).
-`tur-network codes --json` prints them. The daemon adds 13:
-`TUR-NETWORK-DAEMON-001` to `-008` and `TUR-NETWORK-CTRL-001` to `-005`
-(`services/tur-networkd/src/errors.rs`).
+`tur-network codes --json` prints them. The daemon adds 26:
+`TUR-NETWORK-DAEMON-001` to `-008`, `TUR-NETWORK-CTRL-001` to `-005` and
+`TUR-NETWORK-NAMES-001` to `-013` (`services/tur-networkd/src/errors.rs`). The
+ledger has a family of its own, `TUR-NAMES-*`, with 78.
 
 Another node is only ever told three of them: `-PEER-008` when a stream is
 refused, `-PAIR-007` when a pairing is, and `-HOST-003` when an offer is. The
@@ -1007,6 +1029,7 @@ directory is created with mode 0700 and every file with mode 0600.
 | `sites.json`, `pins.json`, `replication.json` | Records and local names of sites; what is kept and why; copies asked for and what is known of each host | no |
 | `blobs/` | The content, each piece named by its hash, **not encrypted** | private |
 | `mailbox.jsonl` | Written by the daemon: messages that arrived, at most 10,000 | private |
+| `names/` | Written by the daemon, if it follows a ledger of names: the ledger, contacts, and operations that wait. One held back shows a name not yet registered | that one, until it is registered |
 | `daemon.lock` | Empty. Locked by whatever changes the state | no |
 | `address-book.json` | Signed address records of trusted nodes | no, but it says where the person's nodes and peers are |
 | `outbox.json` | Messages that wait to be acknowledged, with their text | private |
@@ -1036,6 +1059,7 @@ line, 32 clients, 16 of them subscribers.
 | `send`, `mailbox` | Messages |
 | `hosting`, `hosting_set`, `store` | What is kept for others, and all that is stored |
 | `site_create`, `site_publish`, `site_list`, `site_status`, `site_replicate`, `site_fetch`, `site_unpin`, `site_withdraw`, `site_export`, `site_import` | Sites |
+| `names_…` | The ledger of names, if there is one (4.18) |
 | `operations` | Publishing, fetching, exporting and importing answer at once with a number; this tells how they go on |
 | `subscribe` | Events, one on each line, from then on |
 
@@ -1344,7 +1368,8 @@ controls. Strangers can then want the same name at the same moment, and an offer
 can be accepted and withdrawn at the same moment. Both need one agreed order of
 events, and that is what a ledger is for. [ADR-0031](../adr/0031-tur-names.md)
 proposes one for names and for nothing else. It has no token, no fee and no
-payment, and nothing in this document depends on it. If ADR-0031 is refused, the
+payment, and nothing in this document depends on it. It exists as an experiment that is
+off by default (4.18). If ADR-0031 is refused, the
 position above stands without an exception.
 
 Inside a private pool (a family, a group of friends, a company): accounting
@@ -1451,8 +1476,8 @@ and test the components: **`rust`**, on a pull request that changes them, and
 **`exp-network`**, started by hand, one run at a time, which is what every number
 here comes from. It is not counted by `gate`.
 
-`exp-network` takes a *scope*: `check`, for one *component* (`tur-network` or
-`tur-networkd`), or `nat`, the router experiment. A check run does the lockfile and formatting, Clippy with warnings as
+`exp-network` takes a *scope*: `check`, for one *component* (`tur-network`,
+`tur-networkd` or `tur-names`), or `nat`, the router experiment. A check run does the lockfile and formatting, Clippy with warnings as
 errors, the tests, the doc tests, and a verdict. It fails unless everything passed
 **as committed**, and uploads its evidence either way:
 
@@ -1478,11 +1503,19 @@ The runs of 23 December 2026:
 | 51232858259 | `75f3748` | The daemon with that core, sites and the gateway | 90 tests passed. Red: Clippy (one unused import), formatting |
 | 51234066928 | `f56ae4f` | The same, repaired | **Green as committed**: Clippy, formatting, lockfile, 90 tests |
 | 51234890429 | `f56ae4f` | Router experiment with confirmed pairing, a rejected pairing and a site | Every phase ran, every assertion held |
+| 51238729662 | `bd8b2b5` | The ledger of names, first compile | 183 of 184 tests passed; the failure was in the test's preparation. Red also: lockfile, formatting |
+| 51242381003 | `35a3fe6` | The ledger with expiry, the guard and other keys | 214 of 215 passed; the test expected another refusal than the right one |
+| 51244674312 | `8c07e40` | The same, repaired | 222 tests passed. Red: Clippy (one line in a test), formatting |
+| 51245346235 | `12aedd4` | The same, repaired | **Green as committed**: 222 tests |
+| 51247989544 | `49dabe9` | The daemon carrying the ledger | Red: did not compile its tests, so none ran; Clippy |
+| 51249210086 | `a0d2296` | The same, repaired | **Green as committed**: Clippy, formatting, lockfile, 119 tests |
 
 The 214 tests of the core are 158 unit tests, 10 of the command line, 24 whole
 nodes on a simulated network, 4 of budgets, 15 of sites, and 3 against the schema.
 The 90 of the daemon are 73 unit tests, 7 with whole daemons on loopback, 1 with a
-relay, 9 with sites.
+relay, 9 with sites. The 119 are 94 unit tests, the same 17 with whole daemons, and 8 with
+the ledger of names. What those 8 and the ledger's own 222 show is in
+[tur-names.md](tur-names.md), section 10.
 
 **One gap.** No run of the core's own checks is green as committed. The last one
 wanted formatting only, commit `ede4121` contains exactly that patch, and the
@@ -1505,7 +1538,8 @@ What the simulated tests and the tests with daemons show:
 | `the_gateway_answers_for_nothing_but_its_sites`, `the_gateway_does_not_start_where_others_could_reach_it` | daemon | The rules of 5.5 |
 | `a_large_site_arrives_and_nobody_is_kept_waiting`, `a_site_travels_on_a_disk`, `hosts_in_one_place_count_once` | daemon | Flow control, packages, failure domains |
 
-**The daemons of `tests/loopback.rs` and `tests/sites.rs` run in one process**, the
+**The daemons of `tests/loopback.rs`, `tests/sites.rs` and `tests/names.rs` run in one
+process**, the
 test program, on 127.0.0.1. Between them is real QUIC with real keys; around them is
 one operating-system process. Separate processes exist only in the next section.
 
@@ -1681,6 +1715,9 @@ Dependencies:
     a second, operating-system sandbox is required, which the project has not built
     anywhere yet. Its licence passes the project's check with the minimal feature
     set only (evaluation, section 0.2).
+
+Names, if a ledger is used, have limits of their own: [tur-names.md](tur-names.md),
+section 12, and the [threat model](tur-network-threat-model.md), 4.2.
 
 Scope:
 
