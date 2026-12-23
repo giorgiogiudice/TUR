@@ -11,7 +11,7 @@
 mod support;
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,6 +26,7 @@ use tur_names::owner::write_new_owner_key;
 use tur_names::record::Change;
 use tur_names::snapshot::Snapshot;
 use tur_names::wire::{Message, PROTOCOL, encode};
+use tur_names::witness::SILENT_EPOCHS;
 use tur_names::{
     Action, BlockId, Genesis, Name, NamesCode, OpId, Operation, OwnerKey, OwnerSecret, OwnerSpec,
     Salt, SignedOperation, Target,
@@ -37,9 +38,10 @@ use tur_networkd::control::{Call, Nothing};
 use tur_networkd::control_names::{
     AddContact, AskHistory, AskOffers, AskOperation, ContactList, Decision, NameHistory, NameOnly,
     NamesStatus, Offers, RemoveContact, Resolved, Shown, SiteHere, Submission, SubmitName,
-    TrackedList, states,
+    TrackedList, WitnessRole, silence, states,
 };
 use tur_networkd::log::now_ms;
+use tur_networkd::names::init_witness;
 use tur_networkd::names::link::{CloseCode, GUEST_FRAME, frame};
 use tur_networkd::{Failure, ShellCode};
 
@@ -130,13 +132,15 @@ impl Ledger {
         NamesConfig::new(self.scratch.path().join("genesis.json"))
     }
 
-    /// Starts the next witness and tells every witness where it is.
+    /// Starts the next witness and tells every witness where it is. It has
+    /// never voted, and that is said as a person says it.
     async fn start_witness(&mut self) {
         let number = 21 + u8::try_from(self.witnesses.len()).expect("a few");
         let mut node = TestNode::new(number, &taking_part());
         let mut names = self.config();
         names.witness = true;
         names.contacts = self.contacts.clone();
+        init_witness(node.directory(), &names.ledger).expect("made ready");
         node.config.names = Some(names);
         node.start().await;
         let address = node.keep_address();
@@ -1028,4 +1032,126 @@ async fn a_name_that_shows_one_version_goes_on_showing_it() {
     publish_again(&hers, "<p>third").await;
     read_by_name(&hers, NAME, "<p>first").await;
     assert_eq!(hers.browse(site, "/").await.body, b"<p>third");
+}
+
+fn role(node: &TestNode) -> WitnessRole {
+    status(node).witness.expect("a witness")
+}
+
+/// Where a node keeps what it has as a witness of a ledger.
+fn witness_directory(node: &TestNode, genesis: &Genesis) -> PathBuf {
+    let ledger = genesis.ledger().to_string();
+    node.directory().join("names").join(ledger).join("witness")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_witness_that_lost_its_directory_is_silent_and_comes_back() {
+    let _place = place().await;
+    let mut ledger = Ledger::with(4).await;
+    let node = ledger.follower(11).await;
+    ledger.register(&node, NAME, &alice()).await;
+    for witness in &ledger.witnesses {
+        assert_eq!(role(witness).silent_until, None);
+    }
+    // Not a site that exists. Nothing here reads it.
+    let site = |number: u8| {
+        let secret = NodeSecret::from_seed([number; 32]);
+        shows(SiteId::from_bytes(*secret.node_id().as_bytes()))
+    };
+
+    ledger.witnesses[0].stop().await;
+    let lost = witness_directory(&ledger.witnesses[0], &ledger.genesis);
+    std::fs::remove_dir_all(&lost).expect("removed");
+    let before = status(&node).epoch;
+    let started = Instant::now();
+    ledger.witnesses[0].start().await;
+    let first = role(&ledger.witnesses[0]);
+    let until_epoch = first.silent_until.expect("silent");
+    assert!(first.running, "{first:?}");
+    assert!(until_epoch >= before + SILENT_EPOCHS - 1, "{first:?}");
+    assert_eq!(first.silent_for.as_deref(), Some(silence::WINDOW));
+    let text = printed(&ledger.witnesses[0], &["names", "status"]);
+    assert!(text.contains("THE WITNESS HERE IS SILENT"), "{text}");
+
+    // The ledger goes on with the other three, and to start it again does not
+    // help the one that is silent.
+    ledger.done(&node, NAME, site(1), &alice()).await;
+    ledger.witnesses[0].stop().await;
+    ledger.witnesses[0].start().await;
+    let second = role(&ledger.witnesses[0]);
+    assert_eq!(second.silent_until, Some(until_epoch), "{second:?}");
+
+    let mut now = second;
+    while now.silent_until.is_some() {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "still silent: {now:?}"
+        );
+        sleep(Duration::from_millis(100)).await;
+        now = role(&ledger.witnesses[0]);
+    }
+    assert!(status(&ledger.witnesses[0]).epoch > until_epoch);
+
+    // With another one away, nothing becomes final without its vote.
+    ledger.witnesses[1].stop().await;
+    ledger.done(&node, NAME, site(2), &alice()).await;
+    assert!(role(&ledger.witnesses[0]).last_epoch > until_epoch);
+    for index in [0, 2, 3] {
+        let role = role(&ledger.witnesses[index]);
+        assert!(role.running, "{role:?}");
+        assert_eq!((role.evidence, role.evidence_files), (0, 0), "{role:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_init_command_refuses_a_store_that_exists() {
+    let _place = place().await;
+    let ledger = Ledger::with(0).await;
+    let file = ledger.config().ledger;
+    let init = |node: &TestNode| {
+        let arguments = [
+            "names",
+            "witness-init",
+            "--names-ledger",
+            text_of(&file),
+            "--state-dir",
+            text_of(node.directory()),
+        ];
+        command(node, &arguments)
+    };
+    let refused = |node: &TestNode, code: ShellCode| {
+        let output = init(node);
+        assert!(!output.status.success());
+        let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(errors.contains(code.as_str()), "{errors}");
+    };
+    let mut names = ledger.config();
+    names.witness = true;
+
+    let mut witness = TestNode::new(21, &taking_part());
+    witness.config.names = Some(names.clone());
+    let output = init(&witness);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("never voted"), "{text}");
+    refused(&witness, ShellCode::NamesWitnessExists);
+    witness.start().await;
+    assert_eq!(role(&witness).silent_until, None);
+    refused(&witness, ShellCode::AlreadyRunning);
+    witness.stop().await;
+    refused(&witness, ShellCode::NamesWitnessExists);
+
+    // Without the command a new witness starts too, and is silent. Then it is
+    // too late for the command.
+    let mut other = TestNode::new(22, &taking_part());
+    other.config.names = Some(names);
+    other.start().await;
+    assert!(role(&other).silent_until.is_some());
+    other.stop().await;
+    refused(&other, ShellCode::NamesWitnessExists);
+
+    // A node that is not in the genesis document.
+    let stranger = TestNode::new(11, &taking_part());
+    refused(&stranger, ShellCode::NamesNotAWitness);
 }
