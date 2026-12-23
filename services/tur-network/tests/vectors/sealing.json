@@ -1311,7 +1311,7 @@
   "read_key": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
   "epoch": 2,
   "seq": 7,
-  "title": "Family",
+  "title": "Family \"2\" \\ again",
   "commit": "622d5888efa6e1f5d0ee119f7b69543d10472324ce9432a975128a7e912855e1",
   "manifest_sha256": "c5aa9694dff00638dbf30011da95bea161749fdf4097bd572ecdf66ee6792227",
   "manifest_size": 1651,
@@ -1361,12 +1361,12 @@
   "list_ids": [
    "baez6obp6ml2yoj66xew427cwcsy4htsbycbu4ucbgwrevhaqim672"
   ],
-  "head_text": "{\"v\":1,\"kind\":\"sealed-head\",\"site\":\"spg2vmlup4zkpsqdywejorkmlu6ib7bj242k35v7a4oiqxlieszsa\",\"seq\":7,\"epoch\":2,\"gen\":\"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf\",\"title\":\"Family\",\"manifest\":{\"size\":1651,\"chunks\":[[\"bag7veu3wc5muvjfmtrmkiobjzuvyqg35f5xjxxgui5uu5ospecbuu\",\"29c894df27f015231c3b5a2000dfeb523dd334b2a77362aef3a010892b5a8ca9\"]]}}",
-  "head_salt": "27971cc4ab6ebe7cd1ff83e6e4529065c20831421f9217dfd319c830c43c93bd",
-  "head_key": "2ab1458dcfdcc6c77b7af6c88cbe7a781142093bac464f22956236df8898c28f",
-  "head_id": "bagodgc3nhzq5gxlkan6bbxqm2n7bswoy6z4oxs4bvsovr37x4lc2w",
-  "root": "{\"v\":1,\"kind\":\"sealed-root\",\"head\":\"bagodgc3nhzq5gxlkan6bbxqm2n7bswoy6z4oxs4bvsovr37x4lc2w\",\"lists\":[\"baez6obp6ml2yoj66xew427cwcsy4htsbycbu4ucbgwrevhaqim672\"],\"wraps\":null}",
-  "root_id": "bagrxysue3sboyjvwofgnqqnapuqt4y6vskmzxoyxuets27zf2uo4o"
+  "head_text": "{\"v\":1,\"kind\":\"sealed-head\",\"site\":\"spg2vmlup4zkpsqdywejorkmlu6ib7bj242k35v7a4oiqxlieszsa\",\"seq\":7,\"epoch\":2,\"gen\":\"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf\",\"title\":\"Family \\\"2\\\" \\\\ again\",\"manifest\":{\"size\":1651,\"chunks\":[[\"bag7veu3wc5muvjfmtrmkiobjzuvyqg35f5xjxxgui5uu5ospecbuu\",\"29c894df27f015231c3b5a2000dfeb523dd334b2a77362aef3a010892b5a8ca9\"]]}}",
+  "head_salt": "49c7308638608f36bc159eb7c99addad1d98632b526940e24b21d0c97b7cc93d",
+  "head_key": "323d91c18534f561802b40179c830a1cea288db72182a248cb7c44d2e529c22b",
+  "head_id": "bae72gqfmwu4kmabn2j2rhrgg3r34dgunqaw5vz5gvxtxvekfosqtc",
+  "root": "{\"v\":1,\"kind\":\"sealed-root\",\"head\":\"bae72gqfmwu4kmabn2j2rhrgg3r34dgunqaw5vz5gvxtxvekfosqtc\",\"lists\":[\"baez6obp6ml2yoj66xew427cwcsy4htsbycbu4ucbgwrevhaqim672\"],\"wraps\":null}",
+  "root_id": "bahlae3jpnhsrfpsitubbstahzimvco2zvv4uik2xeascqmin6nqo2"
  },
  "hello": {
   "gen": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",

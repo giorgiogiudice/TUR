@@ -435,8 +435,9 @@ def main():
             for path, kind, size, salt in sizes
         ],
         "version": version(seed, gen, key, 2, 7, "Family \u201cphotographs\u201d", files),
-        # The same number again, as after a crash, with another title.
-        "again": version(seed, gen, key, 2, 7, "Family", files),
+        # The same number again, as after a crash, with another title. This
+        # one has the two characters that JSON writes with a backslash.
+        "again": version(seed, gen, key, 2, 7, 'Family "2" \\ again', files),
         "hello": version(seed, gen, key, 1, 1, "", small),
         # 600 empty files with long paths: a manifest of two chunks.
         "wide": version(seed, gen, key, 2**40, 2**33, "x" * 80, wide),
