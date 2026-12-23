@@ -8,8 +8,9 @@ mod support;
 
 use support::Network;
 use tur_network::codes::NetworkCode;
+use tur_network::envelope::Envelope;
 use tur_network::pairing::{PairRequest, Ticket};
-use tur_network::record::AddrHint;
+use tur_network::record::{AddrHint, Revocation};
 use tur_network::trust::Role;
 use tur_network::wire::{OpenReply, Protocol, encode_body};
 use tur_network::{Action, Command, Event, NodeId, NodeSecret, Notice};
@@ -258,13 +259,17 @@ fn a_revoked_node_is_out_at_once_and_is_not_told_why() {
     let told = network.notices(c).len();
     network.command(a, Command::RevokePeer { peer: c });
     let actions = network.actions_since(start, a);
+    // Every stream with C is closed before anything else. After that, A opens
+    // one to B, to tell it.
+    let revoked = Action::Notify(Notice::Revoked { peer: c });
     let closed = actions
         .iter()
+        .take_while(|action| **action != revoked)
         .filter(|action| matches!(action, Action::CloseStream { .. }))
         .count();
     assert_eq!(closed, streams);
     assert!(actions.contains(&Action::CloseConnection { peer: c }));
-    assert!(actions.contains(&Action::Notify(Notice::Revoked { peer: c })));
+    assert!(actions.contains(&revoked));
     assert_eq!(network.node(a).stream_count(&c), 0);
     assert!(!network.is_connected(a, c));
 
@@ -407,6 +412,185 @@ fn a_stranger_who_guesses_is_stopped_and_disturbs_nobody() {
     assert_eq!(network.trust(late, a), None);
     let expired = refusals(network.notices(late), a, NetworkCode::InvitationExpired);
     assert_eq!(expired, 1);
+}
+
+/// Nodes A and B of one person, which are paired with each other, and X. Both
+/// trust X in this role.
+fn two_who_trust(role: Role) -> (Network, NodeId, NodeId, NodeId) {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = network.add(2, true);
+    let x = network.add(3, true);
+    network.pair(a, Role::OwnNode, b, Role::OwnNode);
+    network.pair(a, role, x, role);
+    network.pair(b, role, x, role);
+    (network, a, b, x)
+}
+
+fn is_revoked(network: &Network, id: NodeId, peer: NodeId) -> bool {
+    let entry = network.trust(id, peer).expect("in the list");
+    entry.revoked_at.is_some()
+}
+
+/// A revocation, signed by the node whose key is made of this number.
+fn signed_revocation(issuer: u8, subject: NodeId, at: u64) -> Envelope {
+    let secret = NodeSecret::from_seed([issuer; 32]);
+    let revocation = Revocation {
+        issuer: secret.node_id(),
+        subject,
+        at,
+    };
+    Envelope::seal(&secret, Revocation::KIND, &revocation).expect("signed")
+}
+
+/// Gives a node a revocation on a stream that `from` opened.
+fn present(network: &mut Network, id: NodeId, from: NodeId, envelope: &Envelope) -> Vec<Action> {
+    let stream = 3_000_000;
+    network.inject(id, opened(stream, from, Protocol::Revoke));
+    let body = encode_body(envelope).expect("encoded");
+    let actions = network.inject(id, Event::Frame { stream, body });
+    network.inject(id, Event::StreamClosed { stream });
+    actions
+}
+
+#[test]
+fn a_revocation_reaches_a_connected_node_of_the_same_person_at_once() {
+    let (mut network, a, b, x) = two_who_trust(Role::Peer);
+    assert!(network.is_connected(b, x));
+    network.command(a, Command::RevokePeer { peer: x });
+    assert!(is_revoked(&network, a, x));
+    assert!(is_revoked(&network, b, x));
+    assert!(!network.is_connected(b, x));
+    let told = Notice::RevokedByOwnNode {
+        peer: x,
+        by: a,
+        own_node: false,
+    };
+    assert!(network.notices(b).contains(&told));
+    let delivered = Notice::RevocationDelivered {
+        peer: b,
+        subject: x,
+        applied: true,
+    };
+    assert!(network.notices(a).contains(&delivered));
+    // It is told once.
+    let start = network.log().len();
+    network.advance(60);
+    for action in network.actions_since(start, a) {
+        if let Action::OpenStream { protocol, .. } = action {
+            assert_ne!(protocol, Protocol::Revoke.as_str());
+        }
+    }
+    network.send(x, b, "message 1");
+    network.advance(60);
+    assert!(network.delivered(b).is_empty());
+}
+
+#[test]
+fn a_revocation_waits_for_a_node_that_is_away_and_survives_a_restart() {
+    let (mut network, a, b, x) = two_who_trust(Role::Peer);
+    network.cut(a, b);
+    network.command(a, Command::RevokePeer { peer: x });
+    network.advance(60);
+    assert!(is_revoked(&network, a, x));
+    assert!(!is_revoked(&network, b, x));
+    network.restart(a);
+    network.restore(a, b);
+    network.advance(LONG_ENOUGH);
+    assert!(is_revoked(&network, b, x));
+    let waiting = network.node(a).state().revocations.next_for(&b).is_some();
+    assert!(!waiting);
+}
+
+#[test]
+fn an_old_revocation_does_not_undo_a_new_pairing() {
+    let (mut network, a, b, x) = two_who_trust(Role::Peer);
+    let at = network.now();
+    network.command(a, Command::RevokePeer { peer: x });
+    assert!(is_revoked(&network, b, x));
+    // X invites, and the person at B uses the ticket.
+    network.pair(x, Role::Peer, b, Role::Peer);
+    assert!(!is_revoked(&network, b, x));
+
+    let old = Notice::Refused {
+        peer: a,
+        code: NetworkCode::RevocationOld,
+    };
+    let same = signed_revocation(1, x, at);
+    let actions = present(&mut network, b, a, &same);
+    assert!(actions.contains(&Action::Notify(old.clone())));
+    assert!(!is_revoked(&network, b, x));
+    // Also after a restart.
+    network.restart(b);
+    network.advance(LONG_ENOUGH);
+    let actions = present(&mut network, b, a, &same);
+    assert!(actions.contains(&Action::Notify(old)));
+    assert!(!is_revoked(&network, b, x));
+
+    // A new one counts.
+    network.command(a, Command::RevokePeer { peer: x });
+    assert!(is_revoked(&network, b, x));
+}
+
+#[test]
+fn a_revocation_from_long_before_the_pairing_is_refused_when_it_comes_first() {
+    let (mut network, a, b, x) = two_who_trust(Role::Peer);
+    let at = network.now() - 3600;
+    present(&mut network, b, a, &signed_revocation(1, x, at));
+    assert!(!is_revoked(&network, b, x));
+    let refused = refusals(network.notices(b), a, NetworkCode::RevocationOld);
+    assert_eq!(refused, 1);
+}
+
+#[test]
+fn a_revocation_by_another_person_changes_nothing_and_is_reported() {
+    let Three {
+        mut network,
+        a,
+        b,
+        c,
+    } = three();
+    let at = network.now();
+    present(&mut network, a, c, &signed_revocation(3, b, at));
+    assert!(!is_revoked(&network, a, b));
+    let code = NetworkCode::RevocationRefused;
+    assert_eq!(refusals(network.notices(a), c, code), 1);
+    // Nor does a node of the same person pass on what another one signed.
+    present(&mut network, a, b, &signed_revocation(3, c, at));
+    assert!(!is_revoked(&network, a, c));
+    let code = NetworkCode::RecordSigner;
+    assert_eq!(refusals(network.notices(a), b, code), 1);
+}
+
+#[test]
+fn a_stolen_node_that_revokes_first_is_believed_and_the_person_is_told() {
+    let (mut network, a, b, stolen) = two_who_trust(Role::OwnNode);
+    // The thief is faster and revokes A. B cannot know better.
+    network.command(stolen, Command::RevokePeer { peer: a });
+    assert!(is_revoked(&network, b, a));
+    let told = Notice::RevokedByOwnNode {
+        peer: a,
+        by: stolen,
+        own_node: true,
+    };
+    assert!(network.notices(b).contains(&told));
+
+    // The person revokes the stolen node at A, and B does not hear of it.
+    network.command(a, Command::RevokePeer { peer: stolen });
+    network.advance(LONG_ENOUGH);
+    assert!(is_revoked(&network, a, stolen));
+    assert!(!is_revoked(&network, b, stolen));
+
+    // So they do it at B as well, and pair A and B again.
+    network.command(b, Command::RevokePeer { peer: stolen });
+    network.pair(a, Role::OwnNode, b, Role::OwnNode);
+    network.advance(60);
+    assert!(is_revoked(&network, b, stolen));
+    assert!(!is_revoked(&network, b, a));
+    assert!(!is_revoked(&network, a, b));
+    network.send(a, b, "message 1");
+    network.advance(60);
+    assert_eq!(network.delivered(b), numbered(1));
 }
 
 /// Nodes A and B. A has invited B as a node of its own and has to confirm it;

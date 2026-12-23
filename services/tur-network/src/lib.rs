@@ -18,6 +18,7 @@
 //! * [`envelope`]: the one signed container for every signed statement.
 //! * [`record`]: address records, grants and revocations.
 //! * [`trust`]: the trust list.
+//! * [`revocation`]: telling the other nodes of the same person who was revoked.
 //! * [`pairing`]: invitations, tickets and the two sides of pairing.
 //! * [`wire`]: frames, protocol names and the opening exchange.
 //! * [`admission`]: who may open which protocol, and how often strangers may
@@ -117,6 +118,7 @@ pub mod node;
 pub mod package;
 pub mod pairing;
 pub mod record;
+pub mod revocation;
 pub mod settings;
 pub mod site;
 pub mod trust;

@@ -237,7 +237,8 @@ impl Grant {
 
 /// The end of the trust one node had in another.
 ///
-/// Revocations are part of the format; the node does not send them yet.
+/// It goes to the other nodes of the same person, and to nobody else
+/// ([`crate::revocation`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Revocation {
@@ -245,7 +246,8 @@ pub struct Revocation {
     pub issuer: NodeId,
     /// The node that is revoked.
     pub subject: NodeId,
-    /// When, in Unix seconds. For people only.
+    /// When, in Unix seconds. It grows with every revocation of the same node
+    /// by the same issuer, and tells whether the node was paired again since.
     pub at: u64,
 }
 
@@ -253,8 +255,9 @@ impl Revocation {
     /// The kind of envelope a revocation travels in.
     pub const KIND: &'static str = "revocation";
 
-    /// Checks the revocation against its signer. Time plays no part: refusing
-    /// a revocation because of a wrong clock would keep the trust alive.
+    /// Checks the revocation against its signer. Time plays no part here:
+    /// refusing a revocation because of a clock that is ahead would keep the
+    /// trust alive.
     ///
     /// # Errors
     ///

@@ -85,6 +85,10 @@ string_enum! {
         PeerLimit => "TUR-NETWORK-PEER-007",
         /// The one refusal that is told to another node.
         PeerRefused => "TUR-NETWORK-PEER-008",
+        /// Another person's node sent a revocation.
+        RevocationRefused => "TUR-NETWORK-PEER-009",
+        /// A revocation is older than the pairing.
+        RevocationOld => "TUR-NETWORK-PEER-010",
         /// No invitation is open.
         InvitationNone => "TUR-NETWORK-PAIR-001",
         /// The invitation has expired.
@@ -493,6 +497,35 @@ impl NetworkCode {
                                         other side cannot learn whether it is unknown, revoked or \
                                         short of an ability.",
                 recovery_action: "Ask the owner of the other node whether it still trusts yours.",
+            },
+            NetworkCode::RevocationRefused => CodeEntry {
+                code: self,
+                title: "Revocation from another person",
+                severity: Severity::Warning,
+                detection: "A revocation came from a node that is not in the trust list as one of \
+                            the same person.",
+                user_message: "A computer that is not yours tried to revoke one of the computers \
+                               you trust. Nothing was changed.",
+                technical_explanation: "Only a node with the role own-node may revoke for this \
+                                        one, and only with its own signature. The other node may \
+                                        simply have been paired with the wrong role on one of the \
+                                        two computers.",
+                recovery_action: "If the computer is yours, pair it again as your own. If it is \
+                                  not, ask its owner why it does this.",
+            },
+            NetworkCode::RevocationOld => CodeEntry {
+                code: self,
+                title: "Old revocation",
+                severity: Severity::Notice,
+                detection: "A revocation from another node of the same person was dealt with \
+                            before, or was made before the revoked node was paired here.",
+                user_message: "One of your computers sent an old revocation for a computer that \
+                               you have paired again since. It is still trusted here.",
+                technical_explanation: "A revocation ends the pairing it was made for and not a \
+                                        later one. The times compared are the time in the \
+                                        revocation, the last one dealt with from the same issuer, \
+                                        and the time of the pairing.",
+                recovery_action: "If the computer is not to be trusted, revoke it here.",
             },
             NetworkCode::InvitationNone => CodeEntry {
                 code: self,

@@ -47,6 +47,8 @@ string_enum! {
         Site => "tur/site/1",
         /// Hosting: keeping copies of sites for their publisher.
         Host => "tur/host/1",
+        /// Tells the other nodes of the same person which node was revoked.
+        Revoke => "tur/revoke/1",
     }
 }
 
@@ -70,6 +72,9 @@ pub const PROTOCOL_SITE: &str = Protocol::Site.as_str();
 
 /// The name of the hosting protocol.
 pub const PROTOCOL_HOST: &str = Protocol::Host.as_str();
+
+/// The name of the protocol for revocations.
+pub const PROTOCOL_REVOKE: &str = Protocol::Revoke.as_str();
 
 /// The first frame of a stream, from the node that opens it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +377,7 @@ mod tests {
         assert_eq!(PROTOCOL_MESSAGE, "tur/msg/1");
         assert_eq!(PROTOCOL_PING, "tur/ping/1");
         assert_eq!(PROTOCOL_ADDRESS, "tur/addr/1");
+        assert_eq!(PROTOCOL_REVOKE, "tur/revoke/1");
         assert_eq!(Protocol::from_text("tur/msg/2"), None);
     }
 }

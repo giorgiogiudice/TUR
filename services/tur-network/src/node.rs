@@ -46,6 +46,13 @@
 //! So the computers of one person help each other to find that person's
 //! peers, and nobody else learns who those peers are.
 //!
+//! # My nodes tell each other whom I revoked
+//!
+//! A node that is told to revoke another one gives the signed revocation to
+//! every other node of the same person, and each of them drops the revoked
+//! node as well. [`crate::revocation`] says who is believed, and what this
+//! cannot do when a computer was stolen.
+//!
 //! # A pairing waits for the person
 //!
 //! A node that presents a valid ticket is not trusted for that alone, unless
@@ -68,7 +75,7 @@
 //! What the node does about sites is in the private module `sites`, next to
 //! this one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Serialize;
@@ -87,7 +94,8 @@ use crate::pairing::{
     Invitation, Inviter, Joiner, PairOutcome, PairReply, PairRequest, PairSecret, PendingPairing,
     Proved, Ticket, WaitingPeer,
 };
-use crate::record::{Ability, AddrHint, AddressBook, AddressRecord, validate_hints};
+use crate::record::{Ability, AddrHint, AddressBook, AddressRecord, Revocation, validate_hints};
+use crate::revocation::{RevocationAck, RevocationBook, open_revocation};
 use crate::settings::Settings;
 use crate::site::{SiteBook, SiteId};
 use crate::trust::{Role, TrustStore, clean_label};
@@ -133,6 +141,8 @@ string_enum! {
         Pins => "pins.json",
         /// The copies of this computer's sites on other nodes.
         Replication => "replication.json",
+        /// The revocations other nodes have yet to hear of.
+        Revocations => "revocations.json",
     }
 }
 
@@ -157,6 +167,9 @@ pub struct NodeState {
     pub pins: Pins,
     /// The copies of this computer's sites on other nodes.
     pub replication: Replication,
+    /// The revocations other nodes of the same person have yet to hear of,
+    /// and which ones have been dealt with here.
+    pub revocations: RevocationBook,
 }
 
 impl NodeState {
@@ -176,6 +189,7 @@ impl NodeState {
             StateFile::Sites => self.sites.to_json(),
             StateFile::Pins => self.pins.to_json(),
             StateFile::Replication => self.replication.to_json(),
+            StateFile::Revocations => self.revocations.to_json(),
         }
     }
 
@@ -197,6 +211,7 @@ impl NodeState {
             StateFile::Sites => self.sites = SiteBook::from_json(text)?,
             StateFile::Pins => self.pins = Pins::from_json(text)?,
             StateFile::Replication => self.replication = Replication::from_json(text)?,
+            StateFile::Revocations => self.revocations = RevocationBook::from_json(text)?,
         }
         Ok(())
     }
@@ -360,7 +375,9 @@ pub enum Command {
         /// The text.
         body: String,
     },
-    /// Stop trusting a node, at once.
+    /// Stop trusting a node, at once, and tell the other nodes of the same
+    /// person ([`Notice::RevocationDelivered`]). Asking for it again tells all
+    /// of them again.
     RevokePeer {
         /// The node.
         peer: NodeId,
@@ -542,6 +559,31 @@ pub enum Notice {
     Revoked {
         /// The node.
         peer: NodeId,
+    },
+    /// Another node of the same person has revoked a node, and it was done
+    /// here as well: [`Notice::Revoked`] came just before. The person at this
+    /// computer did not ask for it, so they have to be told.
+    RevokedByOwnNode {
+        /// The node that was revoked. If it is this node itself, nothing was
+        /// changed here; the other node does not trust this one any more.
+        peer: NodeId,
+        /// The node that revoked it.
+        by: NodeId,
+        /// Whether the revoked node is one of the same person as well. That is
+        /// what a stolen computer would do to the others. It is to be shown
+        /// so that nobody misses it.
+        own_node: bool,
+    },
+    /// Another node of the same person has dealt with a revocation of this
+    /// one.
+    RevocationDelivered {
+        /// The node that has answered.
+        peer: NodeId,
+        /// The node that was revoked.
+        subject: NodeId,
+        /// Whether the revoked node is not trusted there any more. If this is
+        /// false, the person has to revoke it at that computer.
+        applied: bool,
     },
     /// A site the person asked for is here, complete and verified.
     SiteFetched {
@@ -980,11 +1022,35 @@ impl Node {
         Ok(())
     }
 
+    /// The person here revokes a node, and their other nodes are to know.
     fn revoke(&mut self, peer: NodeId, now_ms: u64, out: &mut Vec<Action>) {
-        if let Err(error) = self.state.trust.revoke(&peer, now_ms / 1000) {
+        if let Err(error) = self.drop_peer(peer, now_ms, out) {
             refuse_command(error.code, out);
             return;
         }
+        let to: BTreeSet<NodeId> = self.state.trust.own_nodes().collect();
+        // Cannot fail: a revocation is small.
+        if self
+            .state
+            .revocations
+            .issue(&self.secret, peer, to.clone(), now_ms / 1000)
+            .is_ok()
+        {
+            out.push(Action::Persist(StateFile::Revocations));
+        }
+        for node in to {
+            self.pump(node, now_ms, out);
+        }
+    }
+
+    /// Ends the trust in a node and everything that came with it.
+    fn drop_peer(
+        &mut self,
+        peer: NodeId,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        self.state.trust.revoke(&peer, now_ms / 1000)?;
         // First of all nothing more goes to it or comes from it.
         self.end_pending(peer, NetworkCode::PeerRevoked, out);
         self.close_peer(peer, now_ms, out);
@@ -997,7 +1063,11 @@ impl Node {
         if self.state.address_book.remove(&peer) {
             out.push(Action::Persist(StateFile::AddressBook));
         }
+        if self.state.revocations.forget_node(&peer) {
+            out.push(Action::Persist(StateFile::Revocations));
+        }
         out.push(Action::Notify(Notice::Revoked { peer }));
+        Ok(())
     }
 
     fn switch_on(&mut self, now_ms: u64, out: &mut Vec<Action>) {
@@ -1314,6 +1384,10 @@ impl Node {
         if !self.state.trust.allows(&peer, Ability::Connect, now) {
             return;
         }
+        let has_revocation = self.state.revocations.next_for(&peer).is_some();
+        if may_open && has_revocation && self.is_own_node(&peer) {
+            self.open_once(peer, Protocol::Revoke, out);
+        }
         if may_open && !addresses_sent {
             if self.records_for(&peer, now).is_empty() {
                 self.mark_addresses_sent(&peer);
@@ -1462,6 +1536,12 @@ impl Node {
                 self.address_record(peer, body, now_ms, out)
             }
             (Phase::Running, Protocol::Ping, false) => answer_ping(stream, body, out),
+            (Phase::Running, Protocol::Revoke, true) => {
+                self.revocation_answered(stream, peer, body, out)
+            }
+            (Phase::Running, Protocol::Revoke, false) => {
+                self.revocation(stream, peer, body, now_ms, out)
+            }
             (Phase::Running, Protocol::Blob, true) => self.blob_reply(peer, body, now_ms, out),
             (Phase::Running, Protocol::Blob, false) => {
                 self.blob_request(stream, peer, body, now_ms, out)
@@ -1534,6 +1614,7 @@ impl Node {
         match entry.protocol {
             Protocol::Pair => self.send_pair_request(stream, peer, out)?,
             Protocol::Address => self.send_records(stream, peer, now_ms, out),
+            Protocol::Revoke => self.send_next_revocation(stream, peer, out),
             Protocol::Message => {
                 self.state.outbox.restart(&peer);
                 self.send_due_messages(peer, stream, now_ms, out);
@@ -1794,6 +1875,14 @@ impl Node {
 
     fn paired(&mut self, outcome: PairOutcome, now_ms: u64, out: &mut Vec<Action>) {
         let peer = outcome.entry.node;
+        // An earlier revocation of this node is not to go out any more.
+        let mut changed = self.state.revocations.withdraw(&peer);
+        if outcome.entry.role != Role::OwnNode {
+            changed |= self.state.revocations.forget_node(&peer);
+        }
+        if changed {
+            out.push(Action::Persist(StateFile::Revocations));
+        }
         out.push(Action::Notify(Notice::Paired {
             peer,
             label: outcome.entry.label,
@@ -1807,6 +1896,120 @@ impl Node {
     fn finish_stream(&mut self, stream: u64, out: &mut Vec<Action>) {
         self.streams.remove(&stream);
         out.push(Action::CloseStream { stream });
+    }
+
+    // ----- Revocations --------------------------------------------------
+
+    /// Sends the next revocation the other node has to know of, one at a time,
+    /// and closes the stream after the last one.
+    fn send_next_revocation(&mut self, stream: u64, peer: NodeId, out: &mut Vec<Action>) {
+        match self.state.revocations.next_for(&peer) {
+            Some(envelope) => send(stream, envelope, out),
+            None => self.finish_stream(stream, out),
+        }
+    }
+
+    /// Another node of this person has dealt with a revocation.
+    fn revocation_answered(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        body: &[u8],
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let ack: RevocationAck = decode_body(body)?;
+        let Some(subject) = self.state.revocations.answered(&peer, &ack.id) else {
+            return Err(NetworkError::new(
+                NetworkCode::FrameInvalid,
+                "the answer is about no revocation that waits",
+            ));
+        };
+        out.push(Action::Persist(StateFile::Revocations));
+        out.push(Action::Notify(Notice::RevocationDelivered {
+            peer,
+            subject,
+            applied: ack.applied,
+        }));
+        self.send_next_revocation(stream, peer, out);
+        Ok(())
+    }
+
+    /// Another node says that it has revoked one.
+    fn revocation(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        body: &[u8],
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let envelope: Envelope = decode_body(body)?;
+        let revocation = open_revocation(&envelope)?;
+        if revocation.issuer != peer {
+            return Err(NetworkError::new(
+                NetworkCode::RecordSigner,
+                format!("node {peer} passed on a revocation of another node"),
+            ));
+        }
+        let applied = if self.is_own_node(&peer) {
+            self.take_revocation(&revocation, now_ms, out)
+        } else {
+            out.push(Action::Notify(Notice::Refused {
+                peer,
+                code: NetworkCode::RevocationRefused,
+            }));
+            false
+        };
+        // The revoked node may be the one at the other end.
+        if self.streams.contains_key(&stream) {
+            let id = envelope.id();
+            send(stream, &RevocationAck { id, applied }, out);
+        }
+        Ok(())
+    }
+
+    /// Acts on a revocation of another node of this person. Returns whether
+    /// the revoked node is not trusted here after that.
+    fn take_revocation(
+        &mut self,
+        revocation: &Revocation,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let subject = revocation.subject;
+        let by = revocation.issuer;
+        if subject == self.id() {
+            // Nothing to do here but to say so.
+            out.push(Action::Notify(Notice::RevokedByOwnNode {
+                peer: subject,
+                by,
+                own_node: true,
+            }));
+            return false;
+        }
+        let Some(entry) = self.state.trust.get(&subject) else {
+            return true;
+        };
+        let is_active = entry.revoked_at.is_none();
+        let own_node = entry.role == Role::OwnNode;
+        if is_active && !self.state.revocations.is_current(revocation, entry.added_at) {
+            out.push(Action::Notify(Notice::Refused {
+                peer: by,
+                code: NetworkCode::RevocationOld,
+            }));
+            return false;
+        }
+        if is_active && self.drop_peer(subject, now_ms, out).is_ok() {
+            out.push(Action::Notify(Notice::RevokedByOwnNode {
+                peer: subject,
+                by,
+                own_node,
+            }));
+        }
+        if self.state.revocations.remember(revocation) {
+            out.push(Action::Persist(StateFile::Revocations));
+        }
+        true
     }
 
     // ----- Addresses ----------------------------------------------------

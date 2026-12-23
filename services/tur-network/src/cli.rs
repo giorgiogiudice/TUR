@@ -9,7 +9,8 @@
 //! * `invite create --role own-node|peer [--label <name>] [--minutes <n>]
 //!   [--no-confirm]`: an invitation, and its ticket, which is printed once.
 //! * `ticket inspect <ticket>`: who made a ticket and until when it is valid.
-//! * `trust list`, `trust revoke <node>`: the trust list.
+//! * `trust list`, `trust revoke <node>`: the trust list. A revocation is
+//!   signed, and the daemon gives it to the person's other nodes.
 //! * `trust set <node> [--abilities <a,b>] [--domain <text>]`: what a trusted
 //!   node may do, and the failure domain the person knows it to be in.
 //! * `site create|publish|list|show|name|export|import|cat`: sites.
@@ -31,6 +32,7 @@
 //! Exit status: 0 on success, 1 when a condition with an error code stopped
 //! the command, 2 for a usage error.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Write;
@@ -53,6 +55,7 @@ use crate::identity::{self, KEY_FILE, NodeId, NodeSecret};
 use crate::node::StateFile;
 use crate::pairing::{Invitation, Inviter, PairSecret, Ticket};
 use crate::record::Ability;
+use crate::revocation::RevocationBook;
 use crate::settings::Settings;
 use crate::trust::{Role, TrustEntry, TrustStore};
 
@@ -213,7 +216,8 @@ pub enum TrustCommand {
         #[arg(long, value_name = "TEXT")]
         domain: Option<String>,
     },
-    /// Stop trusting a node
+    /// Stop trusting a node, here and on your other computers. They are told
+    /// when they are connected next
     Revoke {
         /// The identifier of the node, as printed by the list
         node: String,
@@ -323,6 +327,8 @@ struct RevocationReport {
     kind: &'static str,
     node: NodeId,
     revoked_at: Option<u64>,
+    /// The nodes that are to be told of it.
+    to_be_told: Vec<NodeId>,
 }
 
 #[derive(Serialize)]
@@ -401,7 +407,8 @@ fn dispatch(cli: &Cli, out: &mut dyn Write) -> Result<(), Failure> {
             command: InviteCommand::Create(args),
         } => invite_create(&state_directory(cli)?, args, json, out),
         Command::Trust { command } => {
-            let path = state_directory(cli)?.join(StateFile::Trust.as_str());
+            let directory = state_directory(cli)?;
+            let path = directory.join(StateFile::Trust.as_str());
             match command {
                 TrustCommand::List => trust_list(&path, json, out),
                 TrustCommand::Set {
@@ -416,7 +423,7 @@ fn dispatch(cli: &Cli, out: &mut dyn Write) -> Result<(), Failure> {
                     json,
                     out,
                 ),
-                TrustCommand::Revoke { node } => trust_revoke(&path, node, json, out),
+                TrustCommand::Revoke { node } => trust_revoke(&directory, node, json, out),
             }
         }
         Command::Site { command } => sites::site(&state_directory(cli)?, command, json, out),
@@ -712,11 +719,20 @@ fn print_trust(store: &TrustStore, json: bool, out: &mut dyn Write) -> Result<()
     emit(out, &text)
 }
 
-fn trust_revoke(path: &Path, node: &str, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
+fn trust_revoke(
+    directory: &Path,
+    node: &str,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
     let node: NodeId = node.parse::<NodeId>()?;
-    let mut store = TrustStore::load(path)?;
-    store.revoke(&node, now()?)?;
-    store.save(path)?;
+    let path = directory.join(StateFile::Trust.as_str());
+    let mut store = TrustStore::load(&path)?;
+    let now = now()?;
+    // First of all it is out here. Telling the others comes after that.
+    store.revoke(&node, now)?;
+    store.save(&path)?;
+    let to_be_told = queue_revocation(directory, node, &store, now)?;
     if json {
         let revoked_at = store.get(&node).and_then(|entry| entry.revoked_at);
         return emit_json(
@@ -726,10 +742,44 @@ fn trust_revoke(path: &Path, node: &str, json: bool, out: &mut dyn Write) -> Res
                 kind: "revocation",
                 node,
                 revoked_at,
+                to_be_told,
             },
         );
     }
-    emit(out, &format!("Node {node} is no longer trusted.\n"))
+    let mut text = format!("Node {node} is no longer trusted.\n");
+    if !to_be_told.is_empty() {
+        text.push_str(&format!(
+            "Your other computers ({}) are told when they are connected next.\n",
+            to_be_told.len()
+        ));
+    }
+    emit(out, &text)
+}
+
+/// Signs the revocation of a node and queues it for the other nodes of this
+/// person, which are returned. A computer without a key has paired with
+/// nobody, so there is nobody to tell.
+fn queue_revocation(
+    directory: &Path,
+    node: NodeId,
+    store: &TrustStore,
+    now: u64,
+) -> Result<Vec<NodeId>, Failure> {
+    let secret = match identity::load(&directory.join(KEY_FILE)) {
+        Ok(secret) => secret,
+        Err(error) if error.code == NetworkCode::KeyMissing => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let path = directory.join(StateFile::Revocations.as_str());
+    let mut book = match read_optional(&path)? {
+        Some(text) => RevocationBook::from_json(&text)?,
+        None => RevocationBook::default(),
+    };
+    let to: BTreeSet<NodeId> = store.own_nodes().collect();
+    book.forget_node(&node);
+    book.issue(&secret, node, to.clone(), now)?;
+    crate::files::write_atomic(&path, &book.to_json()?)?;
+    Ok(to.into_iter().collect())
 }
 
 fn settings_show(path: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failure> {

@@ -237,6 +237,41 @@ fn the_trust_list_is_shown_and_changed() {
 }
 
 #[test]
+fn a_revocation_waits_for_the_other_computers_of_the_person() {
+    let scratch = Scratch::new("revoke");
+    let other = Scratch::new("revoke-other");
+    let stolen = Scratch::new("revoke-stolen");
+    scratch.ok(&["identity", "init"]);
+    let other = text(&other.json(&["identity", "init"]), "node").to_owned();
+    let stolen = text(&stolen.json(&["identity", "init"]), "node").to_owned();
+    let entry = |node: &str| {
+        format!(
+            "{{\"node\":\"{node}\",\"label\":\"\",\"role\":\"own-node\",\
+             \"abilities\":[\"connect\"],\"added_at\":5,\"revoked_at\":null}}"
+        )
+    };
+    let entries = [entry(&other), entry(&stolen)].join(",");
+    let list = format!(
+        "{{\"schema_version\":1,\"kind\":\"tur-network-trust\",\"entries\":[{entries}]}}"
+    );
+    std::fs::write(scratch.state().join("trust.json"), list).expect("written");
+
+    let revoked = scratch.json(&["trust", "revoke", &stolen]);
+    let told = revoked["to_be_told"].as_array().expect("a list");
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0], other.as_str());
+    let path = scratch.state().join("revocations.json");
+    assert_eq!(mode(&path), 0o600);
+    let stored = std::fs::read_to_string(&path).expect("read");
+    let stored: Value = serde_json::from_str(&stored).expect("JSON");
+    let outgoing = stored["outgoing"].as_array().expect("a list");
+    assert_eq!(outgoing.len(), 1);
+    assert_eq!(outgoing[0]["waiting"][0], other.as_str());
+    let envelope = outgoing[0]["envelope"].to_string();
+    assert!(envelope.contains(&stolen), "{envelope}");
+}
+
+#[test]
 fn the_settings_start_switched_off() {
     let scratch = Scratch::new("settings");
     let settings = scratch.json(&["settings", "show"]);

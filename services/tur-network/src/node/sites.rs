@@ -534,7 +534,11 @@ impl Node {
                     }
                 }
             }
-            Protocol::Pair | Protocol::Message | Protocol::Ping | Protocol::Address => {}
+            Protocol::Pair
+            | Protocol::Message
+            | Protocol::Ping
+            | Protocol::Address
+            | Protocol::Revoke => {}
         }
     }
 
@@ -727,7 +731,11 @@ impl Node {
                 line.offer.as_ref().is_some_and(|offer| !offer.sent)
                     || line.audit.as_ref().is_some_and(|audit| !audit.sent)
             }
-            Protocol::Pair | Protocol::Message | Protocol::Ping | Protocol::Address => false,
+            Protocol::Pair
+            | Protocol::Message
+            | Protocol::Ping
+            | Protocol::Address
+            | Protocol::Revoke => false,
         }
     }
 
@@ -793,7 +801,11 @@ impl Node {
                     send(stream, &request, out);
                 }
             }
-            Protocol::Pair | Protocol::Message | Protocol::Ping | Protocol::Address => {}
+            Protocol::Pair
+            | Protocol::Message
+            | Protocol::Ping
+            | Protocol::Address
+            | Protocol::Revoke => {}
         }
     }
 

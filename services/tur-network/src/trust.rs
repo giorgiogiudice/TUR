@@ -218,6 +218,13 @@ impl TrustStore {
             .count()
     }
 
+    /// The other nodes of the same person that are trusted now.
+    pub fn own_nodes(&self) -> impl Iterator<Item = NodeId> {
+        self.iter()
+            .filter(|entry| entry.revoked_at.is_none() && entry.role == Role::OwnNode)
+            .map(|entry| entry.node)
+    }
+
     /// Every entry, revoked ones included, in the order of the nodes.
     pub fn iter(&self) -> impl Iterator<Item = &TrustEntry> {
         self.entries.values()
