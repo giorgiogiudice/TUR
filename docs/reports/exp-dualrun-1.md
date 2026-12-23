@@ -4941,6 +4941,218 @@ itself. It can explain a stall if one comes, and settle whether the stop error
 is specific to this host if it lands on another. Cost: about 120 runner minutes.
 More repetitions only after that.
 
+### 5.30 The second matrix: plan, written before the run
+
+Written on 23 December 2026, after 5.29 and before any run of it. **Nothing in
+this section is a result.** Its code has run with stand-ins only. The rules
+that read Windows' log were also tried on the records of run 51242775389: they
+find a resume in attempts 8 and 11, none in 9 and 15, and six separate stop
+errors. That is a test of the code; it is not new evidence, and no count of
+5.29 changes.
+
+**The questions**
+
+1. Does a power-on from a saved session (Fast Startup or hibernation) fail more
+   often with TUR's stand-in entry first than with Windows' first?
+2. Does a stop error follow a resume from hibernation more often with **Windows'**
+   entry first? In run 51242775389 it was five of seven against one of five
+   (p = 0.12), a comparison nobody had planned. Here it is planned.
+
+The two are separate, each with its own limit of 0.05. If neither effect
+exists, the chance that at least one of them still reaches its limit is just
+under 10 %. Nothing else in the run is tested. The numbers of run 51242775389
+are **not** added to the new ones.
+
+**The design** is 5.27's: sixteen attempts, the orders alternating, the history
+`fast-startup`, the same waits. This time **Windows' entry is first in attempt 1**,
+so that in the two runs together each order has had both the odd and the even
+places. Changed:
+
+| Change | Why |
+|---|---|
+| The agent closes and reopens its serial port after a write that failed, after 1, 2, 4, 8, 16, then every 30 s, and sends the line again. The write limit is 20 s for a short line instead of 120. All of it is logged | Attempts 8 and 11: the port took nothing for 120 s |
+| A **second serial port**, only in this phase and the final start after it. A second process of the same script listens there and opens its port afresh when the clock has jumped. The harness asks it when the first port has been silent for 75 s | A second way in, independent of the first process |
+| An attempt with a silent agent is judged by Windows' log | The rule below |
+| A stop error is recorded per attempt and makes the run red | Six went by unseen in a green run |
+| At a stall, and once in every good resume, the state of the machine is read from QEMU | To see what a stalled Windows waits for |
+
+*What there was to choose from for the second channel.* Windows brings the driver
+for a standard serial port, and nothing has to be added. QEMU's guest agent is
+not in the image and would need software from elsewhere. The network card is
+cut off on purpose. If the fault lies in Windows' serial driver as a whole,
+both ports may fail together; then the log still decides.
+
+**What counts for question 1**
+
+One entry per power-on, at most two per attempt: the first start from Fast
+Startup and the resume from hibernation.
+
+| Outcome | What makes it so | Counted as |
+|---|---|---|
+| resumed | The agent answers, on either port, and the **first** boot type Windows logged after the session was saved is 0x1 (Fast Startup) or 0x2 (hibernation) | resumed |
+| resumed, agent silent | The rule below | resumed |
+| fresh start | That first boot type is 0x0, whether the agent answers or the rule below finds it | not resumed |
+| stalled | 5.27's definition, unchanged | not resumed |
+| anything else | – | not counted |
+
+A second start from Fast Startup, made after a recovery, only leads on to the
+hibernation and is never counted. The first boot type decides, not the last,
+because a Windows that resumed, crashed and restarted logs 0x0 after its 0x2.
+
+**The rule for a silent agent.** Such a power-on counts only if **all** of this
+holds:
+
+1. It was not judged stalled, from what was seen before any key or button.
+2. The next start (the cleaning or recovery start) could read Windows' System log.
+3. After the moment the session was saved, by Windows' clock, that log has **at
+   least two** boot types. Every start logs one, the reading start too, so a
+   single one is the reading start's own and says nothing.
+4. The first of them is the one this kind of resume logs (0x2 or 0x1), and no
+   "operating system started" (Kernel-General 12) stands before it, so
+   Windows' boot time had not changed. If it is 0x0, the power-on is a fresh
+   start, and counts against its order.
+
+If any of these is missing, it is not counted. The agent's own log is kept and
+says why it was silent; it does not decide. A stalled power-on stays stalled even if
+Windows had logged a resume, as in 48674813843.
+
+**The test for question 1.** Fisher's exact test, one-sided for "TUR's entry first
+fails more", limit 0.05, on up to 16 power-ons per order.
+
+| Windows' entry first: failures of 16 | TUR's entry first: failures of 16 needed |
+|---|---|
+| 0 | 5 (p = 0.022); four give 0.051 |
+| 1 | 6 (0.042) |
+| 2 | 8 (0.027) |
+| 3 | 9 |
+| 4 | 10 |
+
+A start from Fast Startup that fails has no hibernation after it, so that
+order then has fewer than 16. Four failures against none therefore suffice if at
+least one of them was at Fast Startup (4 of 15 against 0 of 16: 0.043). For the
+same reason an attempt can hold only one failure, so no failure is counted twice.
+
+At least **12 of 16 counted per order** are needed; with fewer, the phase is "not
+done" and the run red. (This replaces 5.27's six of eight.) The hibernations alone
+are shown beside it, as 5.27 counted them, and nothing is concluded from
+them.
+
+| Result | What it means |
+|---|---|
+| One-sided p ≤ 0.05 | On this host the order matters for power-ons from a saved session |
+| The same in the other direction | Windows' entry first fails more: against the suspicion |
+| No failure in 32 | On this host such a power-on fails less often than 9 % (95 % confidence). The stalls of 5.29 then belong to something this host does not have, or to chance |
+| Anything else | Undetermined. A stall with Windows' entry first would show that TUR's entry is not needed for one, and would be the first |
+
+**The test for question 2.** Counted are the attempts whose resume from hibernation
+was "resumed" with an agent that answered. A stop error counts if it struck the
+Windows that this resume had brought back. The test is Fisher's, one-sided for
+"Windows' entry first more often", limit 0.05, at least six per order.
+
+| TUR's entry first: stop errors of 8 | Windows' entry first: stop errors of 8 needed |
+|---|---|
+| 0 | 4 (p = 0.038) |
+| 1 | 6 (0.020); five give 0.059 |
+| 2 | 7 (0.020) |
+
+| Result | What it means |
+|---|---|
+| p ≤ 0.05 | On this host the crash is more frequent with Windows' entry first |
+| The same in the other direction | The opposite of what 5.29's numbers looked like |
+| No stop error at all | On this host the rate is below 17 % (16 resumes, 95 % confidence). On another processor than the EPYC 9V74 that would point to the host, and not prove it |
+| Anything else | The crash occurs here; whether the order matters is undetermined |
+
+**What is read about a stop error.** Three records of Windows' event log:
+WER-SystemErrorReporting 1001 (code, four parameters, report identifier),
+Kernel-Power 41 (the same as numbers; 0 after a mere power cut) and Windows
+Error Reporting 1001 of the kind BlueScreen (its fault bucket and signature).
+**No dump file is opened**, not even its header: as far as is known here it has the same
+code and parameters and no module name. A module's name and offset are kept only if the
+fault bucket has them. That may need Microsoft's server, which the machine cannot
+reach, so **"module: not logged" is the likely answer**. Also kept: whether the harness saw Windows
+restart by itself. They are read in the start that restarted itself, in every
+cleaning start and at the beginning of every attempt. A stop error at any other
+place is listed and makes the run red too, but is not part of question 2.
+
+**What is read from QEMU.** At a stall twice, five seconds apart, in
+`stall-cpu-N.txt` and `stall-machine-N.txt`; in every good resume once, before
+the shutdown, in `good-cpu.txt` and `good-machine.txt`:
+
+- registers and local interrupt controllers of every processor, as before; the
+  dozen instructions only at a stall, as before;
+- the interrupt controllers and counts (`info pic`, `info irq`), and KVM's
+  counters per processor (halts, wake-ups, interrupts injected);
+- the disk (`info block`, `info blockstats`), the PCI devices with their
+  windows (`info pci`), the device tree (`info qtree`, at most 500 lines);
+- the size and hash of the picture on the display.
+
+None of these commands prints the guest's memory. Each answer also passes a list
+of allowed line forms, and what does not fit is dropped and counted. **What is
+missing:** the stand-in PC's disk is NVMe, and QEMU's monitor shows nothing of
+such a controller's queues. The counters say whether requests still complete; they
+do not show a stuck one.
+
+**What this run will not show**
+
+- The cause of a stall. At best it shows what the processors, the interrupts and
+  the disk were doing.
+- A rate as low as last time's, by counting. The chance to reach the limit in question
+  1, if Windows' entry never fails:
+
+| True failure rate with TUR's entry first | 2 in 15 | 1 in 4 | 1 in 3 | 2 in 5 |
+|---|---|---|---|---|
+| Chance (16 per order) | 5 % | 37 % | 66 % | 83 % |
+
+  For question 2, with the rates seen last time (5 in 7 and 1 in 5), it is 45 %.
+  "Undetermined" is the likely answer to both, and would not mean "no effect".
+- Anything about another processor model than the one the run gets, about a
+  real PC, or about a TUR entry that does not point at Windows' own file.
+- Whether the changes of this section play a part: a second serial port, a
+  second small process in Windows, and the reading of a good resume just before the
+  shutdown in which Windows crashed last time. All three are the same for both orders,
+  so they do not favour one; but a different rate of crashes than last time could
+  come from them as well as from the host.
+
+**Predictions.** None on the two questions. (N1) No attempt is lost to a silent
+agent: the second port answers, or the log decides. (N2) If a start stalls, its
+processors are again halted at one place in Windows' kernel, or one of them is busy. (N3)
+No module name is logged for a stop error. (N4) If the host is an AMD EPYC
+9V74 again, stop errors come again, with the code 0x3B. For another host there
+is no prediction.
+
+**Time**, from run 51242775389's attempts, with these additions: 1 to 2 s for
+each reading of the stop errors (up to 20 s more after a restart) and 1 to 2 s for
+the state of a good resume (at most 15).
+
+| One attempt | Seconds |
+|---|---|
+| Everything works | 234 |
+| Windows crashes at the shutdown | 306 |
+| The resume stalls, with the cleaning start | 542 |
+| The start from Fast Startup stalls, with the cleaning start | 475 |
+| The agent silent: the second port answers, or not | about 275, or 570 |
+
+| Case | Attempts that fit | Minutes, with 2 for the setup |
+|---|---|---|
+| Everything works | 16 | 64 |
+| As last time (six good, six crashes, two stalls, two silent) | 16 | 82 |
+| Every one crashes | 16 | 84 |
+| Every second one stalls, the others work | 16, just | 106 |
+| Every second one stalls, the others crash | 14 (7 and 7) | 101 |
+| Every one stalls | 11 (6 and 5) | 101 |
+
+The limits stay: no attempt starts with less than 9 minutes left, attempts end 106
+minutes after the phase's start, the phase by 110, the step at 120. In the last
+row one order has too few and the run is red. The whole job took 117 minutes last
+time and should take 95 to 125.
+
+**The inputs:** `stage=experiment`, `terms_read=yes`,
+`phases=install,native0,resume-matrix,final`, `budget_minutes=240`,
+`install_minutes=45`, `matrix_attempts=16`, `matrix_first=windows`,
+`matrix_history=fast-startup`. A red run is to be expected if the
+crash comes back. It is then red for that reason, which the last step names, and the evidence is
+complete.
+
 ## 6. Protected, layered, controlled by P@x
 
 ### 6.1 Protected: what TUR can do for a Windows that runs on top of it
