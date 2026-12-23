@@ -12,10 +12,9 @@
 
 mod support;
 
-use support::{Behaviour, CALM, Links, Network, node, owner, single, site};
-use tur_names::Action;
+use support::{Behaviour, CALM, Links, Network, node, noted, owner, recorded, shows, single};
 use tur_names::codes::NamesCode;
-use tur_names::follower::Standing;
+use tur_names::follower::{Outcome, Standing};
 
 const BEHAVIOURS: [Option<Behaviour>; 6] = [
     None,
@@ -25,13 +24,6 @@ const BEHAVIOURS: [Option<Behaviour>; 6] = [
     Some(Behaviour::ServesNothing),
     Some(Behaviour::ServesForgery),
 ];
-
-fn register(number: u8) -> Action {
-    Action::Register {
-        owner: single(number),
-        target: Some(site(number)),
-    }
-}
 
 /// One schedule. Returns the height of the last final block.
 fn schedule(seed: u64) -> u64 {
@@ -51,8 +43,7 @@ fn schedule(seed: u64) -> u64 {
     for step in 0..16u8 {
         if network.is_up(follower) && network.random(3) != 0 {
             let number = 100 + step;
-            let subject = format!("name-{step}.tur");
-            network.ask(follower, &subject, register(number), &[&owner(number)]);
+            network.ask(follower, "", noted(number), &[&owner(number)]);
         }
         let victim = nodes[network.random(nodes.len() as u64) as usize];
         match network.random(8) {
@@ -129,38 +120,46 @@ fn in_a_calm_network_an_operation_is_final_within_five_epochs() {
     let follower = network.add_follower(20);
     network.epochs(1);
     for number in 100..115u8 {
-        let subject = format!("name-{number}.tur");
         // Somewhere in the first half of an epoch.
         let offset = network.random(500);
         network.advance(offset);
-        let id = network.ask(follower, &subject, register(number), &[&owner(number)]);
+        let id = network.ask(follower, "", noted(number), &[&owner(number)]);
         network.advance(1000 - offset);
         network.epochs(3);
         for witness in 1..=4 {
             let chain = network.chain(node(witness)).expect("running");
             let state = chain.final_state();
-            let height = state.applied_at(&support::name(&subject), &id);
-            assert!(height.is_some(), "{subject} at witness {witness}");
+            assert!(recorded(state, "", &id), "{number} at witness {witness}");
         }
         network.epochs(1);
-        assert!(network.is_final(follower, id), "{subject}");
+        assert!(network.is_final(follower, id), "{number}");
     }
     network.assert_consistent();
 }
 
+/// The bound for the silence: after an operation there are exactly two more
+/// blocks, the last in epoch `e + 3`, if it was submitted in epoch `e`.
 #[test]
 fn a_ledger_where_nothing_happens_does_not_grow() {
     let mut network = Network::new(4, 2);
     let follower = network.add_follower(20);
-    network.epochs(1);
-    network.done(follower, "example.tur", register(100), &[&owner(100)]);
-    network.epochs(3);
+    // Nothing at all happens before the first operation.
+    network.epochs(20);
+    assert_eq!(network.chain(node(1)).expect("running").tip().1, 0);
+    let id = network.ask(follower, "", noted(100), &[&owner(100)]);
+    network.epochs(4);
     let height = network.assert_consistent();
     let tip = network.chain(node(1)).expect("running").tip();
+    let state = network.chain(node(1)).expect("running").final_state();
+    assert!(recorded(state, "", &id));
+    assert_eq!((height, tip.1), (2, 3));
     network.epochs(50);
     assert_eq!(network.assert_consistent(), height);
     assert_eq!(network.chain(node(1)).expect("running").tip(), tip);
-    // And the follower knows that nothing is missing.
+    assert_eq!(network.outcome(follower, id), Some(&Outcome::Final(1)));
+    // And the follower knows that nothing is missing, up to this minute.
+    let confirmed = network.follower(follower).verified_as_of();
+    assert!(confirmed.is_some_and(|at| at + 5000 > network.now()));
     assert!(matches!(
         network.follower(follower).standing(),
         Standing::Current { .. }
@@ -175,7 +174,7 @@ fn after_a_partition_the_witnesses_go_on_together() {
         network.epochs(1);
         network.separate(node(1), 1);
         network.separate(node(2), 1);
-        let id = network.ask(follower, "example.tur", register(100), &[&owner(100)]);
+        let id = network.ask(follower, "", noted(100), &[&owner(100)]);
         network.epochs(10 + seed % 5);
         // Two of four are not enough on either side.
         assert_eq!(network.assert_consistent(), 0);
@@ -192,7 +191,7 @@ fn a_restart_of_every_witness_loses_nothing() {
     let mut network = Network::new(4, 3);
     let follower = network.add_follower(20);
     network.epochs(1);
-    network.done(follower, "one.tur", register(100), &[&owner(100)]);
+    network.register(follower, "one.tur", 100, shows(1));
     let height = network.assert_consistent();
     let nodes = network.nodes();
     for &id in &nodes {
@@ -203,8 +202,8 @@ fn a_restart_of_every_witness_loses_nothing() {
         network.restart(id);
     }
     assert_eq!(network.assert_consistent(), height);
-    network.done(follower, "two.tur", register(101), &[&owner(101)]);
-    assert!(network.record(follower, "one.tur").owner == single(100));
+    network.register(follower, "two.tur", 101, shows(2));
+    assert_eq!(network.record(follower, "one.tur").owner, single(100));
     network.assert_consistent();
 }
 
@@ -215,8 +214,7 @@ fn a_witness_that_votes_for_everything_is_found_out() {
     let follower = network.add_follower(20);
     network.epochs(1);
     for number in 100..104u8 {
-        let subject = format!("name-{number}.tur");
-        network.done(follower, &subject, register(number), &[&owner(number)]);
+        network.done(follower, "", noted(number), &[&owner(number)]);
     }
     assert!(!network.evidence().is_empty());
     for found in network.evidence() {
@@ -233,8 +231,7 @@ fn a_witness_that_withholds_cannot_stop_the_others() {
     let follower = network.add_follower(20);
     network.epochs(1);
     for number in 100..104u8 {
-        let subject = format!("name-{number}.tur");
-        network.done(follower, &subject, register(number), &[&owner(number)]);
+        network.done(follower, "", noted(number), &[&owner(number)]);
     }
     network.assert_consistent();
 }
@@ -245,7 +242,7 @@ fn a_follower_is_not_misled_by_a_forgery() {
     network.corrupt(node(4), Behaviour::ServesForgery);
     let follower = network.add_follower(20);
     network.epochs(2);
-    network.done(follower, "example.tur", register(100), &[&owner(100)]);
+    network.register(follower, "example.tur", 100, shows(1));
     network.epochs(2);
     assert!(
         network
@@ -275,7 +272,9 @@ fn a_follower_that_hears_only_a_liar_knows_that_it_does_not_know() {
             network.separate(node(number), 1);
         }
         network.separate(informed, 1);
-        let id = network.ask(informed, "example.tur", register(100), &[&owner(100)]);
+        network.announce(informed, "example.tur", 100);
+        let action = support::registration(single(100), Some(shows(100)));
+        let id = network.ask(informed, "example.tur", action, &[&owner(100)]);
         let after = network.until(100, |network| network.is_final(informed, id));
         assert!(after.is_some());
         // What the honest ones said before is too old by then.
@@ -285,13 +284,19 @@ fn a_follower_that_hears_only_a_liar_knows_that_it_does_not_know() {
             .resolve(&support::name("example.tur"));
         assert_eq!(answer.value, None);
         assert_eq!(answer.standing, Standing::Unconfirmed);
+        // The time for which it is sure stands still.
+        assert!(
+            answer
+                .verified_as_of
+                .is_none_or(|at| at + 12_000 < network.now())
+        );
 
         network.reunite();
         network.epochs(3);
         let answer = network
             .follower(misled)
             .resolve(&support::name("example.tur"));
-        assert_eq!(answer.value, Some(site(100)));
+        assert_eq!(answer.value, Some(shows(100)));
         assert!(matches!(answer.standing, Standing::Current { .. }));
         network.assert_consistent();
     }

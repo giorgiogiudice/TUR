@@ -22,17 +22,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use tur_names::block::{Block, CertifiedBlock, GenesisBody, Head, SignedBlock, SignedHead, SignedVote};
+use tur_names::block::{
+    Block, CertifiedBlock, GenesisBody, Head, SignedBlock, SignedHead, SignedVote,
+};
 use tur_names::chain::Chain;
 use tur_names::codes::NamesCode;
 use tur_names::follower::{self, Outcome};
-use tur_names::op::{Operation, VerifiedOperation};
+use tur_names::op::{Operation, VerifiedOperation, commitment};
 use tur_names::record::NameRecord;
 use tur_names::wire::Message;
 use tur_names::witness::{self, Evidence, Saved};
 use tur_names::{
-    Action, BlockId, Follower, Genesis, Name, OpId, OwnerSecret, OwnerSpec, SignedOperation, State,
-    Witness,
+    Action, BlockId, Commitment, Follower, Genesis, Name, OpId, OwnerSecret, OwnerSpec, Salt,
+    SignedOperation, State, Target, Witness,
 };
 use tur_network::{NodeId, NodeSecret, SiteId, SiteSecret};
 
@@ -45,6 +47,9 @@ pub const EPOCH_MS: u64 = 1000;
 
 /// One day in milliseconds.
 pub const DAY_MS: u64 = 86_400_000;
+
+/// How many epochs before its registration a name has to be announced.
+pub const COMMIT_EPOCHS: u64 = 3;
 
 /// How often every node is told the time.
 const TICK_MS: u64 = 250;
@@ -147,6 +152,49 @@ pub fn site(number: u8) -> SiteId {
     SiteSecret::from_seed([number; 32]).site_id()
 }
 
+/// The newest version of a site.
+pub fn shows(number: u8) -> Target {
+    Target::newest(site(number))
+}
+
+/// The random part of every announcement in the tests.
+const SALT: Salt = Salt::from_bytes([77; 32]);
+
+/// The announcement of something that nobody ever registers. It is valid in
+/// every state that does not have it.
+pub fn noted(number: u8) -> Action {
+    Action::RegisterCommit {
+        commitment: Commitment::from_bytes([number; 32]),
+    }
+}
+
+/// The announcement of a name.
+pub fn announcement(genesis: &Genesis, subject: &str, owner: &OwnerSpec) -> Action {
+    Action::RegisterCommit {
+        commitment: commitment(&genesis.ledger(), &name(subject), owner, &SALT),
+    }
+}
+
+/// The registration that goes with [`announcement`].
+pub fn registration(owner: OwnerSpec, target: Option<Target>) -> Action {
+    Action::Register {
+        owner,
+        target,
+        salt: SALT,
+    }
+}
+
+/// Whether a state has an operation: on a name, or an announcement that waits
+/// for its registration.
+pub fn recorded(state: &State, subject: &str, operation: &OpId) -> bool {
+    let announced = state
+        .committed()
+        .any(|one| one.operation == *operation);
+    announced
+        || Name::parse(subject)
+            .is_ok_and(|subject| state.applied_at(&subject, operation).is_some())
+}
+
 /// A name.
 pub fn name(text: &str) -> Name {
     Name::parse(text).expect("a name")
@@ -158,16 +206,19 @@ pub fn genesis(count: u8) -> Arc<Genesis> {
         note: "simulation".to_owned(),
         witnesses: (1..=count).map(node).collect(),
         epoch_ms: EPOCH_MS,
-        open_suffixes: vec!["ai".to_owned(), "tur".to_owned()],
+        open_suffixes: vec!["ai".to_owned(), "tur".to_owned(), "tur.alt".to_owned()],
         max_ops: 16,
         max_registrations_per_key_per_day: 5,
         // Short, so that a recovery fits into a simulation.
         min_recovery_delay_ms: 10 * EPOCH_MS,
+        min_commit_age_ms: COMMIT_EPOCHS * EPOCH_MS,
+        max_commit_age_ms: DAY_MS,
     };
     Arc::new(Genesis::create(body).expect("a genesis document"))
 }
 
-/// Signs an operation for the state a name has in some state.
+/// Signs an operation for the record a name has in some state. An announcement
+/// states no name, and an answer to an offer no version.
 pub fn sign(
     state: &State,
     subject: &str,
@@ -175,10 +226,15 @@ pub fn sign(
     valid_until: u64,
     signers: &[&OwnerSecret],
 ) -> SignedOperation {
-    let subject = name(subject);
-    let (epoch, version) = state
-        .record(&subject)
+    let subject = match &action {
+        Action::RegisterCommit { .. } => None,
+        _ => Some(name(subject)),
+    };
+    let (epoch, version) = subject
+        .as_ref()
+        .and_then(|subject| state.record(subject))
         .map_or((0, 0), |record| (record.epoch, record.version));
+    let version = if action.answers_offer() { 0 } else { version };
     let operation = Operation {
         ledger: state.ledger(),
         name: subject,
@@ -590,12 +646,8 @@ impl Network {
         let mut state = chain.state_after(&content.parent)?.clone();
         if content.ops.is_empty() {
             let secret = owner(250);
-            let action = Action::Register {
-                owner: single(250),
-                target: None,
-            };
-            let subject = format!("spare-{}.tur", content.epoch);
-            let operation = sign(&state, &subject, action, u64::MAX, &[&secret]);
+            let action = noted((content.epoch % 251) as u8);
+            let operation = sign(&state, "", action, u64::MAX, &[&secret]);
             let verified = operation.verify().ok()?;
             let at = self.genesis.time_of(content.epoch);
             state.apply(&verified, at, content.height).ok()?;
@@ -607,8 +659,8 @@ impl Network {
         SignedBlock::sign(&self.secret(from), &content).ok()
     }
 
-    /// Three blocks in a row that give a name to somebody, signed by one
-    /// witness alone where it leads.
+    /// A block that looks like the next one but has only the signatures of the
+    /// witness that made it.
     fn forgery(&self, from: NodeId) -> Option<Message> {
         let chain = self.chain(from)?;
         let mut state = chain.final_state().clone();
@@ -617,12 +669,7 @@ impl Network {
         let now = self.genesis.epoch_at(self.now_ms);
         let epoch = (now..now + 200).find(|&epoch| self.genesis.leader(epoch) == from)?;
         let secret = owner(251);
-        let action = Action::Register {
-            owner: single(251),
-            target: Some(site(251)),
-        };
-        let subject = format!("stolen-{epoch}.tur");
-        let operation = sign(&state, &subject, action, u64::MAX, &[&secret]);
+        let operation = sign(&state, "", noted(251), u64::MAX, &[&secret]);
         let verified = operation.verify().ok()?;
         state
             .apply(&verified, self.genesis.time_of(epoch), height)
@@ -653,7 +700,7 @@ impl Network {
         let head = Head {
             v: 1,
             ledger: self.genesis.ledger(),
-            epoch: self.genesis.epoch_at(self.now_ms),
+            at: self.now_ms,
             final_height: height,
             final_block: block,
             tip_height: height,
@@ -710,7 +757,10 @@ impl Network {
 
     /// Why a follower did not take what a witness sent.
     pub fn rejections(&self, id: NodeId) -> &[NamesCode] {
-        self.rejections.get(&id).map_or(&[], Vec::as_slice)
+        self.rejections
+            .get(&id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// What became of an operation, as a follower found out.
@@ -718,7 +768,7 @@ impl Network {
         self.outcomes.get(&(id, operation))
     }
 
-    /// The number of the block an operation is in, for a follower.
+    /// Whether a follower knows that an operation is final.
     pub fn is_final(&self, id: NodeId, operation: OpId) -> bool {
         matches!(self.outcome(id, operation), Some(Outcome::Final(_)))
     }
@@ -775,14 +825,12 @@ impl Network {
     ) -> OpId {
         let word = action.word();
         let operation = self.ask(id, subject, action, signers);
-        let subject = name(subject);
         let everywhere = |network: &Network| {
             network.is_final(id, operation)
                 && network.nodes().into_iter().all(|node| {
-                    network.chain(node).is_none_or(|chain| {
-                        let state = chain.final_state();
-                        state.applied_at(&subject, &operation).is_some()
-                    })
+                    network
+                        .chain(node)
+                        .is_none_or(|chain| recorded(chain.final_state(), subject, &operation))
                 })
         };
         let after = self.until(300, everywhere);
@@ -792,6 +840,24 @@ impl Network {
             self.outcome(id, operation)
         );
         operation
+    }
+
+    /// Announces a name for the owner with one key, and waits until it can be
+    /// registered.
+    pub fn announce(&mut self, id: NodeId, subject: &str, number: u8) {
+        let action = announcement(&self.genesis, subject, &single(number));
+        let operation = self.ask(id, subject, action, &[&owner(number)]);
+        let after = self.until(300, |network| network.is_final(id, operation));
+        assert!(after.is_some(), "the announcement is not final");
+        self.epochs(COMMIT_EPOCHS);
+    }
+
+    /// Announces and registers a name for the owner with one key. Every running
+    /// node knows it then.
+    pub fn register(&mut self, id: NodeId, subject: &str, number: u8, target: Target) -> OpId {
+        self.announce(id, subject, number);
+        let action = registration(single(number), Some(target));
+        self.done(id, subject, action, &[&owner(number)])
     }
 
     // ----- What always has to be so -------------------------------------

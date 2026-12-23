@@ -6,7 +6,7 @@
 
 mod support;
 
-use support::{Behaviour, DAY_MS, EPOCH_MS, Network, node, owner, single, site};
+use support::{Behaviour, DAY_MS, EPOCH_MS, Network, node, owner, shows, single};
 use tur_names::codes::NamesCode;
 use tur_names::follower::Standing;
 use tur_names::op::{Permission, TargetChoice};
@@ -14,10 +14,19 @@ use tur_names::record::Change;
 use tur_names::{Action, OpId, OwnerKey, OwnerSecret};
 use tur_network::NodeId;
 
+/// The name in the owner's brief. It is here for that reason only: `.ai` belongs
+/// to the internet, and no real ledger should offer it.
 const NAME: &str = "mycompany.ai";
+
+/// The same under a suffix that never belongs to the internet (RFC 9476).
+const SAFE_NAME: &str = "mycompany.tur.alt";
+
+/// Every step is shown with both.
+const NAMES: [&str; 2] = [NAME, SAFE_NAME];
 
 /// The nodes and the keys of the people.
 struct Story {
+    name: &'static str,
     network: Network,
     alice: NodeId,
     bob: NodeId,
@@ -38,18 +47,19 @@ fn admin_key() -> OwnerSecret {
 
 fn target(number: u8) -> Action {
     Action::SetTarget {
-        target: Some(site(number)),
+        target: Some(shows(number)),
     }
 }
 
 impl Story {
-    fn new() -> Story {
+    fn new(name: &'static str) -> Story {
         let mut network = Network::new(4, 7);
         let alice = network.add_follower(11);
         let bob = network.add_follower(12);
         let carol = network.add_follower(13);
         network.epochs(1);
         Story {
+            name,
             network,
             alice,
             bob,
@@ -57,19 +67,15 @@ impl Story {
         }
     }
 
-    /// Steps 1: Alice owns the name, and has an administrator.
-    fn registered() -> Story {
-        let mut story = Story::new();
+    /// Step 1: Alice owns the name, and has an administrator.
+    fn registered(name: &'static str) -> Story {
+        let mut story = Story::new(name);
         story.register();
         story
     }
 
     fn register(&mut self) {
-        let action = Action::Register {
-            owner: single(101),
-            target: Some(site(1)),
-        };
-        self.by_alice(action);
+        self.network.register(self.alice, self.name, 101, shows(1));
         self.by_alice(Action::SetAdmin {
             key: admin_key().key(),
             permissions: vec![Permission::Target],
@@ -79,11 +85,11 @@ impl Story {
 
     fn by_alice(&mut self, action: Action) -> OpId {
         self.network
-            .done(self.alice, NAME, action, &[&alice_key()])
+            .done(self.alice, self.name, action, &[&alice_key()])
     }
 
     fn by_bob(&mut self, action: Action) -> OpId {
-        self.network.done(self.bob, NAME, action, &[&bob_key()])
+        self.network.done(self.bob, self.name, action, &[&bob_key()])
     }
 
     fn offer(&self, to: u8) -> Action {
@@ -111,7 +117,7 @@ impl Story {
 
     fn assert_owner(&self, number: u8, epoch: u64) {
         for id in self.network.nodes() {
-            let record = self.network.record(id, NAME);
+            let record = self.network.record(id, self.name);
             assert_eq!(record.owner, single(number));
             assert_eq!(record.epoch, epoch);
         }
@@ -121,24 +127,36 @@ impl Story {
 
 #[test]
 fn step_1_alice_owns_the_name() {
-    let story = Story::registered();
+    for subject in NAMES {
+        show_step_1_alice_owns_the_name(subject);
+    }
+}
+
+fn show_step_1_alice_owns_the_name(subject: &'static str) {
+    let story = Story::registered(subject);
     story.assert_owner(101, 1);
     for follower in story.followers() {
-        let answer = story.network.follower(follower).resolve(&support::name(NAME));
-        assert_eq!(answer.value, Some(site(1)));
+        let answer = story.network.follower(follower).resolve(&support::name(subject));
+        assert_eq!(answer.value, Some(shows(1)));
         assert!(matches!(answer.standing, Standing::Current { .. }));
     }
 }
 
 #[test]
 fn steps_2_and_3_bob_sees_the_offer_and_only_he_can_accept() {
-    let mut story = Story::registered();
+    for subject in NAMES {
+        show_steps_2_and_3_bob_sees_the_offer_and_only_he_can_accept(subject);
+    }
+}
+
+fn show_steps_2_and_3_bob_sees_the_offer_and_only_he_can_accept(subject: &'static str) {
+    let mut story = Story::registered(subject);
     let start = story.by_alice(story.offer(102));
     let bob = bob_key().key();
     let now = story.network.now();
     let offers = story.network.follower(story.bob).offers_to(&bob, now).value;
     assert_eq!(offers.len(), 1);
-    assert_eq!(offers[0].name.as_str(), NAME);
+    assert_eq!(offers[0].name.as_str(), subject);
     // From whom it is, for Bob to compare with what Alice tells him.
     let from: &OwnerKey = &offers[0].owner.keys()[0];
     assert_eq!(from.fingerprint(), alice_key().key().fingerprint());
@@ -153,7 +171,7 @@ fn steps_2_and_3_bob_sees_the_offer_and_only_he_can_accept() {
         target: TargetChoice::Keep,
     };
     let carol = story.carol;
-    let id = story.network.ask(carol, NAME, accept, &[&owner(104)]);
+    let id = story.network.ask(carol, subject, accept, &[&owner(104)]);
     assert_eq!(
         story.network.refusal(carol, id),
         Some(NamesCode::NotAuthorised)
@@ -162,22 +180,34 @@ fn steps_2_and_3_bob_sees_the_offer_and_only_he_can_accept() {
 
 #[test]
 fn steps_4_and_5_every_node_says_that_bob_is_the_owner() {
-    let mut story = Story::registered();
+    for subject in NAMES {
+        show_steps_4_and_5_every_node_says_that_bob_is_the_owner(subject);
+    }
+}
+
+fn show_steps_4_and_5_every_node_says_that_bob_is_the_owner(subject: &'static str) {
+    let mut story = Story::registered(subject);
     story.transfer();
     story.assert_owner(102, 2);
 }
 
 #[test]
 fn step_6_what_alice_and_her_administrator_sign_has_no_effect() {
-    let mut story = Story::registered();
+    for subject in NAMES {
+        show_step_6_what_alice_and_her_administrator_sign_has_no_effect(subject);
+    }
+}
+
+fn show_step_6_what_alice_and_her_administrator_sign_has_no_effect(subject: &'static str) {
+    let mut story = Story::registered(subject);
     let alice = story.alice;
     // Both signed something before the transfer and kept it.
     let kept_by_alice = story
         .network
-        .sign_on(alice, NAME, target(9), &[&alice_key()]);
+        .sign_on(alice, subject, target(9), &[&alice_key()]);
     let kept_by_admin = story
         .network
-        .sign_on(alice, NAME, target(9), &[&admin_key()]);
+        .sign_on(alice, subject, target(9), &[&admin_key()]);
     story.transfer();
     for kept in [kept_by_alice, kept_by_admin] {
         let id = story.network.submit(alice, kept);
@@ -187,7 +217,7 @@ fn step_6_what_alice_and_her_administrator_sign_has_no_effect() {
         );
     }
     for secret in [alice_key(), admin_key()] {
-        let id = story.network.ask(alice, NAME, target(9), &[&secret]);
+        let id = story.network.ask(alice, subject, target(9), &[&secret]);
         assert_eq!(
             story.network.refusal(alice, id),
             Some(NamesCode::NotAuthorised)
@@ -195,31 +225,43 @@ fn step_6_what_alice_and_her_administrator_sign_has_no_effect() {
     }
     story.network.epochs(5);
     assert_eq!(
-        story.network.record(story.carol, NAME).target,
-        Some(site(1))
+        story.network.record(story.carol, subject).target,
+        Some(shows(1))
     );
 }
 
 #[test]
 fn steps_7_and_8_the_site_stays_until_bob_changes_it() {
-    let mut story = Story::registered();
+    for subject in NAMES {
+        show_steps_7_and_8_the_site_stays_until_bob_changes_it(subject);
+    }
+}
+
+fn show_steps_7_and_8_the_site_stays_until_bob_changes_it(subject: &'static str) {
+    let mut story = Story::registered(subject);
     story.transfer();
     for follower in story.followers() {
-        let answer = story.network.follower(follower).resolve(&support::name(NAME));
-        assert_eq!(answer.value, Some(site(1)));
+        let answer = story.network.follower(follower).resolve(&support::name(subject));
+        assert_eq!(answer.value, Some(shows(1)));
     }
     story.by_bob(target(2));
     for follower in story.followers() {
-        let answer = story.network.follower(follower).resolve(&support::name(NAME));
-        assert_eq!(answer.value, Some(site(2)));
+        let answer = story.network.follower(follower).resolve(&support::name(subject));
+        assert_eq!(answer.value, Some(shows(2)));
     }
 }
 
 #[test]
 fn step_9_everybody_reads_the_same_history() {
-    let mut story = Story::registered();
+    for subject in NAMES {
+        show_step_9_everybody_reads_the_same_history(subject);
+    }
+}
+
+fn show_step_9_everybody_reads_the_same_history(subject: &'static str) {
+    let mut story = Story::registered(subject);
     let (start, accept) = story.transfer();
-    let name = support::name(NAME);
+    let name = support::name(subject);
     let history = story.network.follower(story.alice).history(&name).value;
     for follower in story.followers() {
         assert_eq!(story.network.follower(follower).history(&name).value, history);
@@ -252,7 +294,7 @@ fn step_9_everybody_reads_the_same_history() {
 
 #[test]
 fn it_works_with_one_witness_down_all_the_time() {
-    let mut story = Story::new();
+    let mut story = Story::new(NAME);
     story.network.crash(node(3));
     story.register();
     story.transfer();
@@ -266,7 +308,7 @@ fn it_works_with_one_witness_down_all_the_time() {
 
 #[test]
 fn a_leader_that_makes_two_blocks_is_found_out() {
-    let mut story = Story::new();
+    let mut story = Story::new(NAME);
     story.network.corrupt(node(1), Behaviour::TwoBlocks);
     story.register();
     story.transfer();
@@ -287,10 +329,8 @@ fn a_leader_that_makes_two_blocks_is_found_out() {
 
 #[test]
 fn of_a_cancellation_and_an_acceptance_exactly_one_counts() {
-    let mut accepted = 0;
-    let rounds = 6;
-    for round in 0..rounds {
-        let mut story = Story::registered();
+    for round in 0..6 {
+        let mut story = Story::registered(NAME);
         // Another epoch, so another leader decides.
         story.network.epochs(round);
         let transfer = story.by_alice(story.offer(102));
@@ -317,22 +357,20 @@ fn of_a_cancellation_and_an_acceptance_exactly_one_counts() {
         let bob_has_it = story.network.is_final(bob, accept);
         assert_ne!(bob_has_it, story.network.is_final(alice, cancel));
         if bob_has_it {
-            accepted += 1;
             story.assert_owner(102, 2);
             let refused = story.network.refusal(alice, cancel);
             assert_eq!(refused, Some(NamesCode::OpWrongEpoch));
         } else {
             story.assert_owner(101, 1);
             let refused = story.network.refusal(bob, accept);
-            assert_eq!(refused, Some(NamesCode::OpWrongVersion));
+            assert_eq!(refused, Some(NamesCode::TransferNone));
         }
     }
-    assert!(accepted <= rounds);
 }
 
 #[test]
 fn an_offer_that_runs_out_of_time_changes_nothing() {
-    let mut story = Story::registered();
+    let mut story = Story::registered(NAME);
     let expires_at = story.network.now() + 20 * EPOCH_MS;
     let transfer = story.by_alice(Action::TransferStart {
         to: single(102),
@@ -361,13 +399,13 @@ fn an_offer_that_runs_out_of_time_changes_nothing() {
     story.network.epochs(2);
     assert_eq!(
         story.network.refusal(bob, late),
-        Some(NamesCode::OpWrongVersion)
+        Some(NamesCode::TransferNone)
     );
 }
 
 #[test]
 fn a_name_is_offered_to_one_person_at_a_time() {
-    let mut story = Story::registered();
+    let mut story = Story::registered(NAME);
     let alice = story.alice;
     // Two offers for the same version of the record, at the same moment.
     let to_bob = story.offer(102);
@@ -414,7 +452,7 @@ fn a_name_is_offered_to_one_person_at_a_time() {
 
 #[test]
 fn a_follower_that_was_away_catches_up_by_itself() {
-    let mut story = Story::new();
+    let mut story = Story::new(NAME);
     let carol = story.carol;
     story.network.crash(carol);
     story.register();
@@ -444,7 +482,7 @@ fn a_follower_that_was_away_catches_up_by_itself() {
 
 #[test]
 fn with_three_of_four_witnesses_down_nothing_happens_and_nothing_wrong() {
-    let mut story = Story::registered();
+    let mut story = Story::registered(NAME);
     let height = story.network.assert_consistent();
     for number in 1..=3 {
         story.network.crash(node(number));
@@ -455,7 +493,7 @@ fn with_three_of_four_witnesses_down_nothing_happens_and_nothing_wrong() {
     assert_eq!(story.network.assert_consistent(), height);
     assert_eq!(story.network.outcome(alice, waiting), None);
     let answer = story.network.follower(alice).resolve(&support::name(NAME));
-    assert_eq!(answer.value, Some(site(1)));
+    assert_eq!(answer.value, Some(shows(1)));
     assert_eq!(answer.standing, Standing::Unconfirmed);
 
     // When they come back, it goes on.
@@ -469,7 +507,7 @@ fn with_three_of_four_witnesses_down_nothing_happens_and_nothing_wrong() {
     story.network.epochs(2);
     assert_eq!(
         story.network.record(story.carol, NAME).target,
-        Some(site(5))
+        Some(shows(5))
     );
     story.network.assert_consistent();
 }
