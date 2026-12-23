@@ -181,7 +181,9 @@ jobs:
     name: Daemons behind simulated home routers
     if: ${{ inputs.scope == 'nat' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # More than the steps should need together: a job that runs into this
+    # limit uploads nothing, and a cold build alone may take 15 minutes.
+    timeout-minutes: 60
     env:
       # Debug information would double the time to link and the cache.
       CARGO_PROFILE_DEV_DEBUG: "0"
