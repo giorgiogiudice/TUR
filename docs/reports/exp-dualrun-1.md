@@ -4467,24 +4467,39 @@ stand-in entry is first in the firmware's boot order than when Windows' own
 entry is first? So far (5.26) one of three resumes worked with TUR's entry
 first and two of two with Windows' first, on three host processors.
 
+**The history of the hibernated session** (`matrix_history`; added the same day,
+also before any run). The first plan hibernated a cold session with Fast Startup
+off. In the `states` scenario the session that is hibernated has more behind
+it, and a matrix that cannot reproduce that would teach little if every resume
+worked. So the default, `fast-startup`, repeats the scenario's own sequence
+in every attempt, through the same code; `cold` stays as the other choice. What
+the two failures had behind them is **not the same**:
+
+| Failed resume | Fast Startup shutdown before it | The session that was hibernated |
+|---|---|---|
+| 48697718409 (Intel Xeon 6975P-C) | worked | had resumed from Fast Startup (0x1): the history `fast-startup` |
+| 48674813843 (AMD EPYC 7763) | hung, power cut at 481.8 s | a cold start after that cut: neither history exactly |
+
+All three resumes that worked had the history `fast-startup`.
+
 **The design** (`--phase resume-matrix`, `ci/matrix.py`). One installed
 Windows, one runner, sixteen hibernate-and-resume attempts, eight per order,
 the order **alternating every attempt** (the first by input, TUR's by
 default). Before them, one start turns hibernation on with a full-size file
-and Fast Startup **off**, so that every start that is not a resume is a cold
-one; TUR's entry is written as in native0b if it is not there. Each attempt:
+and Fast Startup on (`cold`: off); TUR's entry is written as in native0b if it
+is not there. Each attempt, every step recorded by name in `matrix.json`:
 
-1. The order is written into the stand-in PC's variable store with the swap's
-   code and read back. If the disk is not clean, a cleaning start runs first.
-2. A cold native start; the agent; 15 s; Windows' boot time, clock and last
-   boot types.
-3. `shutdown /h`. Then TUR's own NTFS reader must find the hibernation file's
-   signature and the resume element in the boot configuration, and the command
-   (not the power button) must have ended Windows. Otherwise there is nothing
-   to resume and the attempt is not done.
-4. The power-on, given up after 180 s, and the outcome below.
-5. A full shutdown. Unless that leaves a clean disk, a cleaning start,
-   recorded with the attempt.
+| Step | What happens | Checked |
+|---|---|---|
+| `order` | The order is written into the stand-in PC's variable store with the swap's code. If the disk is not clean, or power was cut, a cleaning start runs first | Read back |
+| `start` | A cold native start, the agent, 15 s | Windows' boot time, clock and boot types |
+| `fast-startup-shutdown` | `shutdown /s /hybrid` | Ended by the command; TUR's reader finds a saved session on the disk |
+| `start-from-fast-startup` | A native start, the agent, 15 s | Boot type 0x1 logged after that shutdown |
+| `hibernate` | `shutdown /h` | Ended by the command, not by the power button; the hibernation file's signature and the boot configuration's resume element |
+| `power-on` | Given up after 180 s; the outcome below | Boot type, boot time, or the evidence of a stall |
+
+Then a full shutdown, and a cleaning start unless that leaves a clean disk. The
+history `cold` has no third and fourth step.
 
 **Why alternating.** Both orders then share the host, the installation, the
 age of the session and any drift in time; eight of one order followed by
@@ -4497,26 +4512,34 @@ eight of the other would confuse the order with all of these.
 | resumed | The agent answers, and Windows logged boot type 0x2 after the hibernation. If no boot type is logged yet: Windows' boot time is the one from before the hibernation (within 30 s) |
 | fresh start | The agent answers, and Windows logged 0x0, or its boot time is new: the image was not used |
 | stalled | No agent in 180 s, **and** the screen unchanged for at least 90 s, **and** either no processor moved between the two register samples or the screen still shows the firmware or a boot or recovery screen |
+| Fast Startup shutdown failed | `shutdown /s /hybrid` did not end Windows within the deadline, or left no saved session. **Not counted** |
+| Fast Startup resume failed | The start after it stalled, or Windows logged 0x0: it did not take up its Fast Startup session. **Not counted**, and no hibernation is asked for |
 | not done | Everything else, with its reason: the agent silent in a running Windows, no verified image, the order not written, the firmware's own line naming the other entry, time run out |
 
-Fresh start and stalled both count as **not resumed**. Attempts that are not
-done are counted, shown and left out of the test. A silent agent at the
-resume is not tried again, because a second start would not be the same
-attempt; at the cold start before it there is one recovery and one more try.
+**What the 2×2 table counts:** only attempts in which a verified hibernation was
+powered on, that is resumed, fresh start and stalled; the last two are **not
+resumed**. An attempt that failed at Fast Startup never asked the question, so
+it is shown per order beside the table and is not in it, and no test is made of
+it. The same goes for attempts that are not done. A silent agent at the
+power-on is not tried again, because a second start would not be the same
+attempt; at the starts before it there is one recovery and one more try (at
+the start from Fast Startup with a new Fast Startup shutdown, because the
+recovery used up the saved session).
 
 **The rules, fixed now.** Fisher's exact test on order by resumed or not, one-sided
 for "TUR's entry first fails more"; the limit is p ≤ 0.05.
 
 | Result | Reading |
 |---|---|
-| One-sided p ≤ 0.05 | The order matters **on this host**. Reached for example by no failure with Windows' entry first and four or more of eight with TUR's (p = 0.038), five (0.013); by six against one (0.020). Three against none (0.100), five against one (0.059) and six against two (0.066) do not reach it |
+| One-sided p ≤ 0.05 | The order matters **on this host**. Reached for example by no failure with Windows' entry first and four or more of eight with TUR's (p = 0.038), five (0.013); by six against one (0.020). The smallest possible p is 0.00008 (eight against none). Three against none (0.100), five against one (0.059) and six against two (0.066) do not reach it |
 | The same limit in the other direction | Windows' entry first fails more: the opposite of the suspicion |
 | No failure in any attempt | With 16 of 16 the failure rate of this sequence on this host is below 17 % at 95 % confidence (12 of 12: below 22 %). The order alone does not explain the earlier failures |
 | Anything else | **Undetermined**, with the counts. A failure with Windows' entry first would still show that TUR's entry is not needed for one |
 
 **When the phase counts as "ran".** Setup done, the order at entry restored
-and read back, and at least three quarters of the attempts measured for
-**each** order: 6 of 8 (3 of 4 and 2 of 2 in the smaller matrices). Fewer is
+and read back, and at least three quarters of the attempts **counted in the
+table** for **each** order: 6 of 8 (3 of 4 and 2 of 2 in the smaller
+matrices). Attempts that failed at Fast Startup do not help to reach it. Fewer is
 "not done" and the run is red, whatever the reason; a recorded reason to stop
 (time, or three attempts in a row that measured nothing) is named but excuses
 nothing. With 6 per order, four failures against none still reach the limit
@@ -4533,15 +4556,20 @@ a chance of about 91 %; at one in two about 64 %; at one in three about 26 %.
 `shutdown /h` leaves a verified image. (M2) Every start goes through the entry
 that was put first. (M3) If a resume fails, the cleaning start after it leaves
 a disk that the check-list accepts. (M4) On an Intel host most resumes with
-Windows' entry first work.
+Windows' entry first work. (M5) On an Intel host every Fast Startup shutdown
+and every start from it works, as in all runs so far; on an AMD host the
+shutdown may hang (it did in the one try).
 
 **What stays confounded**
 
-- **The earlier failures had another history.** In them (5.21, 5.24) the scenario
-  had made or tried a Fast Startup shutdown and a protected guest start
-  before the hibernation; in 5.24 the hibernated session itself had come from
-  Fast Startup. The matrix hibernates a cold session with Fast Startup off
-  and starts no guest. "No failure" here does not clear that history.
+- **The history is the scenario's, not to the second.** `states` also starts a
+  protected guest on a throw-away layer between the Fast Startup shutdown and
+  the start from it, and reads Windows' full facts (about 30 s) in both
+  starts; the matrix does neither, for time. "No failure" would leave those
+  two. It would also leave the AMD run's history, a session after a power cut,
+  which neither choice repeats.
+- Every attempt after the first starts from a Windows that has been through the
+  attempts before it; `states` ran once or twice per installation.
 - One host processor model per run. **A result on one model says nothing
   about another**; the failures were on an AMD EPYC 7763 and an Intel Xeon
   6975P-C.
@@ -4555,13 +4583,33 @@ Windows' entry first work.
 - If "not done" falls mostly on one order, the measured attempts are a
   selection. The counts are shown for that reason.
 
-**Time.** A good attempt takes about 3 minutes (from 5.26's times), so sixteen
-take about 50; one that stalls takes about 8. No attempt's waits run past 14
-minutes, none starts with less than 9 minutes left, and the phase ends itself
-110 minutes after its start; the step's limit is 120. If every attempt
-stalled, about twelve would fit, six per order. Selection
-`install,native0,resume-matrix,final`: 65 + 10 + 120 + 10 = 205 of the
-budget's 240 minutes.
+**Time**, from the starts of 5.26, with about 5 s between two starts:
+
+| History `fast-startup` | Good case (s) | The resume stalls (s) |
+|---|---|---|
+| Start 52, settle and questions 18, Fast Startup shutdown 14, disk 5 | 89 | 89 |
+| Start from it 39, settle and questions 21, hibernation 7, disk 5 | 72 | 72 |
+| Power-on 42, record 6, shutdown 33, disk 5; or 180 of waiting, registers, screens and a key 40, power button 90, disk and cut 15 | 86 | 325 |
+| Cleaning start | – | 65 |
+| **One attempt** | **247 (4.1 min)** | **551 (9.2 min)** |
+
+| Case | Attempts that fit | Minutes, with 3 for the setup |
+|---|---|---|
+| Every resume works | **16** | 69 |
+| Up to six stall | 16 | up to 100 |
+| Seven stall, or every second one (one order always) | 15 (8 and 7) | up to 105 |
+| Every one stalls | 11 (6 and 5) | 104 |
+
+Sixteen fit in the good case, so sixteen stays the default. In the last case
+one order has five, the phase is "not done" and the run red, although the rows
+would say plainly that resumes fail under both orders. With 8 and 7 counted
+and eight failures against none, p = 0.00016. No attempt's waits run past 16
+minutes (`cold`: 14), none starts with less than 9 minutes left, attempts end
+106 minutes after the phase's start and the phase itself by 110; the step's limit
+is 120. `cold` takes about 3 minutes per good attempt and 8 per stalled one:
+16 in about 50 minutes, about 12 if all stall. Selection
+`install,native0,resume-matrix,final`: 65 + 10 + 120 + 10 = 205 of the budget's
+240 minutes.
 
 **The four gaps of 5.26, closed in the harness at the same time**
 
