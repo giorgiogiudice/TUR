@@ -1540,7 +1540,7 @@ assumed.
 |---|---|
 | P1, P2: pairing across the routers, through the relay at first | Held in all runs. In the last run every pairing was confirmed by hand on the inviting side |
 | P2b: a rejected pairing | Held (last run only): nobody trusts anybody, the ticket is spent, the connection is closed |
-| P3: a direct path between nodes behind two port-keeping routers | **9 of 9**, three in each run. In the two runs that measured it finely, packets passed both routers about 0.1 s after connecting. In eight of nine tries no message data went over the relay after about 0.1 s; in one try the last such packet came 1.3 s after pairing |
+| P3: a direct path between nodes behind two port-keeping routers | **9 of 9**, three in each run. In the two runs that measured it finely, packets passed both routers about 0.1 s after connecting. In five of those six tries no message data went over the relay later than 0.13 s after pairing; in one the last such packet came 1.3 s after pairing |
 | P4: the relay is killed for about 41 s | Held in all runs: 20 messages each way, the same connection, still direct. From the relay's address came only the kernel's own refusals |
 | P5: a node behind the randomising router | Relayed, as predicted, in all runs: 20 messages each way, each once, no byte directly between the two routers |
 | P5b: a person's second node | Held (last two runs): it learns the address of no node it does not trust, and refuses to send to it. *Not shown:* that the first node had offered that record |

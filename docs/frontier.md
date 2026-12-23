@@ -162,7 +162,7 @@ measured first, not assumed.
 
 | Part of the hypothesis | Outcome |
 |---|---|
-| Behind different routers that keep port numbers, two nodes reach each other directly | 9 of 9 tries, 3 in each run. The kill criterion, none in 3 of 3 runs, was not met. Packets passed both routers about 0.1 s after connecting (measured in 6 tries). In 8 of the 9 tries no message data used the relay after about 0.1 s; in one the last came 1.3 s after pairing |
+| Behind different routers that keep port numbers, two nodes reach each other directly | 9 of 9 tries, 3 in each run. The kill criterion, none in 3 of 3 runs, was not met. Packets passed both routers about 0.1 s after connecting (measured in 6 tries). In 5 of those 6 no message data used the relay later than 0.13 s after pairing; in one the last came 1.3 s after pairing |
 | Behind a router that randomises port numbers, the relay carries everything, and it works | 20 messages each way, each once, in all three runs; nothing directly between the two routers |
 | A direct connection survives the relay being stopped | The relay was killed for 40.9, 41.0 and 40.7 s. 20 messages each way arrived on the same connection, still direct |
 | A node that restarts is reconnected without anybody doing anything | Killed with `kill -9`; connected again 0.5 s after it was started, in all three runs. The messages that waited came once and in order |
