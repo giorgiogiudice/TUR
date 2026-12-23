@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use tur_network::blobstore::{BlobStore, DirStore, Walk};
+use tur_network::site::SiteRecord;
 use tur_network::{ContentId, NetworkCode, NetworkError};
 
 /// What the users of one store have to tell each other.
@@ -147,15 +148,15 @@ impl Blobs {
         }
     }
 
-    /// A hold on everything that belongs to one version of a site, by its tree
-    /// manifest. `None` if some of it is not here.
+    /// A hold on everything that belongs to one version of a site, open or
+    /// sealed. `None` if some of it is not here.
     ///
     /// # Errors
     ///
     /// Those of the store.
-    pub fn hold_version(&self, root: &ContentId) -> Result<Option<Hold>, NetworkError> {
+    pub fn hold_version(&self, record: &SiteRecord) -> Result<Option<Hold>, NetworkError> {
         let store = self.for_node();
-        let walk = Walk::of(&store, root)?;
+        let walk = Walk::of_version(&store, record)?;
         let hold = self.new_hold();
         for id in &walk.ids {
             // A deletion that has begun ends first, and is noticed below.
@@ -267,10 +268,20 @@ impl BlobStore for SharedStore {
 
 #[cfg(test)]
 mod tests {
-    use tur_network::site::TreeBuilder;
+    use tur_network::SiteSecret;
+    use tur_network::site::{TreeBuilder, sign_version};
 
     use super::*;
     use crate::testing::Scratch;
+
+    const NOW: u64 = 1_800_000_000;
+
+    /// The record of a version with this root.
+    fn record(root: ContentId) -> SiteRecord {
+        let secret = SiteSecret::from_seed([1; 32]);
+        let signed = sign_version(&secret, None, root, "", NOW);
+        signed.expect("signed").1
+    }
 
     #[test]
     fn a_version_is_held_as_a_whole_or_not_at_all() {
@@ -285,9 +296,10 @@ mod tests {
             builder.add_bytes(&mut node, path, bytes).expect("stored");
         }
         let root = builder.finish(&mut node).expect("stored");
+        let version = record(root);
         let ids = node.ids().expect("listed");
         assert!(ids.len() > 3);
-        let hold = blobs.hold_version(&root).expect("read").expect("whole");
+        let hold = blobs.hold_version(&version).expect("read").expect("whole");
         for id in &ids {
             node.delete(id).expect("no failure");
         }
@@ -296,11 +308,11 @@ mod tests {
         let part = ContentId::of(b"two");
         node.delete(&part).expect("deleted");
         assert!(!node.has(&part));
-        assert!(blobs.hold_version(&root).expect("read").is_none());
+        assert!(blobs.hold_version(&version).expect("read").is_none());
         // Nothing is left of the attempt.
         node.delete(&root).expect("deleted");
         assert!(!node.has(&root));
-        assert!(blobs.hold_version(&root).expect("read").is_none());
+        assert!(blobs.hold_version(&version).expect("read").is_none());
     }
 
     #[test]

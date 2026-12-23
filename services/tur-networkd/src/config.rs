@@ -6,8 +6,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use iroh::tls::CaTlsConfig;
+use tur_network::NodeId;
 
 use crate::errors::{Failure, ShellCode};
 
@@ -78,6 +80,10 @@ impl NamesConfig {
     }
 }
 
+/// The bodies of frames that were sent or received, each with the other node.
+#[doc(hidden)]
+pub type Recording = Mutex<Vec<(NodeId, Vec<u8>)>>;
+
 /// What only tests change. No argument and no setting leads here.
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
@@ -89,6 +95,12 @@ pub struct Testing {
     /// setting that accepts any certificate exists only when iroh is built
     /// with its `test-utils` feature, which only the tests of this crate do.
     pub relay_tls: Option<CaTlsConfig>,
+    /// Add every line of the log to this text too, so that a test can search
+    /// what the daemon has logged.
+    pub log: Option<&'static Mutex<String>>,
+    /// Keep every frame here, so that a test can search what the daemon has
+    /// sent and received. On the wire it is encrypted.
+    pub frames: Option<&'static Recording>,
 }
 
 impl Config {
@@ -227,5 +239,7 @@ mod tests {
         assert!(config.names.is_none());
         assert!(!config.testing.relay_only);
         assert!(config.testing.relay_tls.is_none());
+        assert!(config.testing.log.is_none());
+        assert!(config.testing.frames.is_none());
     }
 }

@@ -8,15 +8,16 @@
 //! [`package`]). Walking a directory is written again here with the rules of
 //! the command line of the core, because the core does not offer it to
 //! others: symbolic links are refused, hidden files are published, and the
-//! state directory with its keys never is.
+//! state directory with its keys never is. What is special about sealed sites
+//! is in [`crate::sealed`].
 //!
 //! # Where the work is done
 //!
 //! Reading a directory of some hundred megabytes takes far longer than a
-//! person waits for an answer. So [`publish_files`], [`export`] and [`import`]
-//! run in threads of their own, on a store handle of their own
-//! ([`crate::store`]), and touch neither the node nor its state. The daemon
-//! gets a [`Finished`] over a channel. Only then, in one short step, does it
+//! person waits for an answer. So [`publish_files`], [`seal_files`],
+//! [`export`] and [`import`] run in threads of their own, on a store handle of
+//! their own ([`crate::store`]), and touch neither the node nor its state. The
+//! daemon gets a [`Finished`] over a channel. Only then, in one short step, does it
 //! sign the version and hand it to the node.
 //!
 //! The one long part of that step is that the node looks at every blob of the
@@ -31,7 +32,7 @@
 //! restart the node has read it from there.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,9 @@ use tur_network::content::{MAX_TREE_ENTRIES, validate_path};
 use tur_network::envelope::Envelope;
 use tur_network::files::write_atomic;
 use tur_network::package;
+use tur_network::seal::Generation;
+use tur_network::sealed::{SealedBuilder, SealedContent};
+use tur_network::sealkeys::SealedKeys;
 use tur_network::site::{
     SiteBook, SiteRecord, SiteSecret, TreeBuilder, load_site_key, site_key_path,
 };
@@ -53,6 +57,7 @@ use crate::control::{
 };
 use crate::errors::{Failure, ShellCode};
 use crate::log::now_ms;
+use crate::sealed::{self, Sealing};
 use crate::store::Hold;
 
 /// How much work on files is done at the same time.
@@ -172,6 +177,14 @@ pub struct Meter {
     files: AtomicU64,
     bytes: AtomicU64,
     total: AtomicU64,
+}
+
+impl Meter {
+    /// Begins again, because all of it is done again.
+    pub fn reset(&self) {
+        self.files.store(0, Ordering::Relaxed);
+        self.bytes.store(0, Ordering::Relaxed);
+    }
 }
 
 /// Where the numbers of a running operation come from.
@@ -367,12 +380,29 @@ pub enum Outcome {
         /// Keeps the blobs until the node has pinned them.
         hold: Arc<Hold>,
     },
+    /// The files of a sealed site are sealed and stored. They are not signed
+    /// yet.
+    Sealed {
+        /// What was asked for.
+        job: Sealing,
+        /// What the keys of the chunks were made with.
+        generation: Generation,
+        /// What is to be signed.
+        content: SealedContent,
+        /// Keeps the blobs until the node has pinned them.
+        hold: Arc<Hold>,
+    },
     /// A site was written to a directory.
     Exported(SiteRecord),
+    /// The files of a sealed site were written to a directory.
+    Opened(SiteRecord),
     /// A package was verified, and its blobs are stored.
     Imported {
         /// The package.
         package: Package,
+        /// The person wants it even if that gives up a version that can be
+        /// read for one that cannot.
+        replace_readable: bool,
         /// Keeps the blobs until the node has pinned them.
         hold: Arc<Hold>,
     },
@@ -407,20 +437,54 @@ pub fn publish_files(
     store: &mut dyn BlobStore,
     meter: &Meter,
 ) -> Result<ContentId, NetworkError> {
+    let mut builder = TreeBuilder::default();
+    for_each_file(source, state, meter, |path, content| {
+        builder.add_file(store, path, content)
+    })?;
+    builder.finish(store)
+}
+
+/// Seals every file below a directory and stores what comes of it. Nothing
+/// that can be read is stored. `state` is the state directory, as in
+/// [`publish_files`].
+///
+/// # Errors
+///
+/// Those of [`publish_files`].
+pub fn seal_files(
+    source: &Path,
+    state: &Path,
+    mut builder: SealedBuilder,
+    store: &mut dyn BlobStore,
+    meter: &Meter,
+) -> Result<SealedContent, NetworkError> {
+    for_each_file(source, state, meter, |path, content| {
+        builder.add_file(store, path, content)
+    })?;
+    builder.finish(store)
+}
+
+/// Opens every file below a directory, in the order of their paths, and counts
+/// what is read of them.
+fn for_each_file(
+    source: &Path,
+    state: &Path,
+    meter: &Meter,
+    mut add: impl FnMut(&str, &mut dyn Read) -> Result<(), NetworkError>,
+) -> Result<(), NetworkError> {
     let files = files_below(source, state)?;
     let total: u64 = files.iter().map(|file| file.size).sum();
     meter.total.store(total, Ordering::Relaxed);
-    let mut builder = TreeBuilder::default();
     for file in &files {
         let opened = File::open(&file.path).map_err(|error| unreadable(&file.path, &error))?;
         let mut metered = Metered {
             source: opened,
             meter,
         };
-        builder.add_file(store, &file.in_site, &mut metered)?;
+        add(&file.in_site, &mut metered)?;
         meter.files.fetch_add(1, Ordering::Relaxed);
     }
-    builder.finish(store)
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -523,8 +587,20 @@ pub struct Package {
     pub chain: Vec<Envelope>,
 }
 
-/// Verifies a package and stores its blobs. `book` is a copy of the one of the
-/// node, and `now` is in Unix seconds.
+/// What a package is compared with: copies of what the node has.
+#[derive(Debug, Clone, Default)]
+pub struct Known {
+    /// The records.
+    pub book: SiteBook,
+    /// Which versions are kept.
+    pub pins: Pins,
+    /// The read keys.
+    pub keys: SealedKeys,
+}
+
+/// Verifies a package and stores its blobs. `now` is in Unix seconds. With
+/// `replace_readable`, a version of a sealed site that can be read here is
+/// given up for one that cannot.
 ///
 /// # Errors
 ///
@@ -532,21 +608,49 @@ pub struct Package {
 pub fn import(
     directory: &Path,
     store: &mut dyn BlobStore,
-    mut book: SiteBook,
+    known: Known,
+    replace_readable: bool,
     now: u64,
 ) -> Result<Package, NetworkError> {
-    // The pin is set in the state of the node, when it is there.
-    let mut pins = Pins::default();
-    let record = package::import(directory, store, &mut book, &mut pins, now)?;
+    // The pin that counts is set in the state of the node, when it is there.
+    let Known {
+        mut book,
+        mut pins,
+        keys,
+    } = known;
+    let record = package::import(
+        directory,
+        store,
+        &mut book,
+        &mut pins,
+        &keys,
+        replace_readable,
+        now,
+    )?;
     let chain = book.history(&record.site);
     Ok(Package { record, chain })
 }
 
 // ----- What a person is told --------------------------------------------
 
-/// A site as `site_list` and `site_status` show it.
-pub fn describe(book: &SiteBook, site: SiteId, directory: &Path) -> Site {
+/// A site as `site_list` and `site_status` show it. `sealed` are the sealed
+/// sites the node knows ([`sealed::known`]). The title of a sealed site is in
+/// no record: it is told here only for a site of this computer.
+pub fn describe(
+    book: &SiteBook,
+    sealed: &BTreeSet<SiteId>,
+    site: SiteId,
+    directory: &Path,
+) -> Site {
     let (newest, envelope) = book.newest(&site).unzip();
+    // One that cannot be read is a reason not to publish, and none to hide the
+    // site.
+    let mark = sealed::Mark::load(directory, &site);
+    let is_sealed = sealed.contains(&site) || !matches!(mark, Ok(None));
+    let title = match mark {
+        Ok(Some(mark)) => mark.title,
+        _ => present_title(book, &site),
+    };
     Site {
         site,
         names: book
@@ -554,7 +658,8 @@ pub fn describe(book: &SiteBook, site: SiteId, directory: &Path) -> Site {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-        title: present_title(book, &site),
+        title,
+        sealed: is_sealed,
         own: site_key_path(directory, &site).exists(),
         version: newest.map(|record| record.seq),
         record: envelope.map(Envelope::id),
@@ -565,11 +670,11 @@ pub fn describe(book: &SiteBook, site: SiteId, directory: &Path) -> Site {
 }
 
 /// Every site of a book.
-pub fn describe_all(book: &SiteBook, directory: &Path) -> Sites {
+pub fn describe_all(book: &SiteBook, sealed: &BTreeSet<SiteId>, directory: &Path) -> Sites {
     Sites {
         sites: book
             .sites()
-            .map(|site| describe(book, site, directory))
+            .map(|site| describe(book, sealed, site, directory))
             .collect(),
     }
 }
@@ -655,16 +760,22 @@ pub struct Readable {
 }
 
 impl Readable {
-    /// The tree manifest of the version with this number and this record, if
-    /// the record is here and was not withdrawn. Whether the content is here is
-    /// for the store to say.
+    /// The tree manifest of the version with this number and this record, as
+    /// [`Readable::signed`] finds it.
     pub fn version(&self, seq: u64, record: &ContentId, now: u64) -> Option<ContentId> {
+        self.signed(seq, record, now).map(|record| record.root)
+    }
+
+    /// The record of the version with this number and this identifier of its
+    /// record, if it is here and was not withdrawn. Whether the content is here
+    /// is for the store to say.
+    pub fn signed(&self, seq: u64, record: &ContentId, now: u64) -> Option<SiteRecord> {
         if seq <= self.withdrawn {
             return None;
         }
         let envelope = self.records.iter().rev().find(|one| one.id() == *record)?;
         let record = SiteRecord::open(envelope, now).ok()?;
-        (record.seq == seq).then_some(record.root)
+        (record.seq == seq).then_some(record)
     }
 }
 
@@ -858,7 +969,8 @@ mod tests {
         let root = version(1, "two", reason, &mut book, &mut pins, &mut store);
         let exported = export(&store, &book, &site, &directory).expect("exported");
         let mut other = MemoryStore::new();
-        let package = import(&directory, &mut other, SiteBook::default(), NOW).expect("taken");
+        let known = Known::default();
+        let package = import(&directory, &mut other, known, false, NOW).expect("taken");
         assert_eq!(package.record, exported);
         assert_eq!(package.record.root, root);
         assert_eq!(package.chain, book.history(&site));
@@ -917,7 +1029,9 @@ mod tests {
         let first = &readable[&site(1)];
         let records = book.history(&site(1));
         assert_eq!((first.seq, first.record), (2, records[1].id()));
-        let described = describe(&book, site(1), Path::new("/nowhere"));
+        let nowhere = Path::new("/nowhere");
+        let described = describe(&book, &BTreeSet::new(), site(1), nowhere);
+        assert!(!described.sealed);
         assert_eq!(described.version, Some(2));
         assert_eq!(described.record, Some(records[1].id()));
         assert_eq!(first.version(2, &records[1].id(), NOW), Some(newest));

@@ -57,6 +57,12 @@
 //! | a site that is not here, not the person's own copy, or withdrawn; a file that is not in it; a name that shows nothing that is here | 404 |
 //! | a name, while it is not confirmed often enough what is known about names | 503 |
 //!
+//! A **sealed site** is one that is not here, also on a computer that has its
+//! key: every user and every program of the computer can read what is served
+//! here, and it was sealed against exactly those. The answer is the same as for
+//! a site that this computer does not know, so nobody learns from it that there
+//! is one. The log says why, with `TUR-NETWORK-SEAL-009`.
+//!
 //! After each of them but 404 and 503 the connection is closed. None of them has
 //! anything of a site in it.
 //!
@@ -95,10 +101,10 @@
 //! `Range` is ignored, which the standard allows: the answer is the whole
 //! file. There is no `Date`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -109,10 +115,10 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tur_names::Name;
 use tur_network::blobstore::{BlobStore, DirStore};
 use tur_network::content::{FileManifest, TreeManifest, media_type_for, validate_path};
-use tur_network::{ContentId, SiteId};
+use tur_network::{ContentId, NetworkCode, SiteId};
 
 use crate::errors::{Failure, ShellCode};
-use crate::log::{now_ms, utc};
+use crate::log::{Field, Level, Logger, now_ms, utc};
 use crate::names::{LookUp, Names};
 use crate::sites::Readable;
 
@@ -143,6 +149,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How many bytes are given to the system at once.
 const PIECE: usize = 16 * 1024;
+
+/// How often the log says at most that one sealed site was asked for. Every
+/// program of the computer can ask, and none should fill the log.
+const SEALED_LOG: Duration = Duration::from_secs(60);
 
 /// What a directory shows.
 const INDEX: &str = "index.html";
@@ -183,7 +193,38 @@ struct Shared {
     port: u16,
     directory: PathBuf,
     sites: watch::Receiver<Arc<Browsable>>,
+    /// The sealed sites this computer knows. They are not among `sites`.
+    sealed: watch::Receiver<Arc<BTreeSet<SiteId>>>,
     names: Option<Names>,
+    logger: Logger,
+    /// When the log has last said that one of them was asked for.
+    told: Mutex<BTreeMap<SiteId, Instant>>,
+}
+
+impl Shared {
+    /// Writes to the log that a site was asked for that is not served because
+    /// it is sealed. Does nothing for any other.
+    fn note_sealed(&self, site: &SiteId) {
+        if !self.sealed.borrow().contains(site) {
+            return;
+        }
+        let now = Instant::now();
+        {
+            let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+            let last = told.get(site).copied();
+            if last.is_some_and(|last| now.duration_since(last) < SEALED_LOG) {
+                return;
+            }
+            told.insert(*site, now);
+        }
+        let name = site.to_string();
+        let code = NetworkCode::SealGatewayClosed;
+        let fields = [
+            ("site", Field::Text(&name)),
+            ("code", Field::Text(code.as_str())),
+        ];
+        self.logger.write(Level::Info, "gateway_refused", &fields);
+    }
 }
 
 impl Gateway {
@@ -208,19 +249,25 @@ impl Gateway {
     }
 
     /// Serves browsers until it is cancelled. `directory` is the state
-    /// directory, with the store in it, and `names` the way to the ledger of
+    /// directory, with the store in it, `sealed` are the sealed sites that are
+    /// known here and never served, and `names` is the way to the ledger of
     /// names, if there is one.
     pub async fn serve(
         self,
         directory: PathBuf,
         sites: watch::Receiver<Arc<Browsable>>,
+        sealed: watch::Receiver<Arc<BTreeSet<SiteId>>>,
         names: Option<Names>,
+        logger: Logger,
     ) {
         let shared = Arc::new(Shared {
             port: self.address.port(),
             directory,
             sites,
+            sealed,
             names,
+            logger,
+            told: Mutex::default(),
         });
         let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let mut connections: JoinSet<()> = JoinSet::new();
@@ -762,7 +809,10 @@ async fn find(subject: &Subject, shared: &Shared) -> Result<Place, Refusal> {
     match subject {
         Subject::Site(site) => {
             let sites = shared.sites.borrow();
-            let readable = sites.get(site).ok_or(Status::NotFound)?;
+            let readable = sites.get(site).ok_or_else(|| {
+                shared.note_sealed(site);
+                Status::NotFound
+            })?;
             Ok(Place {
                 root: readable.root,
                 lines: Vec::new(),
@@ -802,9 +852,10 @@ async fn find_by_name(name: &Name, shared: &Shared) -> Result<Place, Refusal> {
     let site = target.site;
     let root = {
         let sites = shared.sites.borrow();
-        let readable = sites
-            .get(&site)
-            .ok_or_else(|| missing(ShellCode::NamesSiteMissing, site.to_string()))?;
+        let readable = sites.get(&site).ok_or_else(|| {
+            shared.note_sealed(&site);
+            missing(ShellCode::NamesSiteMissing, site.to_string())
+        })?;
         match target.pin {
             None => Some(readable.root),
             Some(pin) => readable.version(pin.seq, &pin.record_id, now_ms() / 1_000),
@@ -1326,7 +1377,9 @@ mod tests {
         };
         let (_, sites) = watch::channel(Arc::new(BTreeMap::from([(site(), readable)])));
         let mut tasks = JoinSet::new();
-        tasks.spawn(gateway.serve(scratch.path().to_path_buf(), sites, None));
+        let (_, sealed) = watch::channel(Arc::new(BTreeSet::new()));
+        let directory = scratch.path().to_path_buf();
+        tasks.spawn(gateway.serve(directory, sites, sealed, None, Logger::new(false)));
         (address, tasks, second)
     }
 

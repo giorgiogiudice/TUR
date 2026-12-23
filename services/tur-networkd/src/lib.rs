@@ -25,6 +25,9 @@
 //! * **It follows no ledger of names unless it is told to**, and it accepts
 //!   connections of strangers only as a witness of one. It never has the key of
 //!   a person who owns a name. See [`names`].
+//! * **It never shows a sealed site to a browser**, and it tells no log, no
+//!   error and no status the read key of one. A key is written down only when
+//!   the person asks for it. See [`sealed`].
 //! * **It does not run as root**, except with a switch that is there for tests
 //!   in network namespaces. See [`config::refuse_root`].
 //!
@@ -47,6 +50,7 @@
 pub mod address;
 pub mod cli;
 mod cli_names;
+mod cli_sealed;
 pub mod client;
 pub mod config;
 pub mod control;
@@ -61,6 +65,7 @@ pub mod log;
 pub mod mailbox;
 pub mod names;
 pub mod notices;
+pub mod sealed;
 pub mod sites;
 pub mod store;
 pub mod transport;

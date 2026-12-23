@@ -43,6 +43,9 @@ pub enum ShellCode {
     SocketUnusable,
     /// The daemon is busy with something that has to end first.
     Busy,
+    /// Something that cannot be undone was asked for without a word that it is
+    /// meant.
+    NotConfirmed,
     /// The daemon was started without a ledger of names.
     NamesOff,
     /// The genesis document of the ledger cannot be read.
@@ -77,7 +80,7 @@ pub enum ShellCode {
 
 impl ShellCode {
     /// Every code, in the order of the declaration.
-    pub const ALL: [ShellCode; 27] = [
+    pub const ALL: [ShellCode; 28] = [
         ShellCode::AlreadyRunning,
         ShellCode::RunningAsRoot,
         ShellCode::IdentityMismatch,
@@ -90,6 +93,7 @@ impl ShellCode {
         ShellCode::Unavailable,
         ShellCode::SocketUnusable,
         ShellCode::Busy,
+        ShellCode::NotConfirmed,
         ShellCode::NamesOff,
         ShellCode::NamesLedgerUnusable,
         ShellCode::NamesNotAWitness,
@@ -123,6 +127,7 @@ impl ShellCode {
             ShellCode::SocketUnusable => "TUR-NETWORK-CTRL-003",
             ShellCode::Internal => "TUR-NETWORK-CTRL-004",
             ShellCode::Busy => "TUR-NETWORK-CTRL-005",
+            ShellCode::NotConfirmed => "TUR-NETWORK-CTRL-006",
             ShellCode::NamesOff => "TUR-NETWORK-NAMES-001",
             ShellCode::NamesLedgerUnusable => "TUR-NETWORK-NAMES-002",
             ShellCode::NamesNotAWitness => "TUR-NETWORK-NAMES-003",
@@ -183,6 +188,10 @@ impl ShellCode {
             }
             ShellCode::Busy => {
                 "TUR Network is busy with something else. Try again when that is done."
+            }
+            ShellCode::NotConfirmed => {
+                "Nothing was changed, because this cannot be undone. If you want it, ask again \
+                 with --yes."
             }
             ShellCode::NamesOff => {
                 "This computer follows no ledger of names. Start the daemon with \
@@ -262,6 +271,18 @@ impl Failure {
         Failure {
             code: code.as_str().to_owned(),
             message: format!("{} ({detail})", code.message()),
+        }
+    }
+}
+
+impl Failure {
+    /// Something that cannot be undone was not done yet. `consequences` says
+    /// what the person has to know first.
+    pub fn unconfirmed(consequences: &str) -> Failure {
+        let code = ShellCode::NotConfirmed;
+        Failure {
+            code: code.as_str().to_owned(),
+            message: format!("{consequences}\n{}", code.message()),
         }
     }
 }

@@ -26,6 +26,11 @@ pub use crate::cli_names::{
     ContactAddArgs, ContactCommand, ContactRemoveArgs, HistoryArgs, NameArgs, NamesCommand,
     NamesStateCommand, OffersArgs, StateExportArgs, SubmitArgs, WaitArgs, WitnessInitArgs,
 };
+use crate::cli_sealed;
+pub use crate::cli_sealed::{
+    OpenArgs, ReadKeyCommand, ResealArgs, SettingName, SettingsCommand, SettingsSetArgs, ShareArgs,
+    TakeKeyArgs, UnshareArgs,
+};
 use crate::client::Client;
 use crate::config::{Config, DEFAULT_MAX_STALE, NamesConfig, default_control, default_state_dir};
 use crate::control::{
@@ -104,6 +109,12 @@ pub enum Command {
         #[command(subcommand)]
         command: SiteCommand,
     },
+    /// The settings about sealed sites
+    Settings {
+        /// What to do
+        #[command(subcommand)]
+        command: SettingsCommand,
+    },
     /// Names on a ledger: who owns them and which sites they show
     Names {
         /// What to do
@@ -165,6 +176,26 @@ pub enum SiteCommand {
     Export(SiteExportArgs),
     /// Verify a site that was exported, and take it over
     Import(SiteImportArgs),
+    /// Let a node read a sealed site of this computer
+    Share(ShareArgs),
+    /// Give a node no more keys of a sealed site of this computer. What it has,
+    /// it keeps
+    Unshare(UnshareArgs),
+    /// Publish a sealed site as it is now under a new key
+    Rotate(SiteArgs),
+    /// Seal every file of a site again with other keys, and publish it.
+    /// Everything is stored again and sent again to every node
+    Reseal(ResealArgs),
+    /// Write the files of a sealed site to a new directory, readable. For one
+    /// file there is "tur-network site cat", which also works while the daemon
+    /// runs
+    Open(OpenArgs),
+    /// The key that opens a sealed site
+    ReadKey {
+        /// What to do
+        #[command(subcommand)]
+        command: ReadKeyCommand,
+    },
 }
 
 /// The commands under `store`.
@@ -324,7 +355,8 @@ pub struct PeerSetArgs {
     /// The identifier of the node
     pub node: String,
     /// Everything it may do, separated by commas: connect, message, blob-fetch
-    /// (fetch sites from here), blob-store (have sites kept here)
+    /// (fetch sites from here), blob-store (have sites kept here), seal-keys (of
+    /// a node of your own: read every sealed site that is published here)
     #[arg(long, value_name = "LIST", value_delimiter = ',', value_parser = ability)]
     pub abilities: Option<Vec<Ability>>,
     /// Its failure domain: a word for what it shares its fate with, such as the
@@ -364,6 +396,10 @@ pub struct SiteCreateArgs {
     /// The title others will see
     #[arg(long, value_name = "TITLE")]
     pub title: Option<String>,
+    /// Encrypt the site: only nodes you choose can read it, also where copies
+    /// are kept. It cannot be changed later
+    #[arg(long)]
+    pub sealed: bool,
     /// How to print
     #[command(flatten)]
     pub output: OutputArgs,
@@ -451,6 +487,10 @@ pub struct SiteExportArgs {
 pub struct SiteImportArgs {
     /// The directory that "site export" has written
     pub directory: PathBuf,
+    /// Of a sealed site, take the version in the package even if it cannot be
+    /// read here and the one that is here can. That one is then given up
+    #[arg(long)]
+    pub replace_readable: bool,
     /// Return when it is done, and not when it has begun
     #[arg(long)]
     pub wait: bool,
@@ -659,6 +699,7 @@ fn ask(
         }
         Command::Hosting { command } => hosting(command, client, out),
         Command::Site { command } => site(command, client, out),
+        Command::Settings { command } => cli_sealed::settings(command, client, out),
         Command::Names { command } => cli_names::ask(command, client, out),
         Command::Store {
             command: StoreCommand::Status(output),
@@ -806,12 +847,19 @@ fn site(command: SiteCommand, client: &mut Client, out: &mut impl Write) -> Resu
             let value = client.call(&Call::SiteCreate(control::SiteCreate {
                 name: arguments.name,
                 title: arguments.title,
+                sealed: arguments.sealed,
             }))?;
             show(
                 out,
                 arguments.output,
                 value,
-                |made: control::SiteCreated| format!("{}\n", made.site),
+                |made: control::SiteCreated| {
+                    if arguments.sealed {
+                        cli_sealed::created_text(&made)
+                    } else {
+                        format!("{}\n", made.site)
+                    }
+                },
             )
         }
         SiteCommand::Publish(arguments) => {
@@ -874,14 +922,21 @@ fn site(command: SiteCommand, client: &mut Client, out: &mut impl Write) -> Resu
         SiteCommand::Import(arguments) => {
             let call = Call::SiteImport(control::SiteImport {
                 directory: absolute(&arguments.directory)?,
+                replace_readable: arguments.replace_readable,
             });
             operation(&call, arguments.wait, arguments.output, client, out)
         }
+        SiteCommand::Share(arguments) => cli_sealed::share(arguments, client, out),
+        SiteCommand::Unshare(arguments) => cli_sealed::unshare(arguments, client, out),
+        SiteCommand::Rotate(arguments) => cli_sealed::rotate(arguments, client, out),
+        SiteCommand::Reseal(arguments) => cli_sealed::reseal(arguments, client, out),
+        SiteCommand::Open(arguments) => cli_sealed::open(arguments, client, out),
+        SiteCommand::ReadKey { command } => cli_sealed::read_key(command, client, out),
     }
 }
 
 /// The path as the daemon needs it, which has another working directory.
-fn absolute(path: &Path) -> Result<String, Failure> {
+pub(crate) fn absolute(path: &Path) -> Result<String, Failure> {
     let unusable = |detail: String| Failure::new(ShellCode::RequestInvalid, detail);
     std::path::absolute(path)
         .map_err(|error| unusable(format!("{}: {error}", path.display())))?
@@ -891,7 +946,7 @@ fn absolute(path: &Path) -> Result<String, Failure> {
 }
 
 /// Begins an operation and, if asked to, waits until it has ended.
-fn operation(
+pub(crate) fn operation(
     call: &Call,
     wait: bool,
     output: OutputArgs,
@@ -921,7 +976,7 @@ fn operation(
 }
 
 /// The argument itself, or the whole standard input if it is `-`.
-fn argument_or_input(argument: String) -> Result<String, Failure> {
+pub(crate) fn argument_or_input(argument: String) -> Result<String, Failure> {
     if argument != "-" {
         return Ok(argument);
     }
@@ -1180,6 +1235,9 @@ fn described(site: &control::Site) -> String {
     if site.own {
         notes.push("own".to_owned());
     }
+    if site.sealed {
+        notes.push("sealed".to_owned());
+    }
     if site.withdrawn {
         notes.push("withdrawn".to_owned());
     }
@@ -1239,6 +1297,9 @@ fn site_text(status: control::SiteStatus) -> String {
             status.history
         );
     }
+    if let Some(sealed) = &status.sealed {
+        text += &cli_sealed::status_text(sealed);
+    }
     text += &pins_text(&status.pins);
     if let Some(replication) = status.replication {
         text += &replication_text(replication);
@@ -1255,6 +1316,7 @@ fn operation_text(operation: &control::Operation) -> String {
         control::Work::Fetch => "fetch",
         control::Work::Export => "export",
         control::Work::Import => "import",
+        control::Work::Open => "open",
     };
     let mut text = format!("Operation {}, {kind}", operation.id);
     if let Some(site) = &operation.site {
@@ -1414,9 +1476,34 @@ mod tests {
             vec!["tur-networkd", "names", "resolve"],
             vec!["tur-networkd", "site", "publish", "/a"],
             vec!["tur-networkd", "site", "replicate", "x", "--copies", "33"],
+            vec!["tur-networkd", "site", "share", "x"],
+            vec!["tur-networkd", "site", "unshare", "x"],
+            vec!["tur-networkd", "site", "open", "x"],
+            vec!["tur-networkd", "site", "read-key", "take"],
+            vec!["tur-networkd", "settings", "set", "enabled", "true"],
+            vec!["tur-networkd", "settings", "set", "sealed_keys"],
         ] {
             assert!(Cli::try_parse_from(&arguments).is_err(), "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn what_cannot_be_undone_needs_a_word() {
+        let unshare = |more: &[&str]| {
+            let mut arguments = vec!["tur-networkd", "site", "unshare", "x", "--with", "y"];
+            arguments.extend_from_slice(more);
+            let cli = Cli::try_parse_from(arguments).expect("understood");
+            let Command::Site {
+                command: SiteCommand::Unshare(arguments),
+            } = cli.command
+            else {
+                panic!("another command");
+            };
+            assert_eq!(arguments.node, "y");
+            arguments.yes
+        };
+        assert!(!unshare(&[]));
+        assert!(unshare(&["--yes"]));
     }
 
     #[test]

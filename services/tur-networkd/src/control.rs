@@ -47,6 +47,15 @@
 //! | `site_withdraw` | [`SiteName`] | [`Nothing`] |
 //! | `site_export` | [`SiteExport`] | [`Operation`] |
 //! | `site_import` | [`SiteImport`] | [`Operation`] |
+//! | `site_share` | [`SiteShare`] | [`SiteShared`] |
+//! | `site_unshare` | [`SiteUnshare`] | [`SiteUnshared`] |
+//! | `site_rotate` | [`SiteName`] | [`SiteRotated`] |
+//! | `site_reseal` | [`SiteReseal`] | [`Operation`] |
+//! | `site_open` | [`SiteOpen`] | [`Operation`] |
+//! | `site_read_key` | [`SiteName`] | [`ReadKeyText`] |
+//! | `site_read_key_take` | [`TakeReadKey`] | [`ReadKeyTaken`] |
+//! | `settings` | – | [`Settings`] |
+//! | `settings_set` | [`SettingsSet`] | [`Settings`] |
 //! | `store` | – | [`Store`] |
 //! | `operations` | – | [`Operations`] |
 //! | `names_status` | – | [`NamesStatus`](crate::control_names::NamesStatus) |
@@ -69,8 +78,8 @@
 //! described in [`crate::notices`].
 //!
 //! While participation is switched off, `invite`, `join`, `confirm`, `reject`,
-//! `send`, `site_publish`, `site_replicate`, `site_fetch` and `site_withdraw`
-//! are refused with `TUR-NETWORK-NODE-009`. While it is on but the setting `listen`
+//! `send`, `site_publish`, `site_replicate`, `site_fetch`, `site_withdraw`,
+//! `site_rotate` and `site_reseal` are refused with `TUR-NETWORK-NODE-009`. While it is on but the setting `listen`
 //! is off, `invite` and `join` are refused with `TUR-NETWORK-DAEMON-005`.
 //!
 //! # Pairing
@@ -82,8 +91,9 @@
 //!
 //! # Work that takes a while
 //!
-//! `site_publish`, `site_fetch`, `site_export` and `site_import` answer at once
-//! with an [`Operation`] that is `running`. How it goes on is told by
+//! `site_publish`, `site_fetch`, `site_export`, `site_import`, `site_reseal`
+//! and `site_open` answer at once with an [`Operation`] that is `running`. How
+//! it goes on is told by
 //! `operations`, by `site_status` for the site, and by the event `operation`
 //! when it ends. The daemon answers other requests meanwhile. An operation is
 //! remembered until the daemon stops or [`MAX_OPERATIONS`] newer ones exist.
@@ -108,12 +118,27 @@
 //!
 //! The ticket in the result of `invite` is a secret until it is used: whoever
 //! has it can become a peer.
+//!
+//! # Sealed sites
+//!
+//! A site is sealed if `site_create` says so, and stays it. `site_publish` finds
+//! out by itself. Its files, their names and its title can be read by the nodes
+//! that are given the read key, and by nobody else.
+//!
+//! The text in the result of `site_read_key` is that key. Whoever has it can
+//! read the site for ever. The daemon writes it nowhere, and neither should a
+//! client.
+//!
+//! What cannot be undone needs `confirm`: `site_unshare`, `site_reseal`, and
+//! `settings_set` if it deletes something. Without it the answer is
+//! `TUR-NETWORK-CTRL-006`, its message says what would happen, and nothing has.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tur_network::message::Message;
 use tur_network::record::Ability;
+use tur_network::settings::HostingSealed;
 use tur_network::trust::Role;
 use tur_network::{ContentId, NodeId, SiteId};
 
@@ -302,6 +327,24 @@ pub enum Call {
     SiteExport(SiteExport),
     /// Verify a site that was exported, and take it over.
     SiteImport(SiteImport),
+    /// Give a node the keys of a sealed site of this computer.
+    SiteShare(SiteShare),
+    /// Give a node no more keys of a sealed site of this computer.
+    SiteUnshare(SiteUnshare),
+    /// Publish what a sealed site has now under a new key.
+    SiteRotate(SiteName),
+    /// Seal everything of a sealed site again with other keys, and publish it.
+    SiteReseal(SiteReseal),
+    /// Write the files of a sealed site to a new directory, readable.
+    SiteOpen(SiteOpen),
+    /// Show the read key of a sealed site.
+    SiteReadKey(SiteName),
+    /// Take a read key that was shown on another computer.
+    SiteReadKeyTake(TakeReadKey),
+    /// The settings about sealed sites.
+    Settings(Nothing),
+    /// Change the settings about sealed sites.
+    SettingsSet(SettingsSet),
     /// How much is stored, and why.
     Store(Nothing),
     /// List the work that takes a while.
@@ -433,6 +476,9 @@ pub struct SiteCreate {
     /// empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Whether the site is sealed. It cannot be changed later.
+    #[serde(default)]
+    pub sealed: bool,
 }
 
 /// The parameters of `site_publish`.
@@ -494,6 +540,90 @@ pub struct SiteExport {
 pub struct SiteImport {
     /// The directory that `site_export` has written.
     pub directory: String,
+    /// Of a sealed site, take the version in the package even if it cannot be
+    /// read here and the one that is here can.
+    #[serde(default)]
+    pub replace_readable: bool,
+}
+
+/// The parameters of `site_share`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteShare {
+    /// The site, which has to be a sealed one that is published here.
+    pub site: String,
+    /// The identifier of the node, which has to be trusted.
+    pub node: String,
+}
+
+/// The parameters of `site_unshare`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteUnshare {
+    /// The site.
+    pub site: String,
+    /// The identifier of the node.
+    pub node: String,
+    /// The person knows what the node keeps.
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// The parameters of `site_reseal`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteReseal {
+    /// The site.
+    pub site: String,
+    /// The directory with its files. Without one it is that of the last
+    /// version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// The person knows what it costs.
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// The parameters of `site_open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteOpen {
+    /// The site.
+    pub site: String,
+    /// A directory that does not exist. Only its owner can enter it.
+    pub directory: String,
+}
+
+/// The parameters of `site_read_key_take`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeReadKey {
+    /// The text, as `site_read_key` returned it on the other computer.
+    pub text: String,
+}
+
+/// Leaves the text out, because it is a key.
+impl std::fmt::Debug for TakeReadKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TakeReadKey").finish_non_exhaustive()
+    }
+}
+
+/// The parameters of `settings_set`. What is left out stays as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsSet {
+    /// Whether to ask for the read keys of sealed sites and to keep them. False
+    /// deletes those that others have given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_keys: Option<bool>,
+    /// For whom sealed sites are hosted. If that is fewer than before, the
+    /// copies for the others are deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosting_sealed: Option<HostingSealed>,
+    /// The person knows what is deleted.
+    #[serde(default)]
+    pub confirm: bool,
 }
 
 /// The parameters of `revoke`.
@@ -816,6 +946,88 @@ pub struct SiteCreated {
     pub name: String,
 }
 
+/// The result of `site_share`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteShared {
+    /// The site.
+    pub site: SiteId,
+    /// The new reader.
+    pub node: NodeId,
+    /// Whether it has the ability `blob-fetch` here. A key is of no use without
+    /// the bytes: a reader needs that ability here or at a node that has a
+    /// copy.
+    pub can_fetch: bool,
+}
+
+/// The result of `site_unshare`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteUnshared {
+    /// The site.
+    pub site: SiteId,
+    /// The node that is no reader any more.
+    pub node: NodeId,
+    /// What it keeps, for people.
+    pub consequences: String,
+}
+
+/// The result of `site_rotate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteRotated {
+    /// The site.
+    pub site: SiteId,
+    /// The number of the version that was published.
+    pub version: u64,
+    /// The epoch that begins with it.
+    pub epoch: u64,
+}
+
+/// The result of `site_read_key`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadKeyText {
+    /// The site.
+    pub site: SiteId,
+    /// For which epoch the key is.
+    pub epoch: u64,
+    /// The key. Whoever has it can read the site.
+    pub text: String,
+}
+
+/// Leaves the text out, because it is a key.
+impl std::fmt::Debug for ReadKeyText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadKeyText")
+            .field("site", &self.site)
+            .field("epoch", &self.epoch)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The result of `site_read_key_take`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadKeyTaken {
+    /// The site.
+    pub site: SiteId,
+    /// For which epoch the key is.
+    pub epoch: u64,
+}
+
+/// The result of `settings` and `settings_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// Whether this node asks for the read keys of sealed sites and keeps them.
+    pub sealed_keys: bool,
+    /// For whom sealed sites are hosted, if anything is hosted.
+    pub hosting_sealed: HostingSealed,
+    /// What the change has deleted, for people.
+    pub consequences: Option<String>,
+}
+
 /// The result of `site_list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -832,8 +1044,11 @@ pub struct Site {
     pub site: SiteId,
     /// Its names on this computer.
     pub names: Vec<String>,
-    /// The title its publisher gave it.
+    /// The title its publisher gave it. For a sealed site of somebody else it is
+    /// told by `site_status` only, and only if it can be read.
     pub title: String,
+    /// Whether it is sealed.
+    pub sealed: bool,
     /// Whether its secret key is on this computer.
     pub own: bool,
     /// The number of the newest version, if there is one here.
@@ -868,6 +1083,50 @@ pub struct SiteStatus {
     pub replication: Option<Replication>,
     /// What was done and is being done with it.
     pub operations: Vec<Operation>,
+    /// For a sealed site, what there is to know about its keys.
+    pub sealed: Option<SealedStatus>,
+}
+
+/// The keys of a sealed site, without any key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedStatus {
+    /// The epoch of the newest version that is known.
+    pub epoch: Option<u64>,
+    /// The number of the version that is kept here and can be read. It can be
+    /// older than the newest one that is known.
+    pub readable_version: Option<u64>,
+    /// The code of the reason why there is none.
+    pub code: Option<String>,
+    /// If it is published here, who is given its keys.
+    pub publishing: Option<SealedPublishing>,
+}
+
+/// Who is given the keys of a sealed site that is published here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedPublishing {
+    /// The epoch of the last version. Zero before the first one.
+    pub epoch: u64,
+    /// The next version begins a new epoch, because a reader was taken away.
+    pub rotation_due: bool,
+    /// Whom the person has chosen.
+    pub readers: Vec<SealedReader>,
+    /// The nodes of the same person that are given every key, because they have
+    /// the ability `seal-keys`.
+    pub own_nodes: Vec<NodeId>,
+}
+
+/// A reader of a sealed site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedReader {
+    /// The node.
+    pub node: NodeId,
+    /// Since when, in Unix seconds.
+    pub since: u64,
+    /// As in [`SiteShared::can_fetch`].
+    pub can_fetch: bool,
 }
 
 /// The copies of a site on other nodes. The one on this computer is not
@@ -928,7 +1187,7 @@ pub struct Operation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Work {
-    /// `site_publish`.
+    /// `site_publish` and `site_reseal`.
     Publish,
     /// `site_fetch`.
     Fetch,
@@ -936,6 +1195,8 @@ pub enum Work {
     Export,
     /// `site_import`.
     Import,
+    /// `site_open`.
+    Open,
 }
 
 /// How far an operation is.
@@ -1081,6 +1342,12 @@ mod tests {
             Call::SiteCreate(SiteCreate {
                 name: "garden".to_owned(),
                 title: Some("My garden".to_owned()),
+                sealed: false,
+            }),
+            Call::SiteCreate(SiteCreate {
+                name: "diary".to_owned(),
+                title: None,
+                sealed: true,
             }),
             Call::SitePublish(SitePublish {
                 site: "garden".to_owned(),
@@ -1111,6 +1378,40 @@ mod tests {
             }),
             Call::SiteImport(SiteImport {
                 directory: "/a".to_owned(),
+                replace_readable: true,
+            }),
+            Call::SiteShare(SiteShare {
+                site: "diary".to_owned(),
+                node: "x".to_owned(),
+            }),
+            Call::SiteUnshare(SiteUnshare {
+                site: "diary".to_owned(),
+                node: "x".to_owned(),
+                confirm: true,
+            }),
+            Call::SiteRotate(SiteName {
+                site: "diary".to_owned(),
+            }),
+            Call::SiteReseal(SiteReseal {
+                site: "diary".to_owned(),
+                directory: Some("/a".to_owned()),
+                confirm: false,
+            }),
+            Call::SiteOpen(SiteOpen {
+                site: "diary".to_owned(),
+                directory: "/a".to_owned(),
+            }),
+            Call::SiteReadKey(SiteName {
+                site: "diary".to_owned(),
+            }),
+            Call::SiteReadKeyTake(TakeReadKey {
+                text: "x".to_owned(),
+            }),
+            Call::Settings(Nothing {}),
+            Call::SettingsSet(SettingsSet {
+                sealed_keys: Some(true),
+                hosting_sealed: Some(HostingSealed::Nobody),
+                confirm: true,
             }),
             Call::Store(Nothing {}),
             Call::Operations(Nothing {}),
@@ -1220,6 +1521,11 @@ mod tests {
                 4,
             ),
             (r#"{"v":1,"id":4,"method":"site_fetch"}"#, 4),
+            (r#"{"v":1,"id":4,"method":"site_read_key_take"}"#, 4),
+            (
+                r#"{"v":1,"id":4,"method":"settings_set","params":{"hosting_sealed":"all"}}"#,
+                4,
+            ),
         ] {
             assert_eq!(code(line), (id, invalid.clone()), "{line}");
         }
@@ -1252,6 +1558,18 @@ mod tests {
             body: "private".to_owned(),
         };
         assert!(!format!("{send:?}").contains("private"));
+        let take = TakeReadKey {
+            text: "private".to_owned(),
+        };
+        assert!(!format!("{take:?}").contains("private"));
+        let call = Call::SiteReadKeyTake(take);
+        assert!(!format!("{call:?}").contains("private"));
+        let shown = ReadKeyText {
+            site: SiteId::from_bytes([1; 32]),
+            epoch: 1,
+            text: "private".to_owned(),
+        };
+        assert!(!format!("{shown:?}").contains("private"));
         // A registration nobody has seen yet, with its salt.
         let submit = SubmitName {
             operation: "private".to_owned(),

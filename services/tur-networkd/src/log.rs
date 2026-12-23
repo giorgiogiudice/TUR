@@ -8,6 +8,7 @@
 //! for whole identifiers.
 
 use std::io::Write;
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
@@ -54,21 +55,38 @@ pub enum Field<'a> {
 }
 
 /// Writes the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Logger {
     verbose_ids: bool,
+    /// Where only a test has every line written as well.
+    copy: Option<&'static Mutex<String>>,
 }
 
 impl Logger {
     /// A logger. With `verbose_ids` it writes whole node identifiers.
     pub fn new(verbose_ids: bool) -> Logger {
-        Logger { verbose_ids }
+        Logger {
+            verbose_ids,
+            copy: None,
+        }
+    }
+
+    /// The same logger, which also adds every line to this text. Only tests
+    /// have one ([`crate::config::Testing`]).
+    #[doc(hidden)]
+    pub fn with_copy(self, copy: Option<&'static Mutex<String>>) -> Logger {
+        Logger { copy, ..self }
     }
 
     /// Writes one line. A log that cannot be written is not a reason to stop.
     pub fn write(&self, level: Level, event: &str, fields: &[(&str, Field<'_>)]) {
         let line = self.render(now_ms(), level, event, fields);
         let _ = writeln!(std::io::stderr().lock(), "{line}");
+        if let Some(copy) = self.copy {
+            let mut copy = copy.lock().unwrap_or_else(PoisonError::into_inner);
+            copy.push_str(&line);
+            copy.push('\n');
+        }
     }
 
     /// The text of one line, without the line end.

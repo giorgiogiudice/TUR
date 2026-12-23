@@ -379,15 +379,15 @@ impl Actor {
         self.kept_at = Some(height);
         let sites = self.sites.borrow_and_update().clone();
         let wanted = answers::pinned(&self.follower, &sites, now_ms());
-        self.kept.retain(|root, _| wanted.contains(root));
-        for root in wanted {
+        self.kept.retain(|root, _| wanted.contains_key(root));
+        for (root, version) in wanted {
             if self.kept.len() >= MAX_KEPT {
                 break;
             }
             if self.kept.contains_key(&root) {
                 continue;
             }
-            match self.blobs.hold_version(&root) {
+            match self.blobs.hold_version(&version) {
                 Ok(Some(hold)) => {
                     self.kept.insert(root, hold);
                 }

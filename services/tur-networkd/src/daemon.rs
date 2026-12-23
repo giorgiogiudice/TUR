@@ -44,6 +44,13 @@
 //! it, tells it when the socket opens and closes, and hands on what programs
 //! ask about names. Nothing else goes from one to the other.
 //!
+//! # Sealed sites
+//!
+//! The two duties the core leaves to the daemon are done here: a read key is on
+//! the disk before a version is signed with it (`prepare_sealed`), and that a
+//! site is sealed is written down twice (`create_site`, `publish_sealed`). See
+//! [`crate::sealed`].
+//!
 //! # When the disk does not cooperate
 //!
 //! The core has no way to be told that something could not be saved. The daemon
@@ -52,9 +59,10 @@
 //! in memory in the meantime.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use iroh::SecretKey;
@@ -67,10 +75,14 @@ use tur_network::backoff::{LinkState, PathKind};
 use tur_network::blobstore::{Pin, PinReason, Walk};
 use tur_network::files::create_private_directory;
 use tur_network::message::Message;
+use tur_network::package::check_readable;
 use tur_network::pairing::Ticket;
 use tur_network::record::{Ability, AddrHint};
+use tur_network::seal::Generation;
+use tur_network::sealed::{SealedBuilder, SealedContent, sign_sealed_version};
+use tur_network::sealkeys::PrintedKey;
 use tur_network::site::{
-    SiteBook, SiteSecret, SiteWithdrawal, clean_title, sign_version, site_key_path,
+    SiteBook, SiteRecord, SiteSecret, SiteWithdrawal, clean_title, sign_version, site_key_path,
     write_new_site_key,
 };
 use tur_network::trust::{Role, TrustEntry};
@@ -95,6 +107,7 @@ use crate::log::{Field, Level, Logger, now_ms};
 use crate::mailbox::{MAILBOX_FILE, Mailbox};
 use crate::names::{self, Answer, Ask, Names};
 use crate::notices::{self, Published};
+use crate::sealed::{self, Mark, Sealing};
 use crate::sites::{self, Finished, Notes, Operations, Package, Source};
 use crate::store::Blobs;
 use crate::transport::Transport;
@@ -139,10 +152,11 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
     let identity = core_glue::load_identity(&config.state_dir)?;
     let state = core_glue::load_state(&config.state_dir, now_ms() / 1000)?;
     let mailbox = Mailbox::open(&config.state_dir)?;
-    let logger = Logger::new(config.verbose_ids);
+    let logger = Logger::new(config.verbose_ids).with_copy(config.testing.log);
     let mut server: JoinSet<()> = JoinSet::new();
     let blobs = Blobs::new(&config.state_dir);
     let browsable = watch::Sender::new(Arc::new(sites::browsable(&state.sites, &state.pins)));
+    let sealed_sites = watch::Sender::new(Arc::new(sealed::known(&state)));
     let names = match &config.names {
         Some(settings) => {
             // The key is read once more, because a key is never copied.
@@ -169,7 +183,8 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
     let gateway_address = gateway.as_ref().map(Gateway::address);
     if let Some(gateway) = gateway {
         let directory = config.state_dir.clone();
-        server.spawn(gateway.serve(directory, browsable.subscribe(), names.clone()));
+        let (sites, sealed) = (browsable.subscribe(), sealed_sites.subscribe());
+        server.spawn(gateway.serve(directory, sites, sealed, names.clone(), logger));
     }
 
     let mut daemon = Daemon {
@@ -203,6 +218,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()> + Send) -> R
         operations: Operations::default(),
         work,
         browsable,
+        sealed_sites,
         gateway: gateway_address,
         names,
         subscribers: Vec::new(),
@@ -316,6 +332,8 @@ struct Daemon {
     work: mpsc::UnboundedSender<Finished>,
     /// For the gateway.
     browsable: watch::Sender<Arc<Browsable>>,
+    /// The sealed sites that are known here, which the gateway does not serve.
+    sealed_sites: watch::Sender<Arc<BTreeSet<SiteId>>>,
     gateway: Option<SocketAddr>,
     /// The way to the ledger of names.
     names: Option<Names>,
@@ -414,6 +432,7 @@ impl Daemon {
         let Some((peer, handle)) = self.streams.get(&stream) else {
             return;
         };
+        self.record_frame(*peer, &body);
         let (level, event) = match handle.send(body) {
             Queued::Yes => return,
             Queued::Full => (Level::Warning, "stream_stuck"),
@@ -425,6 +444,14 @@ impl Daemon {
             handle.give_up();
         }
         queue.push_back(core_glue::stream_closed(stream));
+    }
+
+    /// Keeps a frame for a test that asked for it, and for nobody else.
+    fn record_frame(&self, peer: NodeId, body: &[u8]) {
+        if let Some(frames) = self.config.testing.frames {
+            let mut frames = frames.lock().unwrap_or_else(PoisonError::into_inner);
+            frames.push((peer, body.to_vec()));
+        }
     }
 
     fn notify(&mut self, notice: Notice, outcome: &mut Outcome) {
@@ -522,6 +549,13 @@ impl Daemon {
             let state = self.node.state();
             let browsable = sites::browsable(&state.sites, &state.pins);
             self.browsable.send_replace(Arc::new(browsable));
+        }
+        if matches!(
+            file,
+            StateFile::Sites | StateFile::Pins | StateFile::SealedSites
+        ) {
+            let known = sealed::known(self.node.state());
+            self.sealed_sites.send_replace(Arc::new(known));
         }
         self.unsaved.retain(|other| *other != file);
         if let Err(failure) = &result {
@@ -848,7 +882,8 @@ impl Daemon {
                 self.step(core_glue::remote_stream(number, link.peer, protocol));
             }
             LinkEvent::Frame { stream, body } => {
-                if self.streams.contains_key(&stream) {
+                if let Some((peer, _)) = self.streams.get(&stream) {
+                    self.record_frame(*peer, &body);
                     self.step(core_glue::frame(stream, body));
                 }
                 // What there is to answer is queued now. Until enough of it
@@ -1039,7 +1074,7 @@ impl Daemon {
             Call::PeerSet(parameters) => self.set_peer(parameters),
             Call::SiteCreate(parameters) => self.create_site(parameters),
             Call::SitePublish(parameters) => self.publish_site(parameters),
-            Call::SiteList(_) => result(&sites::describe_all(&self.book(), &self.config.state_dir)),
+            Call::SiteList(_) => self.list_sites(),
             Call::SiteStatus(parameters) => block_in_place(|| self.site_status(&parameters.site)),
             Call::SiteReplicate(parameters) => self.replicate_site(&parameters),
             Call::SiteFetch(parameters) => self.fetch_site(&parameters),
@@ -1047,6 +1082,15 @@ impl Daemon {
             Call::SiteWithdraw(parameters) => self.withdraw_site(&parameters.site),
             Call::SiteExport(parameters) => self.export_site(&parameters),
             Call::SiteImport(parameters) => self.import_site(&parameters),
+            Call::SiteShare(parameters) => self.share_site(&parameters),
+            Call::SiteUnshare(parameters) => self.unshare_site(&parameters),
+            Call::SiteRotate(parameters) => block_in_place(|| self.rotate_site(&parameters.site)),
+            Call::SiteReseal(parameters) => self.reseal_site(parameters),
+            Call::SiteOpen(parameters) => block_in_place(|| self.open_site(&parameters)),
+            Call::SiteReadKey(parameters) => block_in_place(|| self.show_key(&parameters.site)),
+            Call::SiteReadKeyTake(parameters) => self.take_key(parameters),
+            Call::Settings(_) => result(&self.settings(None)),
+            Call::SettingsSet(parameters) => self.set_settings(parameters),
             Call::Operations(_) => result(&control::Operations {
                 operations: self.operations.list(None, self.blobs.stored_by_node()),
             }),
@@ -1305,22 +1349,39 @@ impl Daemon {
         });
     }
 
-    /// Creates the key of a site and writes its name to the disk.
+    /// Creates the key of a site and writes its name to the disk. That a site is
+    /// sealed is written down beside its key before there is one, and in the
+    /// state of the node after it.
     fn create_site(&mut self, parameters: control::SiteCreate) -> Result<Reply, Failure> {
         let mut seed: [u8; 32] = core_glue::random_bytes(&self.random)?;
         let secret = SiteSecret::from_seed(seed);
         core_glue::wipe(&mut seed);
         let site = secret.site_id();
         let title = clean_title(parameters.title.as_deref().unwrap_or_default());
+        // The site book is not the place for the title of a sealed site.
+        let noted = if parameters.sealed { "" } else { &title };
         // Checks the name, before there is a key without one.
         self.notes
-            .add(&self.node.state().sites, site, &title, &parameters.name)?;
-        let path = site_key_path(&self.config.state_dir, &site);
-        if let Err(error) = write_new_site_key(&path, &secret) {
+            .add(&self.node.state().sites, site, noted, &parameters.name)?;
+        let state_dir = &self.config.state_dir;
+        let written = if parameters.sealed {
+            Mark::new(site, &title, None).save(state_dir)
+        } else {
+            Ok(())
+        };
+        let path = site_key_path(state_dir, &site);
+        let written = written.and_then(|()| write_new_site_key(&path, &secret));
+        if let Err(error) = written {
+            // Without a key the mark is of no use.
+            let _ = Mark::remove(state_dir, &site);
             self.notes.remove(&site);
             return Err(error.into());
         }
         self.save(StateFile::Sites).map_err(not_saved)?;
+        if parameters.sealed {
+            let random = core_glue::seal_random(&self.random)?;
+            self.command(core_glue::create_sealed(site, random))?;
+        }
         result(&control::SiteCreated {
             site,
             name: parameters.name,
@@ -1371,6 +1432,11 @@ impl Daemon {
             ));
         }
         self.check_work()?;
+        // Before anything of an open site is stored: what is stored that way can
+        // be read by everybody.
+        if sealed::is_sealed(self.node.state(), &self.config.state_dir, &site)? {
+            return self.publish_sealed(site, parameters.directory, parameters.title);
+        }
         let meter = Arc::new(sites::Meter::default());
         let numbers = Source::Meter(Arc::clone(&meter));
         let id = self.operations.begin(Work::Publish, Some(site), numbers);
@@ -1410,11 +1476,22 @@ impl Daemon {
         self.check_importable()?;
         self.check_work()?;
         let id = self.operations.begin(Work::Import, None, Source::Nothing);
-        let book = self.node.state().sites.clone();
+        let state = self.node.state();
+        let known = sites::Known {
+            book: state.sites.clone(),
+            pins: state.pins.clone(),
+            keys: state.sealed_keys.clone(),
+        };
+        let replace_readable = parameters.replace_readable;
         let (mut store, hold) = self.blobs.for_work();
         self.spawn_work(id, move || {
-            let package = sites::import(&source, &mut store, book, now_ms() / 1000)?;
-            Ok(sites::Outcome::Imported { package, hold })
+            let now = now_ms() / 1000;
+            let package = sites::import(&source, &mut store, known, replace_readable, now)?;
+            Ok(sites::Outcome::Imported {
+                package,
+                replace_readable,
+                hold,
+            })
         });
         self.operation(id)
     }
@@ -1446,10 +1523,32 @@ impl Daemon {
                 drop(hold);
                 (Some(site), result)
             }
-            Ok(sites::Outcome::Exported(record)) => (Some(record.site), Ok(record.seq)),
-            Ok(sites::Outcome::Imported { package, hold }) => {
+            Ok(sites::Outcome::Sealed {
+                job,
+                generation,
+                content,
+                hold,
+            }) => {
+                let site = job.site;
+                let result = self.sign_sealed(operation, job, &generation, &content);
+                drop(hold);
+                match result {
+                    // It goes on.
+                    Ok(None) => return,
+                    Ok(Some(version)) => (Some(site), Ok(version)),
+                    Err(failure) => (Some(site), Err(failure)),
+                }
+            }
+            Ok(sites::Outcome::Exported(record) | sites::Outcome::Opened(record)) => {
+                (Some(record.site), Ok(record.seq))
+            }
+            Ok(sites::Outcome::Imported {
+                package,
+                replace_readable,
+                hold,
+            }) => {
                 let site = package.record.site;
-                let result = self.take_package(&package);
+                let result = self.take_package(&package, replace_readable);
                 drop(hold);
                 (Some(site), result)
             }
@@ -1483,10 +1582,17 @@ impl Daemon {
     /// of the daemon. The connections are closed for that and made again.
     /// Pairings and fetches that are under way would be lost, so there must be
     /// none.
-    fn take_package(&mut self, package: &Package) -> Result<u64, Failure> {
+    fn take_package(&mut self, package: &Package, replace_readable: bool) -> Result<u64, Failure> {
         self.check_importable()?;
         let now = now_ms() / 1000;
         let record = &package.record;
+        if !replace_readable {
+            // Once more: a version or a key may have come meanwhile.
+            let state = self.node.state();
+            let kept = (&state.sites, &state.pins, &state.sealed_keys);
+            let store = self.node.store();
+            check_readable(store, store, kept, record)?;
+        }
         let mut state = self.node.state().clone();
         state.sites = self.book().into_owned();
         state.sites.insert_chain(&package.chain, now)?;
@@ -1615,6 +1721,12 @@ impl Daemon {
         })
     }
 
+    fn list_sites(&self) -> Result<Reply, Failure> {
+        let sealed = self.sealed_sites.borrow();
+        let directory = &self.config.state_dir;
+        result(&sites::describe_all(&self.book(), &sealed, directory))
+    }
+
     fn site_status(&self, site: &str) -> Result<Reply, Failure> {
         let book = self.book();
         let site = book.resolve(site)?;
@@ -1623,10 +1735,22 @@ impl Daemon {
         if operations.is_empty() && book.sites().all(|known| known != site) {
             return Err(NetworkCode::SiteUnknown.into());
         }
-        let described = sites::describe(&book, site, &self.config.state_dir);
-        let (complete, stored_bytes) = match &described.root {
-            Some(root) => {
-                let walk = Walk::of(self.node.store(), root)?;
+        let mut described = {
+            let sealed = self.sealed_sites.borrow();
+            sites::describe(&book, &sealed, site, &self.config.state_dir)
+        };
+        let sealed = if described.sealed {
+            let (status, title) = self.sealed_status(&site);
+            if let Some(title) = title.filter(|_| described.title.is_empty()) {
+                described.title = title;
+            }
+            Some(status)
+        } else {
+            None
+        };
+        let (complete, stored_bytes) = match book.newest(&site) {
+            Some((record, _)) => {
+                let walk = Walk::of_version(self.node.store(), record)?;
                 let missing = walk.first_missing(self.node.store());
                 (missing.is_none(), walk.size(self.node.store()))
             }
@@ -1641,8 +1765,411 @@ impl Daemon {
             complete,
             stored_bytes,
             operations,
+            sealed,
         })
     }
+
+    // ----- Sealed sites ---------------------------------------------------
+
+    /// Makes sure that there is a read key for the next version of a site and
+    /// that it is on the disk. **Nothing is sealed and nothing is signed before
+    /// this has succeeded.** Returns what the keys of the chunks are made with.
+    fn prepare_sealed(&mut self, site: SiteId) -> Result<Generation, Failure> {
+        let random = core_glue::seal_random(&self.random)?;
+        let outcome = self.step(core_glue::prepare_sealed(site, random));
+        if let Some(code) = outcome.refused {
+            return Err(code.into());
+        }
+        // Not only what this step has changed: the node says once that a key is
+        // to be written, and an earlier attempt may have failed.
+        for file in [StateFile::SealedKeys, StateFile::SealedSites] {
+            if self.unsaved.contains(&file) {
+                self.save(file).map_err(sealed::nothing_published)?;
+            }
+        }
+        let entry = self.node.state().sealed_sites.get(&site);
+        entry
+            .map(|entry| entry.generation().clone())
+            .ok_or_else(|| sealed::not_sealed(&site))
+    }
+
+    /// Seals a directory as the next version of a site, in a thread. The
+    /// version is signed in [`Daemon::sign_sealed`].
+    fn publish_sealed(
+        &mut self,
+        site: SiteId,
+        directory: String,
+        title: Option<String>,
+    ) -> Result<Reply, Failure> {
+        let state = self.node.state();
+        let is_new = state.sites.newest(&site).is_none();
+        if is_new && state.sealed_sites.get(&site).is_none() {
+            // The state of the node was lost before the first version. The mark
+            // beside the key still says what the site is.
+            let random = core_glue::seal_random(&self.random)?;
+            self.command(core_glue::create_sealed(site, random))
+                .map_err(sealed::nothing_published)?;
+        }
+        let title = match title {
+            Some(title) => clean_title(&title),
+            None => self.sealed_title(&site)?,
+        };
+        let generation = self.prepare_sealed(site)?;
+        let meter = Arc::new(sites::Meter::default());
+        let numbers = Source::Meter(Arc::clone(&meter));
+        let id = self.operations.begin(Work::Publish, Some(site), numbers);
+        let job = Sealing {
+            site,
+            directory,
+            title,
+            meter,
+        };
+        self.seal(id, job, generation);
+        self.operation(id)
+    }
+
+    /// The title of the next version of a sealed site of this computer.
+    fn sealed_title(&self, site: &SiteId) -> Result<String, Failure> {
+        if let Some(mark) = Mark::load(&self.config.state_dir, site)? {
+            return Ok(mark.title);
+        }
+        // The key of the site was brought here without the mark.
+        match block_in_place(|| self.node.sealed_version(site)) {
+            Ok((_, version)) => Ok(version.title().to_owned()),
+            Err(_) => Err(Failure::new(
+                ShellCode::RequestInvalid,
+                "the title the site had is not known here; say which one it is to have",
+            )),
+        }
+    }
+
+    fn seal(&self, id: u64, job: Sealing, generation: Generation) {
+        let state_dir = self.config.state_dir.clone();
+        let (mut store, hold) = self.blobs.for_work();
+        self.spawn_work(id, move || {
+            let secret = sites::key_of(&state_dir, &job.site)?;
+            let builder = SealedBuilder::new(&secret, &generation);
+            let source = PathBuf::from(&job.directory);
+            let content = sites::seal_files(&source, &state_dir, builder, &mut store, &job.meter)?;
+            Ok(sites::Outcome::Sealed {
+                job,
+                generation,
+                content,
+                hold,
+            })
+        });
+    }
+
+    /// Signs what was sealed as the next version. Returns its number, or `None`
+    /// if everything has to be sealed again, because the person has asked for
+    /// other keys meanwhile.
+    fn sign_sealed(
+        &mut self,
+        operation: u64,
+        job: Sealing,
+        generation: &Generation,
+        content: &SealedContent,
+    ) -> Result<Option<u64>, Failure> {
+        // A new epoch may be due since the work began.
+        let present = self.prepare_sealed(job.site)?;
+        if present != *generation {
+            job.meter.reset();
+            self.seal(operation, job, present);
+            return Ok(None);
+        }
+        Mark::new(job.site, &job.title, Some(&job.directory)).save(&self.config.state_dir)?;
+        let record = self.publish_content(job.site, content, &job.title)?;
+        Ok(Some(record.seq))
+    }
+
+    /// Signs and publishes sealed files that are stored. Called only after
+    /// [`Daemon::prepare_sealed`].
+    fn publish_content(
+        &mut self,
+        site: SiteId,
+        content: &SealedContent,
+        title: &str,
+    ) -> Result<SiteRecord, Failure> {
+        let secret = sites::key_of(&self.config.state_dir, &site)?;
+        // Signing stores the head and the root.
+        let (mut store, hold) = self.blobs.for_work();
+        let state = self.node.state();
+        let newest = state.sites.newest(&site);
+        let (envelope, record) = sign_sealed_version(
+            &mut store,
+            &secret,
+            &state.sealed_sites,
+            &state.sealed_keys,
+            newest.map(|(_, envelope)| envelope),
+            content,
+            title,
+            now_ms() / 1000,
+        )?;
+        self.command(core_glue::published_site(envelope))?;
+        drop(hold);
+        Ok(record)
+    }
+
+    /// A sealed site that is published here.
+    fn own_sealed_site(&self, site: &str) -> Result<SiteId, Failure> {
+        let site = self.book().resolve(site)?;
+        let state_dir = &self.config.state_dir;
+        sites::key_of(state_dir, &site)?;
+        if sealed::is_sealed(self.node.state(), state_dir, &site)? {
+            Ok(site)
+        } else {
+            Err(sealed::not_sealed(&site))
+        }
+    }
+
+    fn can_fetch(&self, node: &NodeId) -> bool {
+        let trust = &self.node.state().trust;
+        trust.allows(node, Ability::BlobFetch, now_ms() / 1000)
+    }
+
+    fn share_site(&mut self, parameters: &control::SiteShare) -> Result<Reply, Failure> {
+        let site = self.own_sealed_site(&parameters.site)?;
+        let node = parameters.node.parse::<NodeId>()?;
+        self.command(core_glue::share_sealed(site, node))?;
+        result(&control::SiteShared {
+            site,
+            node,
+            can_fetch: self.can_fetch(&node),
+        })
+    }
+
+    fn unshare_site(&mut self, parameters: &control::SiteUnshare) -> Result<Reply, Failure> {
+        let site = self.own_sealed_site(&parameters.site)?;
+        let node = parameters.node.parse::<NodeId>()?;
+        let state = self.node.state();
+        let entry = state.sealed_sites.get(&site);
+        if entry.is_none_or(|entry| !entry.is_reader(&node)) {
+            return Err(NetworkError::new(
+                NetworkCode::PeerUnknown,
+                format!("{node} is not a reader of this site"),
+            )
+            .into());
+        }
+        let mut consequences = sealed::READER_REMOVED.to_owned();
+        if state.trust.reads_sealed(&node) {
+            consequences.push('\n');
+            consequences.push_str(sealed::STILL_A_READER);
+        }
+        if !parameters.confirm {
+            return Err(Failure::unconfirmed(&consequences));
+        }
+        self.command(core_glue::unshare_sealed(site, node))?;
+        result(&control::SiteUnshared {
+            site,
+            node,
+            consequences,
+        })
+    }
+
+    /// Publishes what a site has now once more, under a new read key. Nothing
+    /// is sealed again but the head, so this is done at once.
+    fn rotate_site(&mut self, site: &str) -> Result<Reply, Failure> {
+        self.check_enabled()?;
+        let site = self.own_sealed_site(site)?;
+        let (record, version) = self.node.sealed_version(&site)?;
+        let newest = self.node.state().sites.current(&site);
+        if newest.is_none_or(|(newest, _)| newest.root != record.root) {
+            return Err(NetworkError::new(
+                NetworkCode::SiteUnknown,
+                "the newest version is withdrawn or not here; publish the site from its files",
+            )
+            .into());
+        }
+        self.command(core_glue::rotate_sealed(site))?;
+        self.prepare_sealed(site)?;
+        let record = self
+            .publish_content(site, version.content(), version.title())
+            .map_err(|mut failure| {
+                if failure.code == NetworkCode::SealFormInvalid.as_str() {
+                    failure.message.push_str(
+                        " Everything is to be sealed again. Publish the site from its files.",
+                    );
+                }
+                failure
+            })?;
+        result(&control::SiteRotated {
+            site,
+            version: record.seq,
+            epoch: record.sealed.map_or(0, |sealed| sealed.epoch),
+        })
+    }
+
+    /// Gives every chunk of a site another key, which needs its files.
+    fn reseal_site(&mut self, parameters: control::SiteReseal) -> Result<Reply, Failure> {
+        self.check_enabled()?;
+        let site = self.own_sealed_site(&parameters.site)?;
+        if let Some(running) = self.operations.running(Work::Publish, &site) {
+            if parameters.directory.is_some() {
+                return Err(Failure::new(
+                    ShellCode::Busy,
+                    "this site is being published already",
+                ));
+            }
+            self.change_keys(site, parameters.confirm)?;
+            // It finds other keys when it wants to sign, and begins again.
+            return self.operation(running);
+        }
+        let known = Mark::load(&self.config.state_dir, &site)?.and_then(|mark| mark.directory);
+        let Some(directory) = parameters.directory.or(known) else {
+            return Err(Failure::new(
+                ShellCode::RequestInvalid,
+                "the directory with the files of the site is not known; say which one it is",
+            ));
+        };
+        // Afterwards the next version cannot be made without the files.
+        let source = sites::absolute(&directory)?;
+        if !source.is_dir() {
+            return Err(NetworkError::new(
+                NetworkCode::SiteSourceUnreadable,
+                format!("{} is not a directory", source.display()),
+            )
+            .into());
+        }
+        self.check_work()?;
+        self.change_keys(site, parameters.confirm)?;
+        self.publish_sealed(site, directory, None)
+    }
+
+    /// Notes that the next version of a site has another key for every chunk,
+    /// if the person knows what that costs.
+    fn change_keys(&mut self, site: SiteId, confirmed: bool) -> Result<(), Failure> {
+        if confirmed {
+            let random = core_glue::seal_random(&self.random)?;
+            self.command(core_glue::reseal(site, random))?;
+            return Ok(());
+        }
+        let bytes = match self.node.state().sites.newest(&site) {
+            Some((record, _)) => {
+                let store = self.node.store();
+                block_in_place(|| Walk::of_version(store, record).map(|walk| walk.size(store)))?
+            }
+            None => 0,
+        };
+        Err(Failure::unconfirmed(&sealed::reseal_cost(bytes)))
+    }
+
+    /// Writes the files of a site to a directory, readable for its owner.
+    fn open_site(&mut self, parameters: &control::SiteOpen) -> Result<Reply, Failure> {
+        let target = sites::absolute(&parameters.directory)?;
+        let site = self.book().resolve(&parameters.site)?;
+        self.check_work()?;
+        let (record, version) = self.node.sealed_version(&site)?;
+        let Some(hold) = self.blobs.hold_version(&record)? else {
+            return Err(NetworkCode::BlobMissing.into());
+        };
+        let id = self
+            .operations
+            .begin(Work::Open, Some(site), Source::Nothing);
+        let store = self.blobs.for_node();
+        self.spawn_work(id, move || {
+            version.extract(&store, &target)?;
+            drop(hold);
+            Ok(sites::Outcome::Opened(record))
+        });
+        self.operation(id)
+    }
+
+    /// The read key of the version that is kept here. The only place where a
+    /// key leaves the daemon but for another node.
+    fn show_key(&self, site: &str) -> Result<Reply, Failure> {
+        let site = self.book().resolve(site)?;
+        let (record, _) = self.node.sealed_version(&site)?;
+        let key = self.node.state().sealed_keys.for_record(&record);
+        let key = key.ok_or_else(|| Failure::from(NetworkCode::SealKeyMissing))?;
+        let printed = PrintedKey {
+            site,
+            epoch: record.sealed.as_ref().map_or(0, |sealed| sealed.epoch),
+            key: key.clone(),
+        };
+        result(&control::ReadKeyText {
+            site,
+            epoch: printed.epoch,
+            text: printed.to_text().as_str().to_owned(),
+        })
+    }
+
+    fn take_key(&mut self, parameters: control::TakeReadKey) -> Result<Reply, Failure> {
+        let parsed = parameters.text.trim().parse::<PrintedKey>();
+        core_glue::wipe(&mut parameters.text.into_bytes());
+        let key = parsed?;
+        let (site, epoch) = (key.site, key.epoch);
+        self.command(core_glue::take_key(key))?;
+        result(&control::ReadKeyTaken { site, epoch })
+    }
+
+    fn settings(&self, consequences: Option<String>) -> control::Settings {
+        let settings = &self.node.state().settings;
+        control::Settings {
+            sealed_keys: settings.sealed_keys,
+            hosting_sealed: settings.hosting_sealed,
+            consequences,
+        }
+    }
+
+    fn set_settings(&mut self, parameters: control::SettingsSet) -> Result<Reply, Failure> {
+        let settings = &self.node.state().settings;
+        let sealed_keys = parameters.sealed_keys.unwrap_or(settings.sealed_keys);
+        let hosting = parameters.hosting_sealed.unwrap_or(settings.hosting_sealed);
+        let mut consequences: Vec<&str> = Vec::new();
+        if settings.sealed_keys && !sealed_keys {
+            consequences.push(sealed::KEYS_FORGOTTEN);
+        }
+        if hosting < settings.hosting_sealed {
+            consequences.push(sealed::HOSTING_NARROWED);
+        }
+        let consequences = Some(consequences.join("\n")).filter(|text| !text.is_empty());
+        if let Some(consequences) = consequences.as_deref().filter(|_| !parameters.confirm) {
+            return Err(Failure::unconfirmed(consequences));
+        }
+        self.command(core_glue::configure_sealed(sealed_keys, hosting))?;
+        result(&self.settings(consequences))
+    }
+
+    /// What there is to know about the keys of a sealed site, and its title if
+    /// it can be read here.
+    fn sealed_status(&self, site: &SiteId) -> (control::SealedStatus, Option<String>) {
+        let state = self.node.state();
+        let newest = state.sites.newest(site);
+        let opened = self.node.sealed_version(site);
+        let publishing = state
+            .sealed_sites
+            .get(site)
+            .map(|entry| control::SealedPublishing {
+                epoch: entry.epoch(),
+                rotation_due: entry.is_rotation_due(),
+                readers: entry
+                    .readers()
+                    .map(|(node, since)| control::SealedReader {
+                        node: *node,
+                        since,
+                        can_fetch: self.can_fetch(node),
+                    })
+                    .collect(),
+                own_nodes: state
+                    .trust
+                    .own_nodes()
+                    .filter(|node| state.trust.reads_sealed(node))
+                    .collect(),
+            });
+        let (readable_version, code, title) = match opened {
+            Ok((record, version)) => (Some(record.seq), None, Some(version.title().to_owned())),
+            Err(error) => (None, Some(error.code.as_str().to_owned()), None),
+        };
+        let status = control::SealedStatus {
+            epoch: newest.and_then(|(record, _)| Some(record.sealed.as_ref()?.epoch)),
+            readable_version,
+            code,
+            publishing,
+        };
+        (status, title)
+    }
+
+    // ----- Nodes and messages ---------------------------------------------
 
     fn revoke(&mut self, node: &str) -> Result<Reply, Failure> {
         let peer = node.parse::<NodeId>()?;

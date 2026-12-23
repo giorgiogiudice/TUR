@@ -23,13 +23,19 @@
 //! | `site_unpinned` | `site` |
 //! | `hosting_changed` | `site`, `asked`, `answered`: how many hosts answered an audit |
 //! | `equivocation` | `site`, `version`: the key of the site has signed two versions with this number. It may be in the hands of somebody else |
+//! | `sealed_offered` | `site`, `node`: that node gives this one the keys of a sealed site. The person can fetch it |
+//! | `sealed_key_arrived` | `site`, `epoch`, `node`: a read key is here now; `node` is null if the person typed it in |
+//! | `sealed_key_missing` | `site`, `version`, `epoch`: there is no key for this version. If an earlier one is here and can be read, it stays |
+//! | `sealed_unreadable` | `site`, `version`, `code`: its publisher made this version wrongly |
+//! | `rotation_due` | `site`: the next version of this sealed site begins a new epoch. Until then nothing has changed for a reader who was taken away |
 //! | `store_failed` | `code`: the store of this computer failed or is damaged |
 //! | `operation` | work that takes a while has ended: [`crate::control::Operation`] |
 //! | `connected` | `node` |
 //! | `disconnected` | `node` |
 //!
 //! Everything about sites is public to whoever knows the identifier of the site,
-//! so the log names sites. It never has their titles, which people wrote.
+//! so the log names sites. It never has their titles, which people wrote. Of a
+//! sealed site it says no more than its hosts know, and never a key.
 //!
 //! An invitation is not an event, because its ticket is a secret: only the
 //! program that asked for it gets it.
@@ -265,6 +271,64 @@ pub fn report(logger: Logger, notice: &Notice) -> Option<Published> {
                 data: json!({ "site": site, "version": seq }),
             })
         }
+        Notice::SealedOffered { site, by } => {
+            let name = site.to_string();
+            let fields = [("site", Field::Text(&name)), ("peer", Field::Node(*by))];
+            logger.write(Level::Info, "sealed_offered", &fields);
+            Some(Published {
+                event: "sealed_offered",
+                data: json!({ "site": site, "node": by }),
+            })
+        }
+        Notice::SealedKeyArrived { site, epoch, from } => {
+            let name = site.to_string();
+            let mut fields = vec![
+                ("site", Field::Text(&name)),
+                ("epoch", Field::Number(*epoch)),
+            ];
+            if let Some(from) = from {
+                fields.push(("peer", Field::Node(*from)));
+            }
+            logger.write(Level::Info, "sealed_key_arrived", &fields);
+            Some(Published {
+                event: "sealed_key_arrived",
+                data: json!({ "site": site, "epoch": epoch, "node": from }),
+            })
+        }
+        Notice::SealedKeyMissing { site, seq, epoch } => {
+            let name = site.to_string();
+            let fields = [
+                ("site", Field::Text(&name)),
+                ("version", Field::Number(*seq)),
+                ("epoch", Field::Number(*epoch)),
+            ];
+            logger.write(Level::Warning, "sealed_key_missing", &fields);
+            Some(Published {
+                event: "sealed_key_missing",
+                data: json!({ "site": site, "version": seq, "epoch": epoch }),
+            })
+        }
+        Notice::SealedUnreadable { site, seq, code } => {
+            let name = site.to_string();
+            let fields = [
+                ("site", Field::Text(&name)),
+                ("version", Field::Number(*seq)),
+                ("code", Field::Text(code.as_str())),
+            ];
+            logger.write(Level::Warning, "sealed_unreadable", &fields);
+            Some(Published {
+                event: "sealed_unreadable",
+                data: json!({ "site": site, "version": seq, "code": code }),
+            })
+        }
+        Notice::RotationDue { site } => {
+            let name = site.to_string();
+            logger.write(Level::Info, "rotation_due", &[("site", Field::Text(&name))]);
+            Some(Published {
+                event: "rotation_due",
+                data: json!({ "site": site }),
+            })
+        }
         Notice::StoreFailed { code } => {
             let fields = [("code", Field::Text(code.as_str()))];
             logger.write(Level::Error, "store_failed", &fields);
@@ -389,5 +453,41 @@ mod tests {
         assert_eq!(failed["code"], code.as_str());
         data(Notice::Equivocation { site, seq: 4 }, "equivocation");
         data(Notice::StoreFailed { code }, "store_failed");
+    }
+
+    #[test]
+    fn the_notices_about_sealed_sites_are_published() {
+        let by = NodeId::from_bytes([2; 32]);
+        let site = SiteSecret::from_seed([3; 32]).site_id();
+        let data = |notice: Notice, event: &str| {
+            let published = report(Logger::new(false), &notice).expect("published");
+            assert_eq!(published.event, event);
+            assert_eq!(published.data["site"], site.to_string());
+            published.data
+        };
+        let offered = data(Notice::SealedOffered { site, by }, "sealed_offered");
+        assert_eq!(offered["node"], by.to_string());
+        for from in [Some(by), None] {
+            let notice = Notice::SealedKeyArrived {
+                site,
+                epoch: 2,
+                from,
+            };
+            let arrived = data(notice, "sealed_key_arrived");
+            assert_eq!(arrived["epoch"], 2);
+            assert_eq!(arrived["node"], json!(from));
+        }
+        let notice = Notice::SealedKeyMissing {
+            site,
+            seq: 5,
+            epoch: 2,
+        };
+        let missing = data(notice, "sealed_key_missing");
+        assert_eq!(missing["version"], 5);
+        assert_eq!(missing["epoch"], 2);
+        let code = NetworkCode::SealFormInvalid;
+        let notice = Notice::SealedUnreadable { site, seq: 5, code };
+        assert_eq!(data(notice, "sealed_unreadable")["code"], code.as_str());
+        data(Notice::RotationDue { site }, "rotation_due");
     }
 }

@@ -2,13 +2,14 @@
 
 //! What the follower knows, in the words of the control protocol.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use tur_names::codes::NamesCode;
 use tur_names::follower::{Answer, Follower, Outcome, Standing};
 use tur_names::owner::{OwnerKey, OwnerSpec};
 use tur_names::record::{Life, NameRecord, Transfer};
 use tur_names::{Name, OpId, Pin};
+use tur_network::site::SiteRecord;
 use tur_network::{ContentId, SiteId};
 
 use super::LookUp;
@@ -135,8 +136,12 @@ pub(super) fn show(follower: &Follower, sites: &Browsable, name: Name, now_ms: u
     }
 }
 
-/// The tree manifests of the versions of sites here that names show.
-pub(super) fn pinned(follower: &Follower, sites: &Browsable, now_ms: u64) -> BTreeSet<ContentId> {
+/// The versions of sites here that names show, by their tree manifests.
+pub(super) fn pinned(
+    follower: &Follower,
+    sites: &Browsable,
+    now_ms: u64,
+) -> BTreeMap<ContentId, SiteRecord> {
     // Each version once, however many names show it.
     let mut wanted: Vec<(SiteId, Pin)> = Vec::new();
     for record in follower.chain().final_state().records() {
@@ -156,9 +161,9 @@ pub(super) fn pinned(follower: &Follower, sites: &Browsable, now_ms: u64) -> BTr
     wanted
         .iter()
         .filter_map(|(site, pin)| {
-            sites
-                .get(site)?
-                .version(pin.seq, &pin.record_id, now_ms / 1_000)
+            let site = sites.get(site)?;
+            let record = site.signed(pin.seq, &pin.record_id, now_ms / 1_000)?;
+            Some((record.root, record))
         })
         .collect()
 }

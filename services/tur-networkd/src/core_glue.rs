@@ -13,7 +13,9 @@
 //! * `files::StateLock` ([`lock_state`]);
 //! * every variant of `Event` and `Command`, each built in one function here;
 //! * `pairing::PairSecret::from_bytes`, `pairing::Ticket`;
-//! * `encoding::{hex_encode, hex_decode_array}`.
+//! * `encoding::{hex_encode, hex_decode_array}`;
+//! * `seal::SealRandom::from_bytes` ([`seal_random`]), and every variant of
+//!   `SealedCommand`.
 //!
 //! What the core gives back is read elsewhere, and with a final arm for what
 //! this version does not know: `Action` in [`crate::daemon`], `Notice` in
@@ -22,10 +24,13 @@
 //! [`crate::gateway`]. `StateFile` is never taken apart: it is passed to
 //! `NodeState::save` as it is, so a new kind of file needs no change; only the
 //! site book has a second way to the disk, `files::write_atomic` in
-//! [`crate::sites::save_book`]. Also used elsewhere: `wire::{Open,
+//! [`crate::sites::save_book`]. Sites are sealed, opened and signed with the
+//! core's functions in [`crate::sites`], [`crate::sealed`] and
+//! [`crate::daemon`]. Also used elsewhere: `wire::{Open,
 //! FrameDecoder, encode_frame, encode_body, decode_body}` in [`crate::links`],
 //! `record::AddrHint` in [`crate::address`], and `Node::{handle, state, link,
-//! stream_count, id, wrong_blobs, store, replication}` in [`crate::daemon`].
+//! stream_count, id, wrong_blobs, store, replication, sealed_version}` in
+//! [`crate::daemon`].
 
 use std::fs;
 use std::path::Path;
@@ -41,10 +46,13 @@ use tur_network::files::StateLock;
 use tur_network::identity::{self, KEY_FILE};
 use tur_network::pairing::{PairSecret, Ticket};
 use tur_network::record::{Ability, AddrHint};
+use tur_network::seal::SealRandom;
+use tur_network::sealkeys::PrintedKey;
+use tur_network::settings::HostingSealed;
 use tur_network::trust::Role;
 use tur_network::{
-    Command, Event, NetworkCode, NetworkError, Node, NodeId, NodeSecret, NodeState, SiteId,
-    StateFile,
+    Command, Event, NetworkCode, NetworkError, Node, NodeId, NodeSecret, NodeState, SealedCommand,
+    SiteId, StateFile,
 };
 
 use crate::errors::{Failure, ShellCode};
@@ -179,6 +187,19 @@ pub fn random_bytes<const N: usize>(random: &SystemRandom) -> Result<[u8; N], Fa
         )
     })?;
     Ok(bytes)
+}
+
+/// The random bytes for one command about a sealed site: a read key and a
+/// generation, in case new ones are due.
+///
+/// # Errors
+///
+/// `NetworkCode::RandomUnavailable`.
+pub fn seal_random(random: &SystemRandom) -> Result<SealRandom, Failure> {
+    let mut bytes: [u8; 48] = random_bytes(random)?;
+    let drawn = SealRandom::from_bytes(bytes);
+    wipe(&mut bytes);
+    Ok(drawn)
 }
 
 /// The identifier of a new message.
@@ -353,6 +374,53 @@ pub fn unpin_site(site: SiteId) -> Event {
     Event::Command(Command::UnpinSite { site })
 }
 
+fn sealed(command: SealedCommand) -> Event {
+    Event::Command(Command::Sealed(command))
+}
+
+/// A site that was created is sealed.
+pub fn create_sealed(site: SiteId, random: SealRandom) -> Event {
+    sealed(SealedCommand::Create { site, random })
+}
+
+/// Make sure that there is a key for the next version of a sealed site.
+pub fn prepare_sealed(site: SiteId, random: SealRandom) -> Event {
+    sealed(SealedCommand::Prepare { site, random })
+}
+
+/// Give a node the key of a sealed site.
+pub fn share_sealed(site: SiteId, with: NodeId) -> Event {
+    sealed(SealedCommand::Share { site, with })
+}
+
+/// Give a node no more keys of a sealed site.
+pub fn unshare_sealed(site: SiteId, node: NodeId) -> Event {
+    sealed(SealedCommand::Unshare { site, node })
+}
+
+/// Begin a new epoch with the next version of a sealed site.
+pub fn rotate_sealed(site: SiteId) -> Event {
+    sealed(SealedCommand::Rotate { site })
+}
+
+/// Give every chunk of a sealed site another key with its next version.
+pub fn reseal(site: SiteId, random: SealRandom) -> Event {
+    sealed(SealedCommand::Reseal { site, random })
+}
+
+/// Take a read key that was printed.
+pub fn take_key(key: PrintedKey) -> Event {
+    sealed(SealedCommand::TakeKey { key })
+}
+
+/// Change the settings about sealed sites.
+pub fn configure_sealed(sealed_keys: bool, hosting_sealed: HostingSealed) -> Event {
+    sealed(SealedCommand::Configure {
+        sealed_keys,
+        hosting_sealed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,6 +444,15 @@ mod tests {
             other => panic!("not a tick: {other:?}"),
         };
         assert_ne!(drawn(), drawn());
+    }
+
+    #[test]
+    fn every_sealing_command_has_new_random_bytes() {
+        let random = SystemRandom::new();
+        let one = seal_random(&random).expect("random");
+        let other = seal_random(&random).expect("random");
+        assert!(one != other);
+        assert!(one != SealRandom::from_bytes([0; 48]));
     }
 
     // RFC 8032 section 7.1, test 1.
