@@ -186,8 +186,8 @@ pub fn import(
         }
     }
     if record.sealed.is_some() {
-        let checked = Listing::read(&source, &record.root)
-            .and_then(|listing| listing.check_lengths(&source));
+        let checked =
+            Listing::read(&source, &record.root).and_then(|listing| listing.check_lengths(&source));
         checked.map_err(|error| unusable(error.to_string()))?;
     }
     let mut changed = book.clone();

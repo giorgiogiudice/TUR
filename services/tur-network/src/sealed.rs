@@ -1071,7 +1071,10 @@ mod tests {
         assert_eq!(version.verify(&store), Ok(()));
         for (path, bytes) in &files {
             assert_eq!(&read(&store, &version, path), bytes, "{path}");
-            assert_eq!(version.find(path).expect("found").media_type(), "text/plain");
+            assert_eq!(
+                version.find(path).expect("found").media_type(),
+                "text/plain"
+            );
         }
 
         // As plain files, for their owner only, and never into a directory that
