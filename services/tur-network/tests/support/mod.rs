@@ -24,10 +24,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tur_network::backoff::PathKind;
 use tur_network::blobstore::{BlobStore, MemoryStore};
-use tur_network::exchange::{BlobReply, HostReply, HostRequest};
+use tur_network::exchange::{BlobReply, HostReply, HostRequest, KeyReply};
 use tur_network::message::Message;
 use tur_network::pairing::{PairSecret, Ticket};
 use tur_network::record::{Ability, AddrHint};
+use tur_network::seal::{ReadKey, SealRandom};
 use tur_network::settings::Settings;
 use tur_network::trust::{Role, TrustEntry};
 use tur_network::wire::{OpenReply, Protocol, decode_body, encode_body};
@@ -102,6 +103,8 @@ pub enum Tamper {
     WrongAnswers,
     /// It says of everything it offers to a host that it has 1500 bytes.
     SmallOffers,
+    /// Every read key it gives is another one.
+    WrongKeys,
 }
 
 /// A node and what the simulated program around it holds.
@@ -136,6 +139,8 @@ pub struct Network {
     streams: BTreeMap<u64, (NodeId, NodeId)>,
     /// The protocol of every stream there has been.
     protocols: BTreeMap<u64, String>,
+    /// The two ends of every stream there has been.
+    ends: BTreeMap<u64, (NodeId, NodeId)>,
     liars: BTreeMap<NodeId, Tamper>,
     next_stream: u64,
     queue: VecDeque<(NodeId, Event)>,
@@ -155,6 +160,7 @@ impl Network {
             connections: BTreeSet::new(),
             streams: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            ends: BTreeMap::new(),
             liars: BTreeMap::new(),
             next_stream: 1,
             queue: VecDeque::new(),
@@ -292,6 +298,36 @@ impl Network {
             .filter(|(from, _)| *from == id)
             .map(|(_, action)| action.clone())
             .collect()
+    }
+
+    /// What a node has written to its disk under this name last.
+    pub fn disk(&self, id: NodeId, file: StateFile) -> &str {
+        self.host(id).disk.get(&file).expect("a file")
+    }
+
+    /// Every frame that was sent on a stream between two nodes: the protocol,
+    /// the node it was for, and the frame.
+    pub fn frames(&self) -> Vec<(&str, NodeId, &[u8])> {
+        let mut frames: Vec<(&str, NodeId, &[u8])> = Vec::new();
+        for (from, action) in &self.log {
+            if let Action::SendFrame { stream, body } = action
+                && let Some((one, other)) = self.ends.get(stream)
+                && let Some(protocol) = self.protocols.get(stream)
+            {
+                let to = if from == one { *other } else { *one };
+                frames.push((protocol, to, body));
+            }
+        }
+        frames
+    }
+
+    /// The random bytes for one command about sealed sites.
+    pub fn seal_random(&mut self) -> SealRandom {
+        let mut random = [0u8; 48];
+        for part in random.chunks_mut(8) {
+            part.copy_from_slice(&self.next_random().to_be_bytes());
+        }
+        SealRandom::from_bytes(random)
     }
 
     // ----- Requests -----------------------------------------------------
@@ -609,6 +645,25 @@ impl Network {
                     _ => body,
                 }
             }
+            (Some(Tamper::WrongKeys), Some(Protocol::Key)) => {
+                match decode_body::<KeyReply>(&body) {
+                    Ok(KeyReply::Grant {
+                        site,
+                        epoch,
+                        record,
+                        ..
+                    }) => {
+                        let grant = KeyReply::Grant {
+                            site,
+                            epoch,
+                            key: ReadKey::from_bytes([9; 32]),
+                            record,
+                        };
+                        encode_body(&grant).expect("encoded")
+                    }
+                    _ => body,
+                }
+            }
             _ => body,
         }
     }
@@ -638,6 +693,7 @@ impl Network {
         let stream = self.next_stream;
         self.next_stream += 1;
         self.streams.insert(stream, (from, to));
+        self.ends.insert(stream, (from, to));
         self.protocols.insert(stream, protocol.to_owned());
         let opened = Event::StreamOpened {
             stream,
