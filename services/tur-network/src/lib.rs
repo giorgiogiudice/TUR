@@ -21,6 +21,9 @@
 //! * [`wire`]: frames, protocol names and the opening exchange.
 //! * [`admission`]: who may open which protocol, and how often strangers may
 //!   try to pair.
+//! * [`message`]: messages, the outbox and the inbox.
+//! * [`backoff`]: waiting between attempts, and the state of one connection.
+//! * [`settings`]: the settings, all of which start switched off.
 //! * [`files`]: how state files are read and written.
 //! * [`codes`]: the `TUR-NETWORK-*` error-code registry.
 //!
@@ -86,13 +89,16 @@ macro_rules! string_enum {
 }
 
 pub mod admission;
+pub mod backoff;
 pub mod codes;
 pub mod encoding;
 pub mod envelope;
 pub mod files;
 pub mod identity;
+pub mod message;
 pub mod pairing;
 pub mod record;
+pub mod settings;
 pub mod trust;
 pub mod wire;
 
