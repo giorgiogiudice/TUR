@@ -70,6 +70,25 @@ class Outcome(unittest.TestCase):
         self.assertIn("- states-a: stopped by the time limit", said)
         self.assertIn("- states-b: harness error: OSError: no space", said)       # one line each
 
+    def test_a_part_that_was_not_done_makes_the_run_red(self):
+        part = lambda name, result, **more: dict({"name": name, "asked": True, "result": result, "seconds": 1.5}, **more)
+        good = [part("prepare", "done"), part("resume", "failed", why="stalled | frozen"),
+                part("shutdown", "not done: nobody to ask", asked=False)]
+        self.write(states_b={"status": "ran", "parts": good})
+        code, said = self.run_it()
+        self.assertEqual(code, 0)                       # a failed resume is a measurement; not asked is not missing
+        self.assertIn("| states-b | resume | yes | failed: stalled \\| frozen | 1.5 |", said)
+        # Run 51222898415: "ran", and half of it never asked for.
+        for result in ("not done: agent silent twice", "not done", None, "ran"):
+            self.write(states_b={"status": "ran", "parts": [*good, part("hibernate", result)]})
+            code, said = self.run_it()
+            self.assertEqual(code, 1, result)
+            self.assertIn("- states-b, part hibernate: ", said)
+        self.write(states_b={"status": "not done: hibernate", "parts": [*good, part("hibernate", "not done: x")]})
+        self.assertIn("2 problem(s)", self.run_it()[1])
+        self.write(states_b={"status": "ran", "parts": "nonsense"})
+        self.assertEqual(self.run_it()[0], 0)
+
     def test_only_the_selected_phases_count(self):
         self.write(states_b={"status": "not run"})
         self.assertEqual(self.run_it("install,native0,final")[0], 0)
