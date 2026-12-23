@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+[package]
+name = "tur-names"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "LicenseRef-TUR-Noncommercial-1.0.0"
+description = "TUR Naming System core: a small replicated ledger of names and its rules, without a network transport."
+repository = "https://github.com/giorgiogiudice/TUR"
+publish = false
+
+# Each component is its own workspace with its own lockfile. See ADR-0005.
+[workspace]
+
+[dependencies]
+# The TUR error-code vocabulary.
+tur-core = { path = "../../crates/tur-core" }
+# Node keys (a witness is a node), site identifiers, the signed container for
+# blocks and votes, text encodings, and how files are written.
+tur-network = { path = "../tur-network" }
+# Serialises and strictly parses operations, blocks, messages and files, all
+# of which are JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Command-line parsing, with the features tur-network uses and for the same
+# reasons.
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# SHA-256, and the random generator of the system for `key new`. Signatures go
+# through tur-network, which uses ring as well.
+ring = "0.17"
+
+# The tests check many thousand signatures. Only the code that does so is
+# optimised; this component itself is built as for debugging.
+[profile.dev.package.ring]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package.tur-network]
+opt-level = 3
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

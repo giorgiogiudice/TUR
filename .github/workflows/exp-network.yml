@@ -36,7 +36,7 @@ on:
       component:
         description: "Which component of services/ to compile and test."
         type: choice
-        options: [tur-network, tur-networkd]
+        options: [tur-network, tur-networkd, tur-names]
         default: tur-network
 
 permissions:
