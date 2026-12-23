@@ -53,11 +53,11 @@ turns one computer's failure into everyone's fix.
 | F9 | **Real Macs as the oracle for Mac-only applications.** Applications written only for the Mac (Objective-C or Swift, AppKit or SwiftUI) are out of re-hosting's reach. An AI-driven differential loop, with GitHub's macOS runners (Apple hardware) as the black-box oracle, extends Darling's AppKit far enough that a ladder of open-source Mac-only applications shows usable windows on Linux. Darling, unlike Wine, accepts AI-assisted contributions when a person answers for them. | About 430 probe observations of public Foundation, AppKit and SwiftUI behaviour, built once on macOS and run on macOS and under Darling; a ten-rung ladder from TUR's own hello-world window to small SwiftUI applications, built from source; at each cycle Darling with and without TUR's patch queue at the same commit. | After 12 fix cycles or 6 weeks, rung 2 (TUR's Objective-C form) shows no usable window with TUR's queue; or under 25% of the targeted differences are closed and verified; budget 400 macOS runner minutes | Planned (`exp-macfw`, [plan](reports/exp-macfw-0.md)); nothing run |
 | N1 | **Trust without a server: the protocol.** Three nodes pair by a ticket passed from person to person, exchange messages exactly once, and carry on after one of them leaves and returns. | The protocol core of TUR Network with whole nodes on a simulated network: no socket, no real clock, no randomness. | A message lost or delivered twice, or a node that nobody admitted being served | **Supported on a simulated network only**: all 11 whole-node tests passed in CI (run 51214114849, commit 2b914c3). Recorded here after that run; what it does not show is [below](#tur-network-computers-that-already-trust-each-other). The same rules, extended, passed again with 24 whole-node tests (run 51228353618, commit 7007a04) |
 | N2 | **The same over a real transport.** Three daemons on one machine do what N1 does over real QUIC connections, each side authenticated by its node key, with no relay and no discovery service. | Three processes on the loopback interface of one CI runner; every contact they make is recorded. | It needs any server outside the three processes | **Held, in one process**: 7 of 7 scenarios with whole daemons over real QUIC on loopback, no relay, no discovery (runs 51220317564, 51224145037, 51232858259, 51234066928). The experiment as written asked for three processes and a record of every contact; that part was **not measured** without a relay. [Outcome](#what-came-out-23-december-2026) |
-| N3 | **Home routers.** Two nodes behind different routers that keep port numbers reach each other directly. A node behind a router that randomises them falls back to our own relay and still works. A direct connection that is up survives the relay being stopped. A node that restarts is reconnected without anybody doing anything. | Network namespaces on one CI runner, with address-translating routers of both kinds and a relay of our own; three runs. | No direct path in the port-preserving case in 3 of 3 runs: the choice of transport is reopened. Any contact with a server the test did not start makes the result void | **Held on simulated routers**, three runs: a direct path in 9 of 9 tries, the relayed case as predicted, the relay killed without effect, reconnection 0.5 s after a kill. The first run failed one check because of a packet of the test harness itself. Runs 51225103517, 51227722689, 51234890429. [Outcome](#what-came-out-23-december-2026) |
+| N3 | **Home routers.** Two nodes behind different routers that keep port numbers reach each other directly. A node behind a router that randomises them falls back to our own relay and still works. A direct connection that is up survives the relay being stopped. A node that restarts is reconnected without anybody doing anything. | Network namespaces on one CI runner, with address-translating routers of both kinds and a relay of our own; three runs. | No direct path in the port-preserving case in 3 of 3 runs: the choice of transport is reopened. Any contact with a server the test did not start makes the result void | **Held on simulated routers**, three runs: a direct path in 9 of 9 tries, the relayed case as predicted, the relay killed without effect, reconnection 0.5 s after a kill. The first run failed one check because of a packet of the test harness itself. Runs 51225103517, 51227722689, 51234890429. Two later runs, made for N7, repeated it: 6 more direct paths of 6. [Outcome](#what-came-out-23-december-2026) |
 | N4 | **A site outlives its publisher.** A site published on one node and held by three hosts is fetched and verified from its identifier alone, by a node that never met the publisher, after the publisher has left. | One publisher, three hosts, one reader; the publisher is stopped before the reader starts. | Any step has to trust a host's word instead of a signature or a hash | **Held on one runner**: on the simulated network (run 51222103905, again 51228353618) and with five daemons on loopback in one process (runs 51232858259, 51234066928). In the daemons' test the reader was running before the publisher stopped; its fetch began after. [Outcome](#what-came-out-23-december-2026) |
 | N5 | **Verified, not requested.** The number of copies shown to a person is never higher than the number of hosts that passed an audit within the freshness window, with hosts in one failure domain counted once. | Injected faults: a host that deletes, a host that returns wrong bytes, two hosts that share a failure-domain label. | One counter-example | **No counter-example found** in the scenarios with injected faults, on the simulated network only (run 51228353618). The number is now called "answered", because an audit does not verify a copy. [Outcome](#what-came-out-23-december-2026) |
 | N6 | **Real homes.** How often do two nodes in real home networks reach each other directly? | Nodes in many real home and mobile networks; the share of pairs with a direct path, and of what is relayed. | To be written, with the number of networks, before the first measurement | Planned; the project has no machines for it yet |
-| N7 | **A name can change hands without an administrator.** On a ledger kept by four witnesses, of which one is faulty, a name is registered and transferred in two phases; the credentials of the old owner and of their administrators stop working; the content stays reachable; the new owner publishes a new version; and every follower reads the same history. Under any order of messages, no two honest witnesses ever hold conflicting blocks as final, and no follower ever reports an owner that was never final. | The owner's demonstration (section H of the third brief) with four witnesses, one of them faulty, and followers that are not witnesses. Then adversarial schedules from fixed seeds: messages late, lost and out of order, partitions, crashes and restarts, and one witness that contradicts itself, votes for everything, withholds or serves forgeries. All on a simulated network. | Any counter-example in the safety test, or any step that needs trust in a single witness's word | **Held in a narrow form** (`exp-network`). Hypothesis, experiment and kill criterion were written on 23 December 2026, before any run. Simulated, as the experiment asks: no counter-example in 300 schedules, and the demonstration passed (run 51245346235, commit 12aedd4). Beyond the experiment: the demonstration with whole daemons on loopback, in one process (run 51249210086, commit a0d2296). The schedules contained no transfers, and no step of the demonstration had every kind of faulty witness. [Outcome](#what-came-out-of-n7-23-december-2026) |
+| N7 | **A name can change hands without an administrator.** On a ledger kept by four witnesses, of which one is faulty, a name is registered and transferred in two phases; the credentials of the old owner and of their administrators stop working; the content stays reachable; the new owner publishes a new version; and every follower reads the same history. Under any order of messages, no two honest witnesses ever hold conflicting blocks as final, and no follower ever reports an owner that was never final. | The owner's demonstration (section H of the third brief) with four witnesses, one of them faulty, and followers that are not witnesses. Then adversarial schedules from fixed seeds: messages late, lost and out of order, partitions, crashes and restarts, and one witness that contradicts itself, votes for everything, withholds or serves forgeries. All on a simulated network. | Any counter-example in the safety test, or any step that needs trust in a single witness's word | **Held, on single CI machines** (`exp-network`). Hypothesis, experiment and kill criterion were written on 23 December 2026, before any run. Simulated, as the experiment asks: no counter-example in 128 schedules in which names are registered, traded and recovered, and the demonstration passed, also with a silent and with a contradicting witness (run 51267422379, commit 545dcf1). Beyond the experiment: with whole daemons in one process (run 51255306781, commit 05d20af), and once between separate processes behind simulated routers with a witness killed (run 51265837835, commit 07674d5). No counter-example is not a proof, and nothing ran between two computers. [Outcome](#what-came-out-of-n7-23-december-2026) |
 
 ## Next in line
 
@@ -172,6 +172,12 @@ messages passed again after 15.7, 15.6 and 16.2 s, and directly after 19.7, 19.7
 and 23.8 s. Only in the last run: a rejected pairing left nobody trusted; a site
 of 2,097,199 bytes was fetched in 0.74 s directly and in 1.36 s through the relay.
 
+*Two runs later the same day*, 51263296689 and 51265837835, made for names (N7), ran
+these phases again and every assertion in them held: a direct path in 6 of 6 tries, the
+relay killed for 40.7 and 41.1 s without effect, the randomising router relayed. A killed
+node was connected again after 4.3 s in one and 0.5 s in the other. In two of the six
+tries the last data over the relay came 1.2 and 1.4 s after pairing.
+
 - *The failure in the first run.* The rule "any contact with a server the test
   did not start makes the result void" was checked by capturing every packet. In
   run 51225103517 that check failed on **one packet of 5,220**: a multicast
@@ -246,6 +252,9 @@ and a name that looks like a real one of the DNS is a different name.
 
 #### What came out of N7, 23 December 2026
 
+*This part is from the first runs. What was missing in it and came later the same day is
+in the last column of the second table and in the part after it.*
+
 **Held, in a narrower form than the hypothesis is written. Neither kill criterion was
 met.** Runs: 51245346235 at commit `12aedd4` for everything simulated, and 51249210086 at
 `a0d2296` for whole daemons. Three runs before were red, two of them for a wrong
@@ -265,13 +274,13 @@ witnesses is dishonest.
 
 **The experiment as it was written, and what was carried out.**
 
-| Written | Carried out? |
-|---|---|
-| The demonstration with four witnesses and followers that are not witnesses, simulated | **Yes**, each step, for two names, with four honest witnesses |
-| "One of them faulty" | **In part.** Registration, transfer and a new target ran with one witness down all the time, and with one that makes two blocks. Dead credentials and the shared history were not checked in those runs. The demonstration never ran with a witness that votes for everything, withholds or serves forgeries |
-| Adversarial schedules with those faults | **Yes. But the operations in them are announcements only,** not registrations or transfers. So "no follower ever reports an owner that was never final" was tested through equal states, never with owners that change in such a schedule |
-| "The content stays reachable" | In the simulation there is no content, only the pointer to a site. With daemons the bytes were served |
-| "The new owner publishes a new version" | Bob publishes **a separate site** and points the name at it. The old site's key is not handed over |
+| Written | Carried out in the first runs? | Later the same day |
+|---|---|---|
+| The demonstration with four witnesses and followers that are not witnesses, simulated | **Yes**, each step, for two names, with four honest witnesses | The same again (run 51267422379) |
+| "One of them faulty" | **In part.** Registration, transfer and a new target ran with one witness down all the time, and with one that makes two blocks. Dead credentials and the shared history were not checked in those runs. The demonstration never ran with a witness that votes for everything, withholds or serves forgeries | **Carried out** for two kinds (run 51267422379): every step, for both names, with a witness that says nothing, and with one that makes two blocks and votes for everything. The other three then have the proof of both. **Still not:** the demonstration with one that withholds or serves forgeries. Those two are in the schedules |
+| Adversarial schedules with those faults | **Yes. But the operations in them are announcements only,** not registrations or transfers. So "no follower ever reports an owner that was never final" was tested through equal states, never with owners that change in such a schedule | **Carried out** (run 51267422379): 128 schedules in which six people register, trade and recover three names. Whatever the follower said about an owner was so at the height it named |
+| "The content stays reachable" | In the simulation there is no content, only the pointer to a site. With daemons the bytes were served | Also behind simulated routers (run 51265837835) |
+| "The new owner publishes a new version" | Bob publishes **a separate site** and points the name at it. The old site's key is not handed over | Unchanged, and meant so |
 
 **Beyond the experiment.** The same story with whole daemons over QUIC, with four
 witnesses, and with one of them never started, and there with dead credentials and one
@@ -284,4 +293,33 @@ seconds, or clocks that disagree.
 
 **What would make it stronger, next:** transfers and recoveries inside the schedules, other
 seeds in every run, and the router experiment
-([roadmap](architecture/tur-network-roadmap.md), step 13).
+([roadmap](architecture/tur-network-roadmap.md), step 13). *The first and the third were
+done the same day:*
+
+**N7, later on 23 December 2026. It held again, and neither kill criterion was met.**
+
+*Simulated*, run 51267422379 at commit `545dcf1`, and before that run 51253287492 at `fef50d1`, the
+same but for formatting, with the same seeds. The 300
+schedules were replaced by 128 with trade; in 108 of them one witness of four is dishonest.
+In them two people want the same name, every offer is accepted and cancelled at the same
+moment, keys change and names are recovered, while messages get lost and nodes crash. At the
+end the final blocks are executed again: one owner in each ownership epoch, each offer ended
+in exactly one way, no honest witness voted twice. New besides: 48 schedules in which
+witnesses crash while they vote, and 24 in which one loses its disk just then. In half of
+those nobody says so, and then it **does** vote twice. That is why a witness without a record
+of its votes is now silent for 66 epochs. The schedules contain no administrators, names
+below names, guard, renewals or expiry, and the seeds are still fixed.
+
+*Between processes*, run 51265837835 at commit `07674d5`: four witnesses and three followers
+as seven processes in network namespaces of one machine, the followers behind simulated
+routers. For this there was a hypothesis with four kill criteria of its own, written before
+its first run in the [experiment's README](../services/tur-networkd/tests/nat/README.md#p10-a-name-changes-hands);
+the results are there. **None of the four was met.** With one witness killed the name still
+changed hands; with two away nothing became final and nobody said otherwise; the follower
+that was cut off refused after its limit. The run before it, 51263296689, broke off through
+a mistake in the harness and says nothing about the hypothesis.
+
+*What it still does not show:* independent operators or computers, real routers or
+distances, clocks that disagree, a lying witness that is a real process, more than four
+witnesses, epochs of the usual two seconds, and recovery or sub-names with daemons. The green
+run of the experiment is one run.
