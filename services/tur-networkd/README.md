@@ -20,6 +20,9 @@ full, the first failed one check because of a packet of the harness. All of it o
 single CI machines, never between two real computers, and the gateway never with a
 browser.
 
+**The ledger of names ([Names](#names)) is written and not yet run.** Nothing in
+that section is proven.
+
 ## What it never does
 
 - **It opens no network socket before `enabled` and `listen` are both true.**
@@ -39,6 +42,9 @@ browser.
   with `--no-confirm`. A person compares six digits first.
 - **It serves browsers only on this computer**, and only if it was started with
   `--gateway`. An address others could reach is refused.
+- **It follows no ledger of names** unless it was started with `--names-ledger`,
+  and lets strangers connect only with `--names-witness`. It never has the key
+  of a person who owns a name.
 - **It does not run as root**, except with `--allow-root`, which is there for
   tests in network namespaces.
 
@@ -92,6 +98,10 @@ Everything but `run` asks a daemon that is running. All but `watch` take
 | `site export`, `site import` | a site as a directory, to carry it on a disk |
 | `hosting status`, `hosting set` | how much is kept for others |
 | `store status` | what is stored, and why |
+| `names status`, `names contact add/remove/list` | how far the ledger of names is here, and where its witnesses are |
+| `names resolve NAME`, `names show NAME`, `names history NAME` | what a name shows, whose it is, and what happened to it |
+| `names submit FILE`, `names wait OPERATION`, `names tracked` | hand in a signed operation, and see what becomes of it |
+| `names offers KEY` | the names that are offered to somebody |
 
 A peer may fetch only after `peer set NODE --abilities connect,message,blob-fetch`.
 To keep sites for a node, it needs `blob-store` here, and `hosting set --on`.
@@ -111,7 +121,8 @@ tur-networkd run --gateway 127.0.0.1:8088
 
 - Each site has a host name of its own, so for the browser it is another origin
   and cannot read what others have stored.
-- Only `<site identifier>.localhost` with the port of the gateway is answered.
+- Only `<site identifier>.localhost`, and with a ledger `<name>.localhost`, with
+  the port of the gateway is answered.
   Any other name gets 421, also an IP address. That is what stops a page
   elsewhere whose name is pointed at this computer (DNS rebinding).
 - Only the current version of sites that were published, fetched or imported
@@ -131,6 +142,103 @@ tur-networkd run --gateway 127.0.0.1:8088
 
 Without `--control`, the socket is `$XDG_RUNTIME_DIR/tur-network/control.sock`.
 Without `--state-dir`, the state is where `tur-network` has it.
+
+## Names
+
+Status: written, not yet run.
+
+A ledger says who owns which name and which site it shows. The rules are those of
+[`tur-names`](../tur-names); this daemon carries them.
+
+```sh
+# On a computer whose node is a witness in the genesis document:
+tur-networkd run --bind 192.0.2.7:4433 --names-ledger genesis.json --names-witness
+# On any other:
+tur-networkd run --names-ledger genesis.json --names-contact NODE@192.0.2.7:4433 \
+    --gateway 127.0.0.1:8088
+# http://<name>.localhost:8088/
+```
+
+- **A follower** dials the witnesses it has addresses of and lets nobody connect.
+  It keeps all blocks, checks every signature, and answers from its own copy.
+- **A witness** is a follower that also votes, and lets everybody connect. The
+  daemon refuses to be one if its node is not in the genesis document.
+- **Nothing looks for witnesses.** Whoever gives you the genesis document also
+  gives you their addresses: `NODE@ADDRESS[,ADDRESS…]`, with an address like in
+  `status`, or the URL of a relay that is also in the settings here. The witnesses
+  need the addresses of each other too. They are kept until they are removed.
+- **No key of an owner comes here.** Operations are made and signed with
+  `tur-names op …`, on any computer, and handed in with `names submit`. `names
+  show` tells the epoch and the version to sign for. A registration can be handed
+  in together with its announcement; it is kept here until nobody can use it to be
+  faster, also over a restart.
+
+```sh
+tur-names op register-commit --name mycompany.tur.alt --key alice.json \
+    --genesis genesis.json --salt-file salt.txt --out announce.json
+tur-names op register --name mycompany.tur.alt --key alice.json \
+    --genesis genesis.json --salt-file salt.txt --target SITE --out register.json
+tur-networkd names submit announce.json
+tur-networkd names submit register.json
+tur-networkd names wait OPERATION --timeout 120
+```
+
+### Whom you trust
+
+The witnesses are fixed, and whoever wrote the genesis document chose them. If a
+third of them or fewer do not keep to the rules, they can neither forge an
+operation nor make two histories final. More than a third are enough to keep out
+the operations of somebody for as long as they like, and a third or more that sign
+two histories can make both final. A follower checks everything and shows how
+fresh its view is. The README of `tur-names` has the whole list of limits.
+
+### How fresh an answer is
+
+Every answer about names says as of when enough witnesses confirmed it. A
+computer that is cut off goes on answering, with a time that stands still. **The
+gateway stops**: if the last confirmation is older than `--names-max-stale` seconds
+(600 without it), or there was none since the start, a name gets 503. A site under
+its own identifier is served as before.
+
+With a name, the gateway sends `TUR-Name`, `TUR-Site`, `TUR-Name-Epoch` and
+`TUR-Names-Verified-As-Of` (Unix milliseconds). It never fetches a site because of a
+request: if it is not here, the answer is 404 with the identifier to fetch. If the
+name shows one version only, that one is served or none.
+
+### On the wire
+
+The protocol name is `tur/ledger/1`, on the same socket. A follower does not offer
+it. One stream, opened by the side that dialled; messages of `tur-names` as JSON,
+each after its length as four bytes. Codes of a closed connection: 1 not wanted, 3
+replaced, 4 too many guests, 5 stopping, 6 too many messages, 7 against the
+protocol, 8 silent.
+
+A node that is not a witness is a guest: 64 at once, 64 KiB for a message, and in a
+minute 120 messages (or six for each epoch, if that is more), among them 30
+operations (or two for each epoch). The next message is read when the one before it
+was dealt with and at most 256 KiB wait to be sent. Witnesses have only the limits
+of the protocol.
+
+### On the disk
+
+`names/<ledger>/` in the state directory; `src/names/store.rs` describes it. A vote
+is on the disk before it is sent. If that fails, the witness stops. **Never restore
+an old copy of the directory of a witness, and never start one again with an empty
+one.** It would not know what it has signed.
+
+### Known limits
+
+- **A browser keeps cookies and storage for a name.** After a transfer, the site of
+  the new owner can read what the site of the old one stored in the same browser.
+- Somebody with 64 keys can take all places for guests of a witness. There is no
+  limit for an address. All attempts to connect share one limit of 32 at a time,
+  also with those of the core.
+- The history grows for ever, and a witness keeps it twice.
+- Clocks that differ by about an epoch stop the ledger. Nothing here sets them.
+- A witness sees which node asks it and what it hands in, but not which names it
+  looks up: a follower has all of them.
+- Two votes of one witness for the same epoch are counted and logged, and the
+  proof is not kept.
 
 ## Control protocol
 
@@ -194,6 +302,7 @@ a new ticket helps.
   in; `Date`; the character set in `Content-Type`.
 - Through the daemon: other names for a site, and exporting the key of a site.
   `tur-network` can do that while the daemon is stopped.
+- Finding the witnesses of a ledger, and fetching a site because a name shows it.
 - systemd units, and a place in the system image.
 - Evidence that hole punching works through real routers. An experiment with
   simulated ones is in [`tests/nat`](tests/nat/README.md); it is started by
@@ -203,6 +312,7 @@ a new ticket helps.
 
 `tests/loopback.rs` runs whole daemons in one process on 127.0.0.1, and
 `tests/sites.rs` does so with sites, hosts, the gateway and the digits.
+`tests/names.rs` runs four witnesses and up to three followers, with short epochs.
 `tests/relay.rs` runs two that have no direct address, with a relay in the test
 process. The setting that accepts the certificate of that relay exists only if
 iroh is built with its feature `test-utils`, which is a dependency for tests
