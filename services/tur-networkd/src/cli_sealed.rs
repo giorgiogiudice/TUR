@@ -21,8 +21,9 @@ use crate::errors::{Failure, ShellCode};
 #[derive(Debug, Subcommand)]
 pub enum ReadKeyCommand {
     /// Print the read key of a sealed site that can be read here. Whoever has
-    /// it can read the site for ever: write it down, and send it to nobody over
-    /// a way that others can read
+    /// it can read every version of its epoch for ever: write it down, and send
+    /// it to nobody over a way that others can read. A later epoch has another
+    /// key, which has to be printed again
     Show(SiteArgs),
     /// Take a read key that was printed on another computer. A version of the
     /// site has to be known here already
@@ -312,15 +313,18 @@ fn shared_text(shared: control::SiteShared) -> String {
 fn rotated_text(rotated: control::SiteRotated) -> String {
     format!(
         "Version {} is published, and epoch {} begins with it. Files that did not change have \
-         the keys they had: who could read them before still can. \"site reseal\" changes that.\n",
+         the keys they had: who could read them before still can. \"site reseal\" changes that.\n\
+         A read key that was printed before does not open this version. Print the new one with \
+         \"site read-key show\".\n",
         rotated.version, rotated.epoch
     )
 }
 
 fn key_text(key: control::ReadKeyText) -> String {
     format!(
-        "{}\nThis is the key for epoch {} of the site {}. Whoever has it can read the site for \
-         ever. It is shown here and written nowhere.\n",
+        "{}\nThis is the key for epoch {} of the site {}. Whoever has it can read every version \
+         of that epoch for ever. It does not open a later epoch: when \"site status\" shows \
+         another epoch, print the key again. It is shown here and written nowhere.\n",
         key.text, key.epoch, key.site
     )
 }

@@ -126,8 +126,8 @@
 //! that are given the read key, and by nobody else.
 //!
 //! The text in the result of `site_read_key` is that key. Whoever has it can
-//! read the site for ever. The daemon writes it nowhere, and neither should a
-//! client.
+//! read every version of its epoch for ever, and no later epoch. The daemon
+//! writes it nowhere, and neither should a client.
 //!
 //! What cannot be undone needs `confirm`: `site_unshare`, `site_reseal`, and
 //! `settings_set` if it deletes something. Without it the answer is
