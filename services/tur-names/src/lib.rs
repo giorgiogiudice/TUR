@@ -9,7 +9,7 @@
 //!
 //! This crate contains no sockets, no threads and no clock. Time is passed
 //! in, events go in and actions come out, so everything in the library is
-//! deterministic. No transport exists yet.
+//! deterministic. The daemon `tur-networkd` carries it between computers.
 //!
 //! * [`ids`]: identifiers that are hashes.
 //! * [`name`]: the text of a name.

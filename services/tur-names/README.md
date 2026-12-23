@@ -10,7 +10,20 @@ This component is a library, `tur_names`, and a command-line program,
 `tur-names`. Neither contacts another computer. The library has no sockets, no
 threads and no clock: time and messages are passed in, and what to do comes
 out. `src/state.rs` (the rules for names) and `src/witness.rs` (the agreement)
-are the places to begin.
+are the places to begin. The daemon [`tur-networkd`](../tur-networkd) carries
+the ledger between computers.
+
+Status: an experiment, not in the image. No ledger exists outside the tests.
+**Proven by** `exp-network` run 51245346235 at commit 12aedd4: green as committed
+(Clippy, formatting, lockfile), 222 tests: 169 unit, 11 of the command line, 12 of
+the agreement, 13 of the demonstration, 17 of names. All witnesses there are
+simulated, in one process. The same code, unchanged, was then carried by whole
+daemons in run 51249210086 at commit a0d2296 (8 tests, on loopback, in one
+process on one CI machine); see [the daemon's README](../tur-networkd/README.md#names).
+The three runs before were red: 51238729662 (bd8b2b5) and 51242381003 (35a3fe6)
+for one test each that expected or prepared the wrong thing, 51244674312 (8c07e40)
+for one line that Clippy refused in a test. Nothing has run between two
+computers, and nobody from outside has read the code.
 
 > **Names that look like names of the internet.** Suffixes such as `.ai` and
 > `.com` belong to the internet. If a ledger here offers `.ai`, then
@@ -48,7 +61,6 @@ are the places to begin.
 
 ## What is designed and not implemented
 
-- **A network.** No daemon carries this yet; see "How it will be carried".
 - **A marketplace**: listings, offers, escrow, and a name against payment in
   one step.
 - **Changing the witnesses**, proofs for followers that do not replay
@@ -323,14 +335,25 @@ tur-names state show state.json --name mycompany.tur.alt
 and four words to read aloud. Compare them before you sign or send. A saved
 state holds no votes, so use only one that your own follower wrote.
 
-## How it will be carried (not implemented)
+**No program writes a saved state yet.** The library can
+(`Follower::snapshot`), and the daemon does not offer it. With the daemon, give
+`--genesis genesis.json --epoch N --record-version N` in place of `--state`, and
+`--transfer ID` for an answer to an offer. `tur-networkd names show` and `names
+offers` print those values, and the names below that a transfer does not include.
+**No program prints the identifier of a site's record either**, which `--pin
+NUMBER:RECORD` needs.
 
-The daemon of TUR Network will give the ledger a protocol name (ALPN) of its
-own on its endpoint. A follower can then reach a witness without being paired
-with it, and without any change to the list of trusted nodes. Witnesses know
-each other by the keys in the genesis document. To be a witness is a choice and
-off by default. It is the first role in TUR Network that serves strangers, so
-limits for each connection and each key are part of it.
+## How it is carried
+
+`tur-networkd run --names-ledger genesis.json` follows a ledger, and with
+`--names-witness` the node is a witness of it. The ledger has a protocol name
+(ALPN) of its own, `tur/ledger/1`, on the daemon's endpoint. So a follower
+reaches a witness without being paired with it, and the list of trusted nodes is
+not touched. Witnesses know each other by the keys in the genesis document. To be
+a witness is a choice and off by default. It is the first role in TUR Network that
+serves strangers, so it has limits for guests. The
+[daemon's README](../tur-networkd/README.md#names) has them, and what they do not
+prevent.
 
 ## Tests
 
@@ -346,4 +369,7 @@ limits for each connection and each key are part of it.
 - `tests/cli.rs`: the program itself.
 
 The simulation in `tests/support` replaces the network. It shows how the rules
-behave and not how a real network does.
+behave and not how a real network does. The three hundred schedules contain
+announcements only, no transfers: they test the agreement, not the rules for
+names. The tests with whole daemons are in
+[`tur-networkd/tests/names.rs`](../tur-networkd/tests/names.rs).

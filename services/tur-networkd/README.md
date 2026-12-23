@@ -12,16 +12,15 @@ connections that are dialled by Ed25519 key. The key is that of the node, so
 the identity iroh proves is the node identifier.
 
 Status: an experiment, not in the image. It is written without a compiler
-(ADR-0005) and built by CI only. **Proven by** `exp-network` run 51234066928 at
-commit f56ae4f: green as committed, 90 tests (73 unit, 7 with whole daemons on
-loopback, 1 with a relay, 9 with sites and the gateway). The simulated routers of
+(ADR-0005) and built by CI only. **Proven by** `exp-network` run 51249210086 at
+commit a0d2296: green as committed, 119 tests (94 unit, 7 with whole daemons on
+loopback, 8 with the ledger of names, 1 with a relay, 9 with sites and the
+gateway). Before the ledger of names: run 51234066928 at f56ae4f, 90 tests. The simulated routers of
 `tests/nat`: runs 51225103517, 51227722689 and 51234890429; the last two held in
 full, the first failed one check because of a packet of the harness. All of it on
 single CI machines, never between two real computers, and the gateway never with a
-browser.
-
-**The ledger of names ([Names](#names)) is written and not yet run.** Nothing in
-that section is proven.
+browser. The experiment with routers ran before the ledger of names was there and
+has no phase for it.
 
 ## What it never does
 
@@ -145,7 +144,28 @@ Without `--state-dir`, the state is where `tur-network` has it.
 
 ## Names
 
-Status: written, not yet run.
+Status: an experiment, off unless asked for. **Proven by** `tests/names.rs` in run
+51249210086 at commit a0d2296: 8 tests with up to four witnesses and three
+followers, each a whole daemon with its own key and state directory, over real QUIC
+on loopback, **in one process on one CI machine**, with epochs of 400 ms. They show:
+
+- the demonstration of the owner's brief, with four witnesses and with one of them
+  never started: registration, offer, acceptance, old signatures refused, the site
+  still served, a new site of the new owner under the same name, one history;
+- with two of four witnesses nothing becomes final, and with a third it goes on;
+- a follower that restarts knows what it knew, and the gateway shows nothing until
+  enough witnesses confirmed it;
+- a witness that is stopped and started three times contradicts itself in no epoch
+  that another one noticed;
+- a node that is cut off gets 503 from its gateway after the limit;
+- a follower, and a node without a ledger, refuse the protocol to strangers; a
+  witness closes a connection that floods it or sends what it may not.
+
+**Not shown:** independent computers or operators, a real network or routers, a
+witness that lies (only the simulation of `tur-names` has those), clocks that
+disagree, 64 guests at once, a full queue, epochs of the usual length, a name that
+shows one version only, a browser, and the text commands below: the tests speak to
+the control socket and sign with the library.
 
 A ledger says who owns which name and which site it shows. The rules are those of
 [`tur-names`](../tur-names); this daemon carries them.
@@ -233,8 +253,22 @@ one.** It would not know what it has signed.
 - Somebody with 64 keys can take all places for guests of a witness. There is no
   limit for an address. All attempts to connect share one limit of 32 at a time,
   also with those of the core.
+- The queue of a witness holds 1,024 operations. Whoever makes many keys can fill
+  it, and others are refused until there is room.
+- A follower sets no limit to how many messages a witness sends it, only to their
+  size. A hostile witness can keep it busy.
 - The history grows for ever, and a witness keeps it twice.
 - Clocks that differ by about an epoch stop the ledger. Nothing here sets them.
+- "As of" is the time by the clocks of the witnesses, and the gateway compares it
+  with the clock of this computer. A clock here that is slow makes an old answer
+  look fresh.
+- **A directory of a witness that was deleted is not noticed.** The witness begins
+  anew, without a warning. Only the epoch it starts in is safe.
+- Nobody is told anything: not of an offer, a recovery, a change that waits or a
+  name that expires. `names offers` and `names show` answer when they are asked.
+  There is no command for all recoveries or renewals of a key.
+- Names are public and can be guessed. Another user of this computer can learn
+  through the gateway which of the sites behind them are here.
 - A witness sees which node asks it and what it hands in, but not which names it
   looks up: a follower has all of them.
 - Two votes of one witness for the same epoch are counted and logged, and the
