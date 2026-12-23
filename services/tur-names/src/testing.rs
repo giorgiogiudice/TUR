@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+
+//! Helpers shared by the unit tests.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use tur_network::{NodeSecret, SiteId, SiteSecret};
+
+use crate::block::{Block, CertifiedBlock, Genesis, GenesisBody, SignedBlock, SignedVote};
+use crate::chain::Chain;
+use crate::ids::BlockId;
+use crate::name::Name;
+use crate::op::{Action, Operation, SignedOperation, VerifiedOperation};
+use crate::owner::OwnerSecret;
+use crate::state::State;
+
+/// The length of an epoch in the tests, in milliseconds.
+pub(crate) const EPOCH_MS: u64 = 1000;
+
+/// One day in milliseconds.
+pub(crate) const DAY_MS: u64 = 86_400_000;
+
+/// A time long after everything in a test.
+pub(crate) const FOR_EVER: u64 = 1_000 * DAY_MS;
+
+/// A scratch directory removed on drop.
+pub(crate) struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    /// An empty directory of its own for one test.
+    pub(crate) fn new(label: &str) -> Scratch {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let process = std::process::id();
+        let path = std::env::temp_dir().join(format!("tur-names-{process}-{unique}-{label}"));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("the scratch directory is created");
+        Scratch { path }
+    }
+
+    /// The directory.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// The owner key whose seed is `number`, 32 times.
+pub(crate) fn owner(number: u8) -> OwnerSecret {
+    OwnerSecret::from_seed([number; 32])
+}
+
+/// The site whose seed is `number`, 32 times.
+pub(crate) fn site(number: u8) -> SiteId {
+    SiteSecret::from_seed([number; 32]).site_id()
+}
+
+/// The key of witness `number`.
+pub(crate) fn witness(number: u8) -> NodeSecret {
+    NodeSecret::from_seed([200 + number; 32])
+}
+
+/// A valid name.
+pub(crate) fn name(text: &str) -> Name {
+    Name::parse(text).expect("a name")
+}
+
+/// A genesis document with this many witnesses.
+pub(crate) fn genesis(witnesses: u8) -> Arc<Genesis> {
+    let body = GenesisBody {
+        note: "unit test".to_owned(),
+        witnesses: (0..witnesses).map(|number| witness(number).node_id()).collect(),
+        epoch_ms: EPOCH_MS,
+        open_suffixes: vec!["ai".to_owned(), "tur".to_owned()],
+        max_ops: 16,
+        max_registrations_per_key_per_day: 5,
+        min_recovery_delay_ms: DAY_MS,
+    };
+    Arc::new(Genesis::create(body).expect("a genesis document"))
+}
+
+/// Signs an operation for the state a name has now.
+pub(crate) fn sign(
+    state: &State,
+    subject: &str,
+    action: Action,
+    signers: &[&OwnerSecret],
+) -> SignedOperation {
+    let subject = name(subject);
+    let (epoch, version) = state
+        .record(&subject)
+        .map_or((0, 0), |record| (record.epoch, record.version));
+    let operation = Operation {
+        ledger: state.ledger(),
+        name: subject,
+        epoch,
+        version,
+        valid_until: FOR_EVER,
+        action,
+    };
+    SignedOperation::sign(&operation, signers).expect("signed")
+}
+
+/// As [`sign`], and verified.
+pub(crate) fn signed(
+    state: &State,
+    subject: &str,
+    action: Action,
+    signers: &[&OwnerSecret],
+) -> VerifiedOperation {
+    sign(state, subject, action, signers)
+        .verify()
+        .expect("good signatures")
+}
+
+/// The number of the witness that leads an epoch.
+pub(crate) fn leader(genesis: &Genesis, epoch: u64) -> u8 {
+    let leader = genesis.leader(epoch);
+    (0..genesis.witnesses().len() as u8)
+        .find(|&number| witness(number).node_id() == leader)
+        .expect("a witness")
+}
+
+/// A block of the right leader after a block the chain has, with operations
+/// that are valid there.
+pub(crate) fn block_after(
+    chain: &Chain,
+    parent: BlockId,
+    height: u64,
+    epoch: u64,
+    ops: Vec<SignedOperation>,
+) -> SignedBlock {
+    let genesis = chain.genesis();
+    let mut state = chain.state_after(&parent).expect("the parent").clone();
+    for operation in &ops {
+        let verified = operation.verify().expect("good signatures");
+        state
+            .apply(&verified, genesis.time_of(epoch), height)
+            .expect("a valid operation");
+    }
+    let block = Block {
+        v: 1,
+        ledger: genesis.ledger(),
+        parent,
+        height,
+        epoch,
+        ops,
+        state: state.hash(),
+        proposer: genesis.leader(epoch),
+    };
+    SignedBlock::sign(&witness(leader(genesis, epoch)), &block).expect("signed")
+}
+
+/// The block with the votes of so many witnesses besides the leader.
+pub(crate) fn certify(
+    genesis: &Genesis,
+    block: SignedBlock,
+    epoch: u64,
+    votes: u8,
+) -> CertifiedBlock {
+    let count = genesis.witnesses().len() as u8;
+    let first = leader(genesis, epoch);
+    let id = block.id();
+    let votes = (1..=votes)
+        .map(|offset| {
+            let secret = witness((first + offset) % count);
+            SignedVote::sign(&secret, genesis.ledger(), epoch, id).expect("signed")
+        })
+        .collect();
+    CertifiedBlock { block, votes }
+}

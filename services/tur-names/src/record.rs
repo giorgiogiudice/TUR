@@ -1,0 +1,610 @@
+// SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+
+//! The record of one name, and its history.
+//!
+//! Every operation that was applied to a name leaves a [`HistoryEntry`] with
+//! its time, height, identifier and signers. The history is never cut.
+//!
+//! [`NameRecord::digest`] is the hash of a record. The state hash is made of
+//! these ([`crate::state`]).
+
+use serde::{Deserialize, Serialize};
+use tur_network::SiteId;
+
+use crate::ids::{Hasher, NameId, NoteHash, OpId};
+use crate::name::Name;
+use crate::op::{Permission, Recovery, SubnameMode};
+use crate::owner::{OwnerKey, OwnerSpec};
+
+string_enum! {
+    /// Whose name it is.
+    pub enum Mode {
+        /// Registered under an open suffix.
+        TopLevel => "top-level",
+        /// Below another name and part of it.
+        Delegated => "delegated",
+        /// Below another name, with an owner of its own.
+        Independent => "independent",
+    }
+}
+
+/// Somebody who may do some things with a name until a certain time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Admin {
+    /// The key.
+    pub key: OwnerKey,
+    /// What it may do, in order.
+    pub permissions: Vec<Permission>,
+    /// The last moment of the appointment, in Unix milliseconds.
+    pub until: u64,
+}
+
+/// An offer of a name that was not answered yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transfer {
+    /// The operation that made it.
+    pub id: OpId,
+    /// Who may accept.
+    pub to: OwnerSpec,
+    /// Whether the recipient may keep the target.
+    pub keep_target: bool,
+    /// The last moment for accepting, in Unix milliseconds.
+    pub expires_at: u64,
+    /// The hash of an agreement about what goes along with the name.
+    pub note_hash: Option<NoteHash>,
+    /// When it was made, in Unix milliseconds.
+    pub started_at: u64,
+}
+
+/// A recovery that waits for its delay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingRecovery {
+    /// The operation that started it.
+    pub id: OpId,
+    /// Who is to own the name.
+    pub new_owner: OwnerSpec,
+    /// The first moment at which it can be finished, in Unix milliseconds.
+    pub ready_at: u64,
+    /// When it was started, in Unix milliseconds.
+    pub started_at: u64,
+}
+
+/// What one step in the history of a name changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Change {
+    /// The name was registered.
+    Registered {
+        /// The owner.
+        owner: OwnerSpec,
+        /// The target.
+        target: Option<SiteId>,
+    },
+    /// The target changed.
+    TargetSet {
+        /// The old one.
+        before: Option<SiteId>,
+        /// The new one.
+        after: Option<SiteId>,
+    },
+    /// An administrator was appointed.
+    AdminSet {
+        /// The appointment.
+        admin: Admin,
+    },
+    /// An administrator was dismissed.
+    AdminRemoved {
+        /// The administrator.
+        key: OwnerKey,
+    },
+    /// The recovery keys were chosen or removed.
+    RecoverySet {
+        /// The recovery.
+        recovery: Option<Recovery>,
+    },
+    /// The name was offered to somebody.
+    TransferStarted {
+        /// The offer.
+        transfer: Transfer,
+    },
+    /// An offer was found to be out of time and removed. That happens with
+    /// the next operation on the name.
+    TransferExpired {
+        /// The offer.
+        transfer: OpId,
+    },
+    /// The owner withdrew the offer.
+    TransferCancelled {
+        /// The offer.
+        transfer: OpId,
+    },
+    /// The recipient declined the offer.
+    TransferDeclined {
+        /// The offer.
+        transfer: OpId,
+    },
+    /// The recipient accepted, and the name changed hands.
+    Transferred {
+        /// The offer with all its settings.
+        transfer: Transfer,
+        /// Who owned the name before.
+        previous: OwnerSpec,
+        /// The administrators that lost their appointment.
+        admins_removed: Vec<Admin>,
+        /// The recovery that was removed.
+        recovery_removed: Option<Recovery>,
+        /// The target before.
+        target_before: Option<SiteId>,
+        /// The target after.
+        target_after: Option<SiteId>,
+    },
+    /// A recovery was started.
+    RecoveryStarted {
+        /// The recovery.
+        recovery: PendingRecovery,
+    },
+    /// The owner stopped the recovery.
+    RecoveryCancelled {
+        /// The recovery.
+        recovery: OpId,
+    },
+    /// The recovery was finished, and the name changed hands.
+    Recovered {
+        /// The recovery.
+        recovery: PendingRecovery,
+        /// Who owned the name before.
+        previous: OwnerSpec,
+        /// The administrators that lost their appointment.
+        admins_removed: Vec<Admin>,
+        /// The offer that ended with it.
+        transfer_removed: Option<OpId>,
+    },
+    /// This name created one below it, or replaced its manager.
+    ChildCreated {
+        /// The name below.
+        child: Name,
+        /// What it is.
+        mode: SubnameMode,
+    },
+    /// This name removed one below it.
+    ChildRemoved {
+        /// The name below.
+        child: Name,
+    },
+    /// This name made one below it independent.
+    ChildReleased {
+        /// The name below.
+        child: Name,
+    },
+    /// This name was created by the one above it.
+    Created {
+        /// What it is.
+        mode: Mode,
+        /// The owner.
+        owner: OwnerSpec,
+        /// The manager, for a delegated name.
+        manager: Option<OwnerKey>,
+    },
+    /// The manager of this delegated name was replaced.
+    ManagerSet {
+        /// The new one.
+        manager: Option<OwnerKey>,
+    },
+    /// This name was removed by the one above it.
+    Removed,
+    /// This name became independent.
+    Released {
+        /// Its owner.
+        owner: OwnerSpec,
+    },
+    /// The name above changed hands, and this delegated name with it.
+    Followed {
+        /// Who owned it before.
+        previous: OwnerSpec,
+        /// Who owns it now.
+        owner: OwnerSpec,
+        /// The manager that lost its rights.
+        manager_removed: Option<OwnerKey>,
+    },
+}
+
+/// One step in the history of a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryEntry {
+    /// The time of the block, in Unix milliseconds.
+    pub at: u64,
+    /// The height of the block.
+    pub height: u64,
+    /// The operation.
+    pub operation: OpId,
+    /// Who signed it.
+    pub signers: Vec<OwnerKey>,
+    /// The ownership epoch after it.
+    pub epoch: u64,
+    /// The version of the record after it.
+    pub version: u64,
+    /// What changed.
+    pub change: Change,
+}
+
+/// Everything the ledger knows about a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameRecord {
+    /// The identifier, which never changes.
+    pub id: NameId,
+    /// The name.
+    pub name: Name,
+    /// The owner. For a delegated name, always the owner of the name above.
+    pub owner: OwnerSpec,
+    /// The ownership epoch: how many owners there have been.
+    pub epoch: u64,
+    /// The version: raised by every operation on the record.
+    pub version: u64,
+    /// The site the name shows.
+    pub target: Option<SiteId>,
+    /// The administrators, in the order of their keys.
+    pub admins: Vec<Admin>,
+    /// Who can recover the name.
+    pub recovery: Option<Recovery>,
+    /// The offer that waits for an answer. It may be out of time.
+    pub pending_transfer: Option<Transfer>,
+    /// The recovery that waits for its delay.
+    pub pending_recovery: Option<PendingRecovery>,
+    /// The name above, for a name that is not registered under a suffix.
+    pub parent: Option<NameId>,
+    /// Whose name it is.
+    pub mode: Mode,
+    /// The key that may change the target of a delegated name.
+    pub manager: Option<OwnerKey>,
+    /// When it was created, in Unix milliseconds.
+    pub created_at: u64,
+    /// What happened to it, oldest first.
+    pub history: Vec<HistoryEntry>,
+}
+
+impl NameRecord {
+    /// The offer that can still be accepted at a time.
+    pub fn open_transfer(&self, now_ms: u64) -> Option<&Transfer> {
+        self.pending_transfer
+            .as_ref()
+            .filter(|transfer| now_ms <= transfer.expires_at)
+    }
+
+    /// The administrator with this key.
+    pub fn admin(&self, key: &OwnerKey) -> Option<&Admin> {
+        self.admins.iter().find(|admin| admin.key == *key)
+    }
+
+    /// The hash of everything in the record, its history included.
+    ///
+    /// It covers the fields in the order of this type, in the encoding of
+    /// [`crate::ids`].
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hasher = Hasher::new("tur-names/record/1");
+        hasher.fixed(self.id.as_bytes());
+        hasher.text(self.name.as_str());
+        put_owner(&mut hasher, &self.owner);
+        hasher.number(self.epoch);
+        hasher.number(self.version);
+        put_site(&mut hasher, self.target.as_ref());
+        put_admins(&mut hasher, &self.admins);
+        put_recovery(&mut hasher, self.recovery.as_ref());
+        match &self.pending_transfer {
+            Some(transfer) => {
+                hasher.tag(1);
+                put_transfer(&mut hasher, transfer);
+            }
+            None => hasher.tag(0),
+        }
+        match &self.pending_recovery {
+            Some(recovery) => {
+                hasher.tag(1);
+                put_pending_recovery(&mut hasher, recovery);
+            }
+            None => hasher.tag(0),
+        }
+        hasher.optional(self.parent.as_ref().map(NameId::as_bytes));
+        put_mode(&mut hasher, self.mode);
+        hasher.optional(self.manager.as_ref().map(OwnerKey::as_bytes));
+        hasher.number(self.created_at);
+        hasher.length(self.history.len());
+        for entry in &self.history {
+            put_entry(&mut hasher, entry);
+        }
+        hasher.finish()
+    }
+}
+
+fn put_owner(hasher: &mut Hasher, owner: &OwnerSpec) {
+    hasher.length(owner.keys().len());
+    for key in owner.keys() {
+        hasher.fixed(key.as_bytes());
+    }
+    hasher.tag(owner.threshold());
+}
+
+fn put_site(hasher: &mut Hasher, site: Option<&SiteId>) {
+    hasher.optional(site.map(SiteId::as_bytes));
+}
+
+fn put_mode(hasher: &mut Hasher, mode: Mode) {
+    hasher.tag(match mode {
+        Mode::TopLevel => 0,
+        Mode::Delegated => 1,
+        Mode::Independent => 2,
+    });
+}
+
+fn put_admin(hasher: &mut Hasher, admin: &Admin) {
+    hasher.fixed(admin.key.as_bytes());
+    hasher.length(admin.permissions.len());
+    for permission in &admin.permissions {
+        hasher.tag(match permission {
+            Permission::Target => 0,
+            Permission::Subnames => 1,
+        });
+    }
+    hasher.number(admin.until);
+}
+
+fn put_admins(hasher: &mut Hasher, admins: &[Admin]) {
+    hasher.length(admins.len());
+    for admin in admins {
+        put_admin(hasher, admin);
+    }
+}
+
+fn put_recovery(hasher: &mut Hasher, recovery: Option<&Recovery>) {
+    match recovery {
+        Some(recovery) => {
+            hasher.tag(1);
+            put_owner(hasher, &recovery.by);
+            hasher.number(recovery.delay_ms);
+        }
+        None => hasher.tag(0),
+    }
+}
+
+fn put_transfer(hasher: &mut Hasher, transfer: &Transfer) {
+    hasher.fixed(transfer.id.as_bytes());
+    put_owner(hasher, &transfer.to);
+    hasher.tag(u8::from(transfer.keep_target));
+    hasher.number(transfer.expires_at);
+    hasher.optional(transfer.note_hash.as_ref().map(NoteHash::as_bytes));
+    hasher.number(transfer.started_at);
+}
+
+fn put_pending_recovery(hasher: &mut Hasher, recovery: &PendingRecovery) {
+    hasher.fixed(recovery.id.as_bytes());
+    put_owner(hasher, &recovery.new_owner);
+    hasher.number(recovery.ready_at);
+    hasher.number(recovery.started_at);
+}
+
+fn put_entry(hasher: &mut Hasher, entry: &HistoryEntry) {
+    hasher.number(entry.at);
+    hasher.number(entry.height);
+    hasher.fixed(entry.operation.as_bytes());
+    hasher.length(entry.signers.len());
+    for signer in &entry.signers {
+        hasher.fixed(signer.as_bytes());
+    }
+    hasher.number(entry.epoch);
+    hasher.number(entry.version);
+    put_change(hasher, &entry.change);
+}
+
+/// Each kind of change begins with its own number, in the order of the type.
+fn put_change(hasher: &mut Hasher, change: &Change) {
+    match change {
+        Change::Registered { owner, target } => {
+            hasher.tag(0);
+            put_owner(hasher, owner);
+            put_site(hasher, target.as_ref());
+        }
+        Change::TargetSet { before, after } => {
+            hasher.tag(1);
+            put_site(hasher, before.as_ref());
+            put_site(hasher, after.as_ref());
+        }
+        Change::AdminSet { admin } => {
+            hasher.tag(2);
+            put_admin(hasher, admin);
+        }
+        Change::AdminRemoved { key } => {
+            hasher.tag(3);
+            hasher.fixed(key.as_bytes());
+        }
+        Change::RecoverySet { recovery } => {
+            hasher.tag(4);
+            put_recovery(hasher, recovery.as_ref());
+        }
+        Change::TransferStarted { transfer } => {
+            hasher.tag(5);
+            put_transfer(hasher, transfer);
+        }
+        Change::TransferExpired { transfer } => {
+            hasher.tag(6);
+            hasher.fixed(transfer.as_bytes());
+        }
+        Change::TransferCancelled { transfer } => {
+            hasher.tag(7);
+            hasher.fixed(transfer.as_bytes());
+        }
+        Change::TransferDeclined { transfer } => {
+            hasher.tag(8);
+            hasher.fixed(transfer.as_bytes());
+        }
+        Change::Transferred {
+            transfer,
+            previous,
+            admins_removed,
+            recovery_removed,
+            target_before,
+            target_after,
+        } => {
+            hasher.tag(9);
+            put_transfer(hasher, transfer);
+            put_owner(hasher, previous);
+            put_admins(hasher, admins_removed);
+            put_recovery(hasher, recovery_removed.as_ref());
+            put_site(hasher, target_before.as_ref());
+            put_site(hasher, target_after.as_ref());
+        }
+        Change::RecoveryStarted { recovery } => {
+            hasher.tag(10);
+            put_pending_recovery(hasher, recovery);
+        }
+        Change::RecoveryCancelled { recovery } => {
+            hasher.tag(11);
+            hasher.fixed(recovery.as_bytes());
+        }
+        Change::Recovered {
+            recovery,
+            previous,
+            admins_removed,
+            transfer_removed,
+        } => {
+            hasher.tag(12);
+            put_pending_recovery(hasher, recovery);
+            put_owner(hasher, previous);
+            put_admins(hasher, admins_removed);
+            hasher.optional(transfer_removed.as_ref().map(OpId::as_bytes));
+        }
+        Change::ChildCreated { child, mode } => {
+            hasher.tag(13);
+            hasher.text(child.as_str());
+            match mode {
+                SubnameMode::Delegated { manager } => {
+                    hasher.tag(1);
+                    hasher.optional(manager.as_ref().map(OwnerKey::as_bytes));
+                }
+                SubnameMode::Independent { owner } => {
+                    hasher.tag(2);
+                    put_owner(hasher, owner);
+                }
+            }
+        }
+        Change::ChildRemoved { child } => {
+            hasher.tag(14);
+            hasher.text(child.as_str());
+        }
+        Change::ChildReleased { child } => {
+            hasher.tag(15);
+            hasher.text(child.as_str());
+        }
+        Change::Created {
+            mode,
+            owner,
+            manager,
+        } => {
+            hasher.tag(16);
+            put_mode(hasher, *mode);
+            put_owner(hasher, owner);
+            hasher.optional(manager.as_ref().map(OwnerKey::as_bytes));
+        }
+        Change::ManagerSet { manager } => {
+            hasher.tag(17);
+            hasher.optional(manager.as_ref().map(OwnerKey::as_bytes));
+        }
+        Change::Removed => hasher.tag(18),
+        Change::Released { owner } => {
+            hasher.tag(19);
+            put_owner(hasher, owner);
+        }
+        Change::Followed {
+            previous,
+            owner,
+            manager_removed,
+        } => {
+            hasher.tag(20);
+            put_owner(hasher, previous);
+            put_owner(hasher, owner);
+            hasher.optional(manager_removed.as_ref().map(OwnerKey::as_bytes));
+        }
+    }
+}
+
+fn site_text(site: Option<&SiteId>) -> String {
+    site.map_or_else(|| "no site".to_owned(), SiteId::to_string)
+}
+
+impl Change {
+    /// The change in one line of plain words.
+    pub fn describe(&self) -> String {
+        match self {
+            Change::Registered { owner, target } => format!(
+                "registered by {}, showing {}",
+                owner.describe(),
+                site_text(target.as_ref())
+            ),
+            Change::TargetSet { before, after } => format!(
+                "target changed from {} to {}",
+                site_text(before.as_ref()),
+                site_text(after.as_ref())
+            ),
+            Change::AdminSet { admin } => format!("administrator {} appointed", admin.key),
+            Change::AdminRemoved { key } => format!("administrator {key} dismissed"),
+            Change::RecoverySet { recovery: None } => "recovery removed".to_owned(),
+            Change::RecoverySet {
+                recovery: Some(recovery),
+            } => format!("recovery set to {}", recovery.by.describe()),
+            Change::TransferStarted { transfer } => {
+                format!("offered to {}", transfer.to.describe())
+            }
+            Change::TransferExpired { transfer } => format!("transfer {transfer} ran out of time"),
+            Change::TransferCancelled { transfer } => format!("transfer {transfer} cancelled"),
+            Change::TransferDeclined { transfer } => format!("transfer {transfer} declined"),
+            Change::Transferred {
+                transfer,
+                previous,
+                admins_removed,
+                target_after,
+                ..
+            } => format!(
+                "transferred from {} to {} (offer {}); {} administrators removed; showing {}",
+                previous.describe(),
+                transfer.to.describe(),
+                transfer.id,
+                admins_removed.len(),
+                site_text(target_after.as_ref())
+            ),
+            Change::RecoveryStarted { recovery } => format!(
+                "recovery started for {}, ready at {}",
+                recovery.new_owner.describe(),
+                recovery.ready_at
+            ),
+            Change::RecoveryCancelled { .. } => "recovery cancelled".to_owned(),
+            Change::Recovered {
+                recovery, previous, ..
+            } => format!(
+                "recovered from {} by {}",
+                previous.describe(),
+                recovery.new_owner.describe()
+            ),
+            Change::ChildCreated { child, .. } => format!("created {child}"),
+            Change::ChildRemoved { child } => format!("removed {child}"),
+            Change::ChildReleased { child } => format!("released {child}"),
+            Change::Created { mode, owner, .. } => {
+                format!("created as {mode} name of {}", owner.describe())
+            }
+            Change::ManagerSet { manager } => manager.map_or_else(
+                || "manager removed".to_owned(),
+                |key| format!("manager set to {key}"),
+            ),
+            Change::Removed => "removed by the name above".to_owned(),
+            Change::Released { owner } => {
+                format!("released, now independent and owned by {}", owner.describe())
+            }
+            Change::Followed { owner, .. } => format!(
+                "went along with the name above to {}",
+                owner.describe()
+            ),
+        }
+    }
+}

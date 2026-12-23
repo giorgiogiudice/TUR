@@ -1,0 +1,1018 @@
+// SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+
+//! The names, and what every operation does to them.
+//!
+//! [`State::apply`] is a pure function of the state, the operation and the
+//! time and height of the block. It reads no clock, cannot panic on any input
+//! and changes nothing if it refuses. So whoever applies the same blocks has
+//! the same state and the same [`State::hash`].
+//!
+//! # Who may do what
+//!
+//! | Operation | Signed by |
+//! |---|---|
+//! | `register` | the new owner |
+//! | `set-target` | the owner, an administrator with `target`, the manager of a delegated name |
+//! | `set-admin`, `remove-admin`, `set-recovery` | the owner |
+//! | `transfer-start`, `transfer-cancel` | the owner |
+//! | `transfer-accept`, `transfer-decline` | the recipient |
+//! | `recovery-start`, `recovery-finish` | the recovery keys |
+//! | `recovery-cancel` | the owner |
+//! | `subname-create` | the owner, an administrator with `subnames` |
+//! | `subname-remove`, `subname-release` | the owner |
+//!
+//! A signature by any other key makes the operation invalid, also if enough
+//! of the right ones are there.
+//!
+//! # Time
+//!
+//! All times are the time of the block that holds the operation. Every limit
+//! includes its last moment: an operation with `valid_until` 1000 is valid at
+//! 1000 and not at 1001. A recovery can be finished from `ready_at` on.
+//!
+//! # A pending transfer
+//!
+//! While a name is offered, everything is refused but the answer of the
+//! recipient, the cancellation, and a recovery. This holds for the delegated
+//! names below as well, because they are part of what is offered. An offer
+//! that is out of time counts as absent; the next operation on the name
+//! removes it and says so in the history. The version does not change by
+//! that, so an operation that was refused because of the offer can become valid
+//! afterwards, until its own time is over.
+//!
+//! # Names that were removed
+//!
+//! A delegated name that is removed is remembered. If the name is created
+//! again, its epoch and version go on from where they were, and so does its
+//! history. Otherwise what was signed for the old one would be valid for the
+//! new one.
+//!
+//! # The state hash
+//!
+//! SHA-256 over, in the encoding of [`crate::ids`]: the text
+//! `tur-names/state/1` and a zero byte; the ledger; the number of names, and
+//! for each, **in the order of the bytes of its identifier**, the identifier
+//! and [`NameRecord::digest`]; the same for the removed names; the number of
+//! keys that registered something on the last day with a registration, and for
+//! each, in the order of the keys, the key, the day and the count.
+
+use std::collections::BTreeMap;
+use std::mem;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tur_network::SiteId;
+
+use crate::block::Genesis;
+use crate::codes::{NamesCode, NamesError};
+use crate::ids::{Hasher, LedgerId, NameId, OpId, StateHash};
+use crate::name::Name;
+use crate::op::{Action, Operation, Permission, SubnameMode, TargetChoice, VerifiedOperation};
+use crate::owner::{OwnerKey, OwnerSpec};
+use crate::record::{
+    Admin, Change, HistoryEntry, Mode, NameRecord, PendingRecovery, Transfer,
+};
+
+/// The most administrators of one name.
+pub const MAX_ADMINS: usize = 16;
+
+/// One day of the ledger, in milliseconds.
+pub const DAY_MS: u64 = 86_400_000;
+
+/// What the genesis document says about names.
+#[derive(Debug, PartialEq, Eq)]
+struct Rules {
+    ledger: LedgerId,
+    open_suffixes: Vec<String>,
+    max_registrations: u32,
+    min_recovery_delay_ms: u64,
+}
+
+/// A record and its hash.
+#[derive(Debug, PartialEq, Eq)]
+struct Kept {
+    record: NameRecord,
+    digest: [u8; 32],
+}
+
+impl Kept {
+    fn new(record: NameRecord) -> Arc<Kept> {
+        let digest = record.digest();
+        Arc::new(Kept { record, digest })
+    }
+}
+
+/// How many names a key registered on a day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registrations {
+    /// The key that signed them.
+    pub key: OwnerKey,
+    /// The day, counted from 1 January 1970.
+    pub day: u64,
+    /// How many.
+    pub count: u32,
+}
+
+/// What an operation did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// The operation.
+    pub operation: OpId,
+    /// The name it was for.
+    pub name: Name,
+    /// Every record it changed, the name's own first.
+    pub changed: Vec<NameId>,
+}
+
+/// Whether an operation is valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// It can be applied now.
+    Valid,
+    /// It cannot be applied now, but may be later as it is.
+    NotYet(NamesError),
+    /// It can never be applied.
+    Never(NamesError),
+}
+
+/// All names of a ledger after some block.
+///
+/// A copy is cheap: the records are shared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    rules: Arc<Rules>,
+    records: BTreeMap<NameId, Arc<Kept>>,
+    removed: BTreeMap<NameId, Arc<Kept>>,
+    registrations: BTreeMap<OwnerKey, Registrations>,
+}
+
+/// The changes of one operation, computed before any of them is made.
+#[derive(Default)]
+struct Plan {
+    keep: Vec<NameRecord>,
+    remove: Option<NameRecord>,
+    registered: bool,
+}
+
+/// What every history entry of one operation has in common.
+struct Step<'a> {
+    operation: OpId,
+    signers: &'a [OwnerKey],
+    at: u64,
+    height: u64,
+}
+
+fn refuse<T>(code: NamesCode, detail: impl Into<String>) -> Result<T, NamesError> {
+    Err(NamesError::new(code, detail))
+}
+
+fn raised(counter: u64) -> Result<u64, NamesError> {
+    match counter.checked_add(1) {
+        Some(next) => Ok(next),
+        None => refuse(NamesCode::CounterExhausted, "the counter is at its end"),
+    }
+}
+
+impl Step<'_> {
+    fn write(&self, record: &mut NameRecord, change: Change) {
+        record.history.push(HistoryEntry {
+            at: self.at,
+            height: self.height,
+            operation: self.operation,
+            signers: self.signers.to_vec(),
+            epoch: record.epoch,
+            version: record.version,
+            change,
+        });
+    }
+
+    /// Raises the version and writes the change into the history.
+    fn change(&self, record: &mut NameRecord, change: Change) -> Result<(), NamesError> {
+        record.version = raised(record.version)?;
+        self.write(record, change);
+        Ok(())
+    }
+
+    /// Whether the owner signed, or else one administrator with a permission.
+    fn owner_or_admin(
+        &self,
+        record: &NameRecord,
+        permission: Permission,
+    ) -> Result<(), NamesError> {
+        let Err(refusal) = record.owner.authorises(self.signers) else {
+            return Ok(());
+        };
+        let [signer] = self.signers else {
+            return Err(refusal);
+        };
+        let Some(admin) = record.admin(signer) else {
+            return Err(refusal);
+        };
+        if !admin.permissions.contains(&permission) {
+            return refuse(
+                NamesCode::PermissionMissing,
+                format!("{signer} lacks the permission {permission}"),
+            );
+        }
+        if self.at > admin.until {
+            return refuse(
+                NamesCode::AdminExpired,
+                format!("{signer} was appointed until {}", admin.until),
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether the owner signed. An administrator is told that this is not
+    /// for administrators.
+    fn owner_only(&self, record: &NameRecord) -> Result<(), NamesError> {
+        let Err(refusal) = record.owner.authorises(self.signers) else {
+            return Ok(());
+        };
+        if let [signer] = self.signers
+            && record.admin(signer).is_some()
+            && refusal.code == NamesCode::NotAuthorised
+        {
+            return refuse(NamesCode::PermissionMissing, "this is for the owner only");
+        }
+        Err(refusal)
+    }
+}
+
+/// Refuses while the name is offered to somebody.
+fn not_offered(record: &NameRecord) -> Result<(), NamesError> {
+    match &record.pending_transfer {
+        Some(transfer) => refuse(
+            NamesCode::TransferPending,
+            format!("transfer {} waits for an answer", transfer.id),
+        ),
+        None => Ok(()),
+    }
+}
+
+/// Refuses while a recovery is pending.
+fn not_recovering(record: &NameRecord) -> Result<(), NamesError> {
+    match &record.pending_recovery {
+        Some(recovery) => refuse(
+            NamesCode::RecoveryPending,
+            format!("a recovery is ready at {}", recovery.ready_at),
+        ),
+        None => Ok(()),
+    }
+}
+
+/// The offer an answer is about. `overdue` is the one that ran out of time.
+fn offer(
+    record: &NameRecord,
+    overdue: Option<&Transfer>,
+    id: &OpId,
+) -> Result<Transfer, NamesError> {
+    if let Some(late) = overdue
+        && late.id == *id
+    {
+        return refuse(
+            NamesCode::TransferExpired,
+            format!("it was to be accepted until {}", late.expires_at),
+        );
+    }
+    match &record.pending_transfer {
+        Some(transfer) if transfer.id == *id => Ok(transfer.clone()),
+        _ => refuse(NamesCode::TransferNone, format!("{id} is not pending")),
+    }
+}
+
+impl State {
+    /// A ledger without names.
+    pub fn new(genesis: &Genesis) -> State {
+        State {
+            rules: Arc::new(Rules {
+                ledger: genesis.ledger(),
+                open_suffixes: genesis.body().open_suffixes.clone(),
+                max_registrations: genesis.body().max_registrations_per_key_per_day,
+                min_recovery_delay_ms: genesis.body().min_recovery_delay_ms,
+            }),
+            records: BTreeMap::new(),
+            removed: BTreeMap::new(),
+            registrations: BTreeMap::new(),
+        }
+    }
+
+    /// The state with these records, as [`State::records`],
+    /// [`State::removed`] and [`State::registrations`] gave them.
+    ///
+    /// # Errors
+    ///
+    /// [`NamesCode::StateInvalid`] if a record is there twice or has the
+    /// identifier of another name. The caller compares the hash.
+    pub fn restore(
+        genesis: &Genesis,
+        records: Vec<NameRecord>,
+        removed: Vec<NameRecord>,
+        registrations: Vec<Registrations>,
+    ) -> Result<State, NamesError> {
+        let mut state = State::new(genesis);
+        for (list, map) in [
+            (records, &mut state.records),
+            (removed, &mut state.removed),
+        ] {
+            for record in list {
+                let id = record.id;
+                if record.name.id(&state.rules.ledger) != id {
+                    return refuse(
+                        NamesCode::StateInvalid,
+                        format!("{} has a wrong identifier", record.name),
+                    );
+                }
+                if map.insert(id, Kept::new(record)).is_some() {
+                    return refuse(NamesCode::StateInvalid, format!("{id} is there twice"));
+                }
+            }
+        }
+        for one in registrations {
+            if state.registrations.insert(one.key, one).is_some() {
+                return refuse(NamesCode::StateInvalid, "a count is there twice");
+            }
+        }
+        Ok(state)
+    }
+
+    /// The ledger.
+    pub fn ledger(&self) -> LedgerId {
+        self.rules.ledger
+    }
+
+    /// The record of a name that exists.
+    pub fn record(&self, name: &Name) -> Option<&NameRecord> {
+        self.record_by_id(&name.id(&self.rules.ledger))
+    }
+
+    /// The record with this identifier, if the name exists.
+    pub fn record_by_id(&self, id: &NameId) -> Option<&NameRecord> {
+        self.records.get(id).map(|kept| &kept.record)
+    }
+
+    /// What happened to a name, oldest first. Also for a name that was removed.
+    pub fn history(&self, name: &Name) -> Option<&[HistoryEntry]> {
+        let id = name.id(&self.rules.ledger);
+        self.records
+            .get(&id)
+            .or_else(|| self.removed.get(&id))
+            .map(|kept| kept.record.history.as_slice())
+    }
+
+    /// The height of the block that applied an operation to a name.
+    pub fn applied_at(&self, name: &Name, operation: &OpId) -> Option<u64> {
+        self.history(name)?
+            .iter()
+            .find(|entry| entry.operation == *operation)
+            .map(|entry| entry.height)
+    }
+
+    /// The names that exist, in the order of their identifiers.
+    pub fn records(&self) -> impl Iterator<Item = &NameRecord> {
+        self.records.values().map(|kept| &kept.record)
+    }
+
+    /// The names that were removed, in the order of their identifiers.
+    pub fn removed(&self) -> impl Iterator<Item = &NameRecord> {
+        self.removed.values().map(|kept| &kept.record)
+    }
+
+    /// The registrations that still count, in the order of the keys.
+    pub fn registrations(&self) -> impl Iterator<Item = &Registrations> {
+        self.registrations.values()
+    }
+
+    /// The hash of the whole state. The documentation of this module defines
+    /// it.
+    pub fn hash(&self) -> StateHash {
+        let mut hasher = Hasher::new("tur-names/state/1");
+        hasher.fixed(self.rules.ledger.as_bytes());
+        for map in [&self.records, &self.removed] {
+            hasher.length(map.len());
+            for (id, kept) in map {
+                hasher.fixed(id.as_bytes());
+                hasher.fixed(&kept.digest);
+            }
+        }
+        hasher.length(self.registrations.len());
+        for (key, one) in &self.registrations {
+            hasher.fixed(key.as_bytes());
+            hasher.number(one.day);
+            hasher.number(u64::from(one.count));
+        }
+        StateHash::from_bytes(hasher.finish())
+    }
+
+    /// Whether an operation could be applied at a time.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`State::apply`].
+    pub fn check(&self, operation: &VerifiedOperation, at: u64) -> Result<(), NamesError> {
+        self.plan(operation, at, 0).map(|_| ())
+    }
+
+    /// As [`State::check`], and whether a refusal is for good.
+    ///
+    /// "For good" is true as long as `at` is not later than the block that
+    /// would hold the operation.
+    pub fn judge(&self, operation: &VerifiedOperation, at: u64) -> Verdict {
+        match self.check(operation, at) {
+            Ok(()) => Verdict::Valid,
+            Err(error) if error.code.may_pass() => Verdict::NotYet(error),
+            Err(error) => Verdict::Never(error),
+        }
+    }
+
+    /// Applies an operation as part of the block with this time and height.
+    ///
+    /// # Errors
+    ///
+    /// The code says which rule it breaks; nothing has changed then.
+    pub fn apply(
+        &mut self,
+        operation: &VerifiedOperation,
+        at: u64,
+        height: u64,
+    ) -> Result<Applied, NamesError> {
+        let plan = self.plan(operation, at, height)?;
+        let mut changed: Vec<NameId> = Vec::new();
+        for record in plan.keep {
+            changed.push(record.id);
+            self.removed.remove(&record.id);
+            self.records.insert(record.id, Kept::new(record));
+        }
+        if let Some(record) = plan.remove {
+            changed.push(record.id);
+            self.records.remove(&record.id);
+            self.removed.insert(record.id, Kept::new(record));
+        }
+        if plan.registered {
+            let day = at / DAY_MS;
+            self.registrations.retain(|_, one| one.day == day);
+            for &key in operation.signers() {
+                let one = self
+                    .registrations
+                    .entry(key)
+                    .or_insert(Registrations { key, day, count: 0 });
+                one.count = one.count.saturating_add(1);
+            }
+        }
+        Ok(Applied {
+            operation: operation.id(),
+            name: operation.operation().name.clone(),
+            changed,
+        })
+    }
+
+    /// The record an operation is for, if the operation was made for the
+    /// epoch and version it has.
+    fn position(&self, operation: &Operation) -> Result<&NameRecord, NamesError> {
+        let id = operation.name.id(&self.rules.ledger);
+        let Some(kept) = self.records.get(&id) else {
+            if let Some(old) = self.removed.get(&id)
+                && operation.epoch <= old.record.epoch
+            {
+                return refuse(
+                    NamesCode::OpWrongEpoch,
+                    format!("{} was removed", operation.name),
+                );
+            }
+            return refuse(
+                NamesCode::NameUnknown,
+                format!("{} is not registered", operation.name),
+            );
+        };
+        let record = &kept.record;
+        let ahead = |what: &str, made_for: u64, current: u64| {
+            refuse(
+                NamesCode::OpAhead,
+                format!("made for {what} {made_for}, and it is {current}"),
+            )
+        };
+        if operation.epoch < record.epoch {
+            return refuse(
+                NamesCode::OpWrongEpoch,
+                format!(
+                    "made for epoch {}, and it is {}",
+                    operation.epoch, record.epoch
+                ),
+            );
+        }
+        if operation.epoch > record.epoch {
+            return ahead("epoch", operation.epoch, record.epoch);
+        }
+        if operation.version < record.version {
+            return refuse(
+                NamesCode::OpWrongVersion,
+                format!(
+                    "made for version {}, and it is {}",
+                    operation.version, record.version
+                ),
+            );
+        }
+        if operation.version > record.version {
+            return ahead("version", operation.version, record.version);
+        }
+        Ok(record)
+    }
+
+    fn plan(
+        &self,
+        verified: &VerifiedOperation,
+        at: u64,
+        height: u64,
+    ) -> Result<Plan, NamesError> {
+        let operation = verified.operation();
+        if operation.ledger != self.rules.ledger {
+            return refuse(
+                NamesCode::OpWrongLedger,
+                format!("it is for ledger {}", operation.ledger),
+            );
+        }
+        if at > operation.valid_until {
+            return refuse(
+                NamesCode::OpExpired,
+                format!("valid until {}, and it is {at}", operation.valid_until),
+            );
+        }
+        let step = Step {
+            operation: verified.id(),
+            signers: verified.signers(),
+            at,
+            height,
+        };
+        if let Action::Register { owner, target } = &operation.action {
+            return self.plan_registration(operation, &step, owner, target.as_ref());
+        }
+
+        let mut record = self.position(operation)?.clone();
+        let mut plan = Plan::default();
+        let overdue = record
+            .pending_transfer
+            .take_if(|transfer| at > transfer.expires_at);
+        if let Some(late) = &overdue {
+            step.write(&mut record, Change::TransferExpired { transfer: late.id });
+        }
+        if record.mode == Mode::Delegated && !matches!(operation.action, Action::SetTarget { .. })
+        {
+            return refuse(
+                NamesCode::DelegatedOnly,
+                format!("{} belongs to the name above it", record.name),
+            );
+        }
+
+        match &operation.action {
+            // Handled above. The name exists, so it is taken.
+            Action::Register { .. } => {
+                return refuse(NamesCode::NameTaken, format!("{} is taken", record.name));
+            }
+            Action::SetTarget { target } => {
+                self.may_set_target(&record, &step)?;
+                let before = mem::replace(&mut record.target, *target);
+                let after = *target;
+                step.change(&mut record, Change::TargetSet { before, after })?;
+            }
+            Action::SetAdmin {
+                key,
+                permissions,
+                until,
+            } => {
+                step.owner_only(&record)?;
+                not_offered(&record)?;
+                let admin = Admin {
+                    key: *key,
+                    permissions: permissions.clone(),
+                    until: *until,
+                };
+                appoint(&mut record, &admin, at)?;
+                step.change(&mut record, Change::AdminSet { admin })?;
+            }
+            Action::RemoveAdmin { key } => {
+                step.owner_only(&record)?;
+                not_offered(&record)?;
+                if record.admin(key).is_none() {
+                    return refuse(NamesCode::AdminUnknown, format!("{key} is not one"));
+                }
+                record.admins.retain(|admin| admin.key != *key);
+                step.change(&mut record, Change::AdminRemoved { key: *key })?;
+            }
+            Action::SetRecovery { recovery } => {
+                step.owner_only(&record)?;
+                not_offered(&record)?;
+                not_recovering(&record)?;
+                let least = self.rules.min_recovery_delay_ms;
+                if let Some(chosen) = recovery
+                    && chosen.delay_ms < least
+                {
+                    return refuse(
+                        NamesCode::RecoveryDelayTooShort,
+                        format!("{} ms, the least is {least} ms", chosen.delay_ms),
+                    );
+                }
+                record.recovery = recovery.clone();
+                let recovery = recovery.clone();
+                step.change(&mut record, Change::RecoverySet { recovery })?;
+            }
+            Action::TransferStart {
+                to,
+                keep_target,
+                expires_at,
+                note_hash,
+            } => {
+                step.owner_only(&record)?;
+                not_offered(&record)?;
+                not_recovering(&record)?;
+                if *to == record.owner {
+                    return refuse(NamesCode::TransferInvalid, "the recipient is the owner");
+                }
+                if *expires_at <= at {
+                    return refuse(
+                        NamesCode::TransferInvalid,
+                        format!("it ends at {expires_at}, and it is {at}"),
+                    );
+                }
+                let transfer = Transfer {
+                    id: step.operation,
+                    to: to.clone(),
+                    keep_target: *keep_target,
+                    expires_at: *expires_at,
+                    note_hash: *note_hash,
+                    started_at: at,
+                };
+                record.pending_transfer = Some(transfer.clone());
+                step.change(&mut record, Change::TransferStarted { transfer })?;
+            }
+            Action::TransferAccept { transfer, target } => {
+                let transfer = offer(&record, overdue.as_ref(), transfer)?;
+                transfer.to.authorises(step.signers)?;
+                if record.pending_recovery.is_some() {
+                    return refuse(
+                        NamesCode::TransferDuringRecovery,
+                        "a recovery of the name is pending",
+                    );
+                }
+                let before = record.target;
+                let after = match target {
+                    TargetChoice::Keep if !transfer.keep_target && before.is_some() => {
+                        return refuse(
+                            NamesCode::TransferTargetExcluded,
+                            "the owner excluded the target",
+                        );
+                    }
+                    TargetChoice::Keep => before,
+                    TargetChoice::Clear => None,
+                    TargetChoice::Set(site) => Some(*site),
+                };
+                let previous = mem::replace(&mut record.owner, transfer.to.clone());
+                plan.keep = self.followers(&record, &step)?;
+                record.epoch = raised(record.epoch)?;
+                record.pending_transfer = None;
+                record.target = after;
+                let change = Change::Transferred {
+                    transfer,
+                    previous,
+                    admins_removed: mem::take(&mut record.admins),
+                    recovery_removed: record.recovery.take(),
+                    target_before: before,
+                    target_after: after,
+                };
+                step.change(&mut record, change)?;
+            }
+            Action::TransferCancel { transfer } => {
+                step.owner_only(&record)?;
+                let transfer = offer(&record, overdue.as_ref(), transfer)?.id;
+                record.pending_transfer = None;
+                step.change(&mut record, Change::TransferCancelled { transfer })?;
+            }
+            Action::TransferDecline { transfer } => {
+                let transfer = offer(&record, overdue.as_ref(), transfer)?;
+                transfer.to.authorises(step.signers)?;
+                record.pending_transfer = None;
+                let transfer = transfer.id;
+                step.change(&mut record, Change::TransferDeclined { transfer })?;
+            }
+            Action::RecoveryStart { new_owner } => {
+                let Some(recovery) = &record.recovery else {
+                    return refuse(NamesCode::RecoveryNotConfigured, "there are no keys for it");
+                };
+                recovery.by.authorises(step.signers)?;
+                not_recovering(&record)?;
+                let pending = PendingRecovery {
+                    id: step.operation,
+                    new_owner: new_owner.clone(),
+                    ready_at: at.saturating_add(recovery.delay_ms),
+                    started_at: at,
+                };
+                record.pending_recovery = Some(pending.clone());
+                step.change(&mut record, Change::RecoveryStarted { recovery: pending })?;
+            }
+            Action::RecoveryCancel => {
+                step.owner_only(&record)?;
+                let Some(pending) = record.pending_recovery.take() else {
+                    return refuse(NamesCode::RecoveryNotPending, "there is none to cancel");
+                };
+                let recovery = pending.id;
+                step.change(&mut record, Change::RecoveryCancelled { recovery })?;
+            }
+            Action::RecoveryFinish => {
+                let Some(keys) = record.recovery.take() else {
+                    return refuse(NamesCode::RecoveryNotConfigured, "there are no keys for it");
+                };
+                keys.by.authorises(step.signers)?;
+                let Some(recovery) = record.pending_recovery.take() else {
+                    return refuse(NamesCode::RecoveryNotPending, "there is none to finish");
+                };
+                if at < recovery.ready_at {
+                    return refuse(
+                        NamesCode::RecoveryTooEarly,
+                        format!("ready at {}, and it is {at}", recovery.ready_at),
+                    );
+                }
+                let previous = mem::replace(&mut record.owner, recovery.new_owner.clone());
+                plan.keep = self.followers(&record, &step)?;
+                record.epoch = raised(record.epoch)?;
+                let change = Change::Recovered {
+                    recovery,
+                    previous,
+                    admins_removed: mem::take(&mut record.admins),
+                    transfer_removed: record.pending_transfer.take().map(|offer| offer.id),
+                };
+                step.change(&mut record, change)?;
+            }
+            Action::SubnameCreate { child, mode } => {
+                step.owner_or_admin(&record, Permission::Subnames)?;
+                not_offered(&record)?;
+                plan.keep.push(self.created(&record, &step, child, mode)?);
+                let (child, mode) = (child.clone(), mode.clone());
+                step.change(&mut record, Change::ChildCreated { child, mode })?;
+            }
+            Action::SubnameRemove { child } => {
+                step.owner_only(&record)?;
+                not_offered(&record)?;
+                let mut below = self.delegated(&record, child)?.clone();
+                step.change(&mut below, Change::Removed)?;
+                plan.remove = Some(below);
+                let child = child.clone();
+                step.change(&mut record, Change::ChildRemoved { child })?;
+            }
+            Action::SubnameRelease { child } => {
+                step.owner_only(&record)?;
+                not_offered(&record)?;
+                let mut below = self.delegated(&record, child)?.clone();
+                below.mode = Mode::Independent;
+                below.manager = None;
+                below.epoch = raised(below.epoch)?;
+                let owner = below.owner.clone();
+                step.change(&mut below, Change::Released { owner })?;
+                plan.keep.push(below);
+                let child = child.clone();
+                step.change(&mut record, Change::ChildReleased { child })?;
+            }
+        }
+        plan.keep.insert(0, record);
+        Ok(plan)
+    }
+
+    fn plan_registration(
+        &self,
+        operation: &Operation,
+        step: &Step<'_>,
+        owner: &OwnerSpec,
+        target: Option<&SiteId>,
+    ) -> Result<Plan, NamesError> {
+        let name = &operation.name;
+        if operation.epoch != 0 || operation.version != 0 {
+            return refuse(
+                NamesCode::OpMalformed,
+                "a registration is for epoch 0 and version 0",
+            );
+        }
+        let suffix = name.after_first_label();
+        if !self.rules.open_suffixes.iter().any(|open| open == suffix) {
+            return refuse(
+                NamesCode::SuffixClosed,
+                format!("{name} is not directly under an open suffix"),
+            );
+        }
+        let id = name.id(&self.rules.ledger);
+        if self.records.contains_key(&id) {
+            return refuse(NamesCode::NameTaken, format!("{name} is taken"));
+        }
+        owner.authorises(step.signers)?;
+        let day = step.at / DAY_MS;
+        let full = |key: &&OwnerKey| {
+            self.registrations
+                .get(*key)
+                .is_some_and(|one| one.day == day && one.count >= self.rules.max_registrations)
+        };
+        if let Some(key) = step.signers.iter().find(full) {
+            return refuse(
+                NamesCode::RegistrationLimit,
+                format!("{key} registered {} today", self.rules.max_registrations),
+            );
+        }
+        let mut record = NameRecord {
+            id,
+            name: name.clone(),
+            owner: owner.clone(),
+            epoch: 1,
+            version: 0,
+            target: target.copied(),
+            admins: Vec::new(),
+            recovery: None,
+            pending_transfer: None,
+            pending_recovery: None,
+            parent: None,
+            mode: Mode::TopLevel,
+            manager: None,
+            created_at: step.at,
+            history: Vec::new(),
+        };
+        let change = Change::Registered {
+            owner: owner.clone(),
+            target: target.copied(),
+        };
+        step.change(&mut record, change)?;
+        Ok(Plan {
+            keep: vec![record],
+            remove: None,
+            registered: true,
+        })
+    }
+
+    fn may_set_target(&self, record: &NameRecord, step: &Step<'_>) -> Result<(), NamesError> {
+        if record.mode != Mode::Delegated {
+            step.owner_or_admin(record, Permission::Target)?;
+            return not_offered(record);
+        }
+        if let Err(refusal) = record.owner.authorises(step.signers) {
+            let by_manager =
+                matches!((step.signers, &record.manager), ([signer], Some(key)) if signer == key);
+            if !by_manager {
+                return Err(refusal);
+            }
+        }
+        // It is part of the name above, and so part of what is offered.
+        let above = record.parent.and_then(|id| self.records.get(&id));
+        if let Some(above) = above
+            && let Some(transfer) = above.record.open_transfer(step.at)
+        {
+            return refuse(
+                NamesCode::TransferPending,
+                format!("transfer {} of the name above is pending", transfer.id),
+            );
+        }
+        Ok(())
+    }
+
+    /// The delegated names below a name that has a new owner, changed so that
+    /// they follow it.
+    ///
+    /// Their epoch and version rise, so that nothing the old owner or manager
+    /// signed for them is valid any more, even if the old owner gets the name
+    /// back one day.
+    fn followers(
+        &self,
+        above: &NameRecord,
+        step: &Step<'_>,
+    ) -> Result<Vec<NameRecord>, NamesError> {
+        let mut changed: Vec<NameRecord> = Vec::new();
+        for kept in self.records.values() {
+            if kept.record.mode != Mode::Delegated || kept.record.parent != Some(above.id) {
+                continue;
+            }
+            let mut below = kept.record.clone();
+            let previous = mem::replace(&mut below.owner, above.owner.clone());
+            below.epoch = raised(below.epoch)?;
+            let change = Change::Followed {
+                previous,
+                owner: above.owner.clone(),
+                manager_removed: below.manager.take(),
+            };
+            step.change(&mut below, change)?;
+            changed.push(below);
+        }
+        Ok(changed)
+    }
+
+    /// The delegated name one label below another.
+    fn delegated(&self, above: &NameRecord, child: &Name) -> Result<&NameRecord, NamesError> {
+        if !child.is_child_of(&above.name) {
+            return refuse(
+                NamesCode::ChildInvalid,
+                format!("{child} is not directly below {}", above.name),
+            );
+        }
+        let Some(below) = self.record(child) else {
+            return refuse(NamesCode::NameUnknown, format!("{child} does not exist"));
+        };
+        if below.mode != Mode::Delegated {
+            return refuse(
+                NamesCode::ChildIndependent,
+                format!("{child} has an owner of its own"),
+            );
+        }
+        Ok(below)
+    }
+
+    /// The record of a name that `subname-create` creates, or whose manager it
+    /// replaces.
+    fn created(
+        &self,
+        above: &NameRecord,
+        step: &Step<'_>,
+        child: &Name,
+        mode: &SubnameMode,
+    ) -> Result<NameRecord, NamesError> {
+        if !child.is_child_of(&above.name) {
+            return refuse(
+                NamesCode::ChildInvalid,
+                format!("{child} is not directly below {}", above.name),
+            );
+        }
+        if let Some(existing) = self.record(child) {
+            let by_owner = above.owner.authorises(step.signers).is_ok();
+            if let SubnameMode::Delegated { manager } = mode
+                && existing.mode == Mode::Delegated
+                && by_owner
+            {
+                let mut below = existing.clone();
+                below.manager = *manager;
+                step.change(&mut below, Change::ManagerSet { manager: *manager })?;
+                return Ok(below);
+            }
+            return refuse(NamesCode::ChildExists, format!("{child} exists"));
+        }
+        let id = child.id(&self.rules.ledger);
+        // A name that was there before goes on with its counters.
+        let (epoch, version, history) = match self.removed.get(&id) {
+            Some(old) => (
+                raised(old.record.epoch)?,
+                old.record.version,
+                old.record.history.clone(),
+            ),
+            None => (1, 0, Vec::new()),
+        };
+        let (mode, owner, manager) = match mode {
+            SubnameMode::Delegated { manager } => (Mode::Delegated, above.owner.clone(), *manager),
+            SubnameMode::Independent { owner } => (Mode::Independent, owner.clone(), None),
+        };
+        let mut record = NameRecord {
+            id,
+            name: child.clone(),
+            owner: owner.clone(),
+            epoch,
+            version,
+            target: None,
+            admins: Vec::new(),
+            recovery: None,
+            pending_transfer: None,
+            pending_recovery: None,
+            parent: Some(above.id),
+            mode,
+            manager,
+            created_at: step.at,
+            history,
+        };
+        let change = Change::Created {
+            mode,
+            owner,
+            manager,
+        };
+        step.change(&mut record, change)?;
+        Ok(record)
+    }
+}
+
+/// Puts an administrator into the list, in place of an older appointment.
+fn appoint(record: &mut NameRecord, admin: &Admin, at: u64) -> Result<(), NamesError> {
+    if admin.permissions.is_empty() || !admin.permissions.is_sorted_by(|one, next| one < next) {
+        return refuse(
+            NamesCode::AdminInvalid,
+            "the permissions are empty or not in order",
+        );
+    }
+    if admin.until <= at {
+        return refuse(
+            NamesCode::AdminInvalid,
+            format!("until {}, and it is {at}", admin.until),
+        );
+    }
+    match record
+        .admins
+        .binary_search_by(|other| other.key.cmp(&admin.key))
+    {
+        Ok(place) => record.admins[place] = admin.clone(),
+        Err(_) if record.admins.len() >= MAX_ADMINS => {
+            return refuse(NamesCode::AdminInvalid, "there are sixteen already");
+        }
+        Err(place) => record.admins.insert(place, admin.clone()),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
