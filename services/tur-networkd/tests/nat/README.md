@@ -71,7 +71,7 @@ is on; without it P10 and P10b are left out.
 | File | |
 |---|---|
 | `run.py` | builds the network, runs the phases, writes the results |
-| `rehearsal.py` | a part of `run.py --self-test`: P10 with invented programs and an invented clock, once without a fault and once with each of six faults. It tests the harness and is no evidence about TUR. |
+| `rehearsal.py` | a part of `run.py --self-test`: P10 with invented programs and an invented clock, once without a fault and once with each of eight faults. It tests the harness and is no evidence about TUR. |
 | `relay.rs` | the relay, `tur-test-relay`, built only with the feature `nat-test` |
 
 The daemon is built without any feature, so it is the program people get. The
@@ -228,6 +228,42 @@ removed, and the run counts as a harness error.
 clocks that disagree, since all share one; a witness that lies; more than four
 witnesses; or a ledger that is older than some minutes.
 
+### The first run: 51263296689
+
+Commit `05d20af`, 2026-12-23, Linux 7.0.0-1018-aws, with the delay of 20 ms.
+**P10 broke off in step 0 because of a mistake in the harness. Nothing was
+learned about the hypothesis**, neither for it nor against it. All other phases,
+P10b included, ran, and every assertion in them held.
+
+- **Why it stopped.** Step 0 asks each daemon for its role and looked for the
+  answers of n1, n2 and n3. P3 replaces n1 and n2 twice, and the new ones are
+  called n1-3 and n2-3. All seven daemons had the right role.
+- **What the run said wrongly.** Its summary calls the result "against the
+  hypothesis". Three checks of step 11 had failed because there was nothing to
+  look at: no owner had been told, no page served and no key made. The four
+  `false` in `kill_criteria_met` meant as little for the first three.
+- **What can be seen of the ledger** in the two seconds it ran: the four
+  witnesses were connected with each other and with the three followers. No
+  witness was silent. All seven had the standing `current`, at height 0, because
+  a ledger without operations makes no blocks. Each witness exchanged about
+  78 kB with the followers and sent about 100 kB to the others. No packet of the
+  ledger had another address at its end, and P8 held with the witnesses there.
+
+Changed since then, and **not yet run**:
+
+- A place (n1) and the name of the daemon that is there (n1-3) are two things.
+  Step 8 had the same mistake and would have ended the next run.
+- What the harness has to bring about itself is not an assertion about TUR any
+  more. If it fails (roles, a witness that was to be killed, the block in r3),
+  the phase is a `harness error`.
+- A check of step 11 that has nothing to look at is **not judged**: `held` is
+  `null`. A kill criterion is `true` only if something was found, `false` only if
+  something was looked at, and otherwise `not judged`, which also replaces the
+  `not known` above. If the story comes to its end and something is not judged,
+  that is a `harness error` too.
+- The invented daemons of `rehearsal.py` have the names that real ones have after
+  P3. With them the self-test finds both mistakes in the harness of that run.
+
 ## Reading the results
 
 `run/summary.md` is the table; `run/results.json` has everything. It is written
@@ -239,6 +275,12 @@ again after every step, so it is there even if the run is cut off.
 | `assertion failed` | It ran, and something else was measured. **This is a result**, see `assertions`. |
 | `harness error` | The experiment itself broke. It says nothing about the daemon. |
 | `not run` | `status` says why. |
+
+The run is red in each of the last three cases. The verdict and the exit code
+say which it is: 1, an assertion failed, a result against the hypothesis; 2, the
+harness broke, no result; 3, a phase did not run. If the harness broke and an
+assertion failed as well, it is 2, and the verdict names both. A phase that
+stopped at a failed assertion has the `status` `broke off`.
 
 - `measurements` has the numbers. In P3, `outcomes` has one entry for each time,
   and `kill_criterion_met` is true if none was direct.

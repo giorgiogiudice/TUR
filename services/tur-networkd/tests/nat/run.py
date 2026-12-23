@@ -209,6 +209,10 @@ class NotRun(Exception):
     """A phase that has nothing to work on."""
 
 
+class BrokeOff(NotRun):
+    """A phase that ended early because something that was expected was not so."""
+
+
 # ----- Running programs ----------------------------------------------------
 
 TICKET = re.compile(r"tur-pair:[^\s\"',]+")
@@ -656,7 +660,10 @@ class Node(Program):
     settings = (("enabled", "true"), ("listen", "true"), ("relays", RELAY_URL))
 
     def __init__(self, lab: Lab, number: int, life: int = 1):
-        self.name = f"{self.kind}{number}" if life == 1 else f"{self.kind}{number}-{life}"
+        # Where it is: the same for every node that is ever there. The name is not:
+        # after P3 the node at n1 is called n1-3.
+        self.place = f"{self.kind}{number}"
+        self.name = self.place if life == 1 else f"{self.place}-{life}"
         home = lab.work / self.name
         home.mkdir(mode=0o700)
         super().__init__(f"{PREFIX}{self.kind}{number}", lab.output / f"{self.name}.log", home)
@@ -839,6 +846,22 @@ class Lab:
               flush=True)
         self.save()
         return bool(held)
+
+    def given(self, name: str, held, measured=None) -> None:
+        """Something the harness itself has to bring about. If it is not so, the
+        experiment is broken, and nothing is learned about the daemon."""
+        self.check(name, held, measured)
+        if not held:
+            self.record["assertions"][-1]["setup"] = True
+            self.save()
+            raise HarnessError(f"the test did not set up what it needs: {name}")
+
+    def not_judged(self, name: str, why: str) -> None:
+        """An assertion for which there is nothing to look at. It neither held
+        nor failed."""
+        self.record["assertions"].append({"name": name, "held": None, "measured": f"not judged: {why}"})
+        print(f"  not judged: {name}: {why}", flush=True)
+        self.save()
 
     def measure(self, name: str, value) -> None:
         self.record["measurements"][name] = value
@@ -1647,6 +1670,7 @@ MAX_STALE = {1: 600, 2: 600, 3: 15}
 # How long an operation has to stay undecided while two of four witnesses run.
 HOLD_SECONDS = 12
 FINAL_SECONDS = 60
+NOT_JUDGED = "not judged"
 STEPS = {
     0: "the witnesses start, and n1, n2 and n3 follow the ledger",
     1: "every follower is confirmed by a quorum",
@@ -1783,7 +1807,7 @@ class Story:
     @contextlib.contextmanager
     def step(self, number: int):
         """A step has `ran` only if it came to its end, and `held` only if it
-        asserted something and all of that was so."""
+        asserted something and all that could be judged was so."""
         entry = self.steps[number]
         self.current = number
         assertions = self.lab.record["assertions"]
@@ -1793,8 +1817,8 @@ class Story:
             yield
             entry["ran"] = True
         finally:
-            new = assertions[before:]
-            entry["held"] = bool(new) and all(one["held"] for one in new)
+            judged = [one["held"] for one in assertions[before:] if one["held"] is not None]
+            entry["held"] = all(judged) if judged else None
             entry["seconds"] = round(time.monotonic() - began, 1)
             self.lab.save()
 
@@ -1804,7 +1828,20 @@ class Story:
     def need(self, name: str, held, measured=None) -> None:
         """An assertion without which the rest of the story means nothing."""
         if not self.check(name, held, measured):
-            raise NotRun(f"the story ended in step {self.current}: not so: {name}")
+            raise BrokeOff(f"in step {self.current}, not so: {name}")
+
+    def given(self, name: str, held, measured=None) -> None:
+        self.lab.given(f"step {self.current}: {name}", held, measured)
+
+    def judge(self, name: str, wrong, measured=None, missing: str = "") -> bool | str:
+        """For what is looked at when the story is over, however far it came.
+        `wrong` is what was found against TUR, and `missing` says why finding
+        nothing means nothing. Returns what is known about it."""
+        if wrong or not missing:
+            self.check(name, not wrong, measured if measured is not None else wrong)
+            return bool(wrong)
+        self.lab.not_judged(f"step {self.current}: {name}", missing)
+        return NOT_JUDGED
 
     def measure(self, name: str, seconds: float) -> None:
         self.seconds[name] = round(seconds, 2)
@@ -1816,7 +1853,7 @@ class Story:
         shown = node.ask("names", "show", NAME)
         owner = shown["owner"]["keys"][0]["key"] if shown["owner"] else None
         epoch = shown["record"]["epoch"] if shown["record"] else None
-        self.told.add((node.name, shown["freshness"]["height"], owner, epoch))
+        self.told.add((node.place, shown["freshness"]["height"], owner, epoch))
         return shown
 
     def owner(self, node: Node) -> tuple[str | None, int | None]:
@@ -1846,7 +1883,7 @@ class Story:
         if status == 200:
             as_of = headers.get("TUR-Names-Verified-As-Of", "")
             age = before - int(as_of) if as_of.isdigit() else None
-            self.served.append((node.name, age, MAX_STALE[node.number] * 1000))
+            self.served.append((node.place, age, MAX_STALE[node.number] * 1000))
         return status, headers, body
 
     # What people do.
@@ -1865,9 +1902,9 @@ class Story:
 
         found = poll(FINAL_SECONDS, ended, 0.1)
         took = time.time() - since
-        self.need(f"{what} is final at {node.name} within {FINAL_SECONDS} s", found and found["state"] == "final",
+        self.need(f"{what} is final at {node.place} within {FINAL_SECONDS} s", found and found["state"] == "final",
                   found or node.decision("wait", signed[1], "--timeout", "0"))
-        self.measure(f"{what}, final at {node.name}", took)
+        self.measure(f"{what}, final at {node.place}", took)
 
     def all_know(self, what: str, look, since: float | None = None, seconds: float = 20) -> None:
         """Waits until something is so at every follower."""
@@ -1877,12 +1914,12 @@ class Story:
             for node in list(waiting):
                 if look(node):
                     waiting.remove(node)
-                    took[node.name] = round(time.time() - since, 2) if since else None
+                    took[node.place] = round(time.time() - since, 2) if since else None
             if time.monotonic() >= end:
                 break
             time.sleep(0.1)
         self.need(f"{what} at n1, n2 and n3 within {seconds} s", not waiting,
-                  {"not_at": [node.name for node in waiting]} | ({"seconds": took} if since else {}))
+                  {"not_at": [node.place for node in waiting]} | ({"seconds": took} if since else {}))
         if since:
             for name, value in took.items():
                 self.measure(f"{what}, at {name}", value)
@@ -1893,7 +1930,7 @@ class Story:
         (source / "index.html").write_bytes(page)
         site = node.ask("site", "create", f"of-{label}", "--title", f"Of {label}")["site"]
         published = node.ask("site", "publish", str(source), "--site", f"of-{label}", "--wait")
-        self.need(f"{node.name} published the site of {label}", published["state"] == "done", published)
+        self.need(f"{node.place} published the site of {label}", published["state"] == "done", published)
         return site
 
     def fetch(self, node: Node, source: Node, site: str) -> None:
@@ -1905,18 +1942,18 @@ class Story:
             return found if found.get("state") != "running" else None
 
         found = poll(30, ended, 0.1) or {"state": "still running"}
-        self.need(f"{node.name} fetched the site from {source.name} within 30 s", found["state"] == "done", found)
+        self.need(f"{node.place} fetched the site from {source.place} within 30 s", found["state"] == "done", found)
 
     def missing(self, node: Node, site: str) -> None:
         status, _, body = self.page(node)
         text = body.decode(errors="replace")
-        self.check(f"{node.name} knows what the name shows and does not have it: 404 with the site to fetch",
+        self.check(f"{node.place} knows what the name shows and does not have it: 404 with the site to fetch",
                    status == 404 and "TUR-NETWORK-NAMES-011" in text and site in text, [status, text[:300]])
 
     def serves(self, node: Node, site: str, page: bytes, epoch: int, whose: str) -> None:
         found = poll(15, lambda: (answer := self.page(node))[0] == 200 and answer, 0.2) or self.page(node)
         status, headers, body = found
-        self.need(f"the gateway of {node.name} serves {whose} under http://{NAME_HOST}/, byte for byte",
+        self.need(f"the gateway of {node.place} serves {whose} under http://{NAME_HOST}/, byte for byte",
                   (status, body) == (200, page), [status, body[:300].decode(errors="replace")])
         lines = {name: headers.get(name) for name in
                  ("TUR-Name", "TUR-Site", "TUR-Name-Epoch", "TUR-Names-Verified-As-Of")}
@@ -1962,22 +1999,22 @@ class Story:
                 node.end(signal.SIGTERM)
             for number, node in self.followers.items():
                 node.names = [*ledger, "--names-max-stale", str(MAX_STALE[number]), *contacts()]
-                self.started[node.name] = node.start()
-            roles = {node.name: node.ask("names", "status")["role"]
+                self.started[node.place] = node.start()
+            roles = {node.place: node.ask("names", "status")["role"]
                      for node in (*self.witnesses.values(), *self.followers.values())}
-            self.need("four daemons are witnesses and three are followers",
-                      roles == {f"w{number}": "witness" for number in WITNESS_NUMBERS}
-                      | {f"n{number}": "follower" for number in FOLLOWERS}, roles)
+            self.given("four daemons are witnesses and three are followers",
+                       roles == {f"w{number}": "witness" for number in WITNESS_NUMBERS}
+                       | {f"n{number}": "follower" for number in FOLLOWERS}, roles)
 
     def confirmed(self) -> None:
         with self.step(1):
             for node in self.followers.values():
                 fresh = poll(30, lambda node=node: self.standing(node), 0.1)
                 now = time.time()
-                self.need(f"a quorum confirmed what {node.name} has, within 30 s", fresh,
+                self.need(f"a quorum confirmed what {node.place} has, within 30 s", fresh,
                           fresh or node.ask("names", "status"))
-                self.measure(f"from the start of {node.name} until it was seen to be confirmed",
-                             now - self.started[node.name])
+                self.measure(f"from the start of {node.place} until it was seen to be confirmed",
+                             now - self.started[node.place])
             self.lab.measure("seconds_note", "n1, n2 and n3 are started and then looked at one after the other, "
                                              "so the numbers of step 1 are upper limits")
             # The sites go over these connections, the ledger does not.
@@ -2022,7 +2059,7 @@ class Story:
             # Signed now and kept: clears the target.
             self.kept = self.owners.sign("alice", "alice-before", "set-target", "--none", node=one)
             self.witnesses[4].end(signal.SIGKILL)
-            self.need("w4 was killed", not self.witnesses[4].alive())
+            self.given("w4 was killed", not self.witnesses[4].alive())
             bob = self.owners.public["bob"]
             offered = self.owners.sign("alice", "offer", "transfer-start", "--to", bob, "--expires-hours", "1",
                                        node=one)
@@ -2037,7 +2074,7 @@ class Story:
             self.measure("the offer, listed at n2", time.time() - began)
             self.offered = offered[1]
             self.all_know("the offer is known", lambda node: self.show(node)["offer"])
-            owners = {node.name: self.owner(node) for node in self.followers.values()}
+            owners = {node.place: self.owner(node) for node in self.followers.values()}
             self.check("all three still say that the name is Alice's",
                        all(owner == ("alice", 1) for owner in owners.values()), owners)
 
@@ -2049,7 +2086,8 @@ class Story:
             self.hand_in(second, accepted)
             self.recorded(second, accepted, "the transfer", began)
             self.all_know("the name is Bob's, in epoch 2", lambda node: self.owner(node) == ("bob", 2), began)
-            alive = [witness.name for witness in self.witnesses.values() if witness.alive()]
+            alive = [witness.place for witness in self.witnesses.values() if witness.alive()]
+            # One that ended by itself would be a finding.
             self.check("only w1, w2 and w3 ran meanwhile", alive == ["w1", "w2", "w3"], alive)
 
     def two_down(self) -> None:
@@ -2060,8 +2098,8 @@ class Story:
             waits = self.owners.sign("bob", "helper", "set-admin", "--admin", helper, "--may", "target",
                                      "--until", until, node=second)
             self.witnesses[3].end(signal.SIGTERM)
-            alive = [witness.name for witness in self.witnesses.values() if witness.alive()]
-            self.need("only w1 and w2 are left", alive == ["w1", "w2"], alive)
+            alive = [witness.place for witness in self.witnesses.values() if witness.alive()]
+            self.given("only w1 and w2 are left", alive == ["w1", "w2"], alive)
 
             def appointed(node: Node) -> bool:
                 record = self.show(node)["record"] or {"admins": []}
@@ -2071,7 +2109,7 @@ class Story:
             states, early = Counter([self.hand_in(second, waits)["state"]]), []
             while time.time() - began < HOLD_SECONDS:
                 states[second.decision("wait", waits[1], "--timeout", "0")["state"]] += 1
-                early += [node.name for node in self.followers.values() if appointed(node)]
+                early += [node.place for node in self.followers.values() if appointed(node)]
                 time.sleep(0.5)
             self.measure("undecided with two of four witnesses", time.time() - began)
             self.need(f"with two of four witnesses the operation stays undecided for {HOLD_SECONDS} s",
@@ -2086,13 +2124,13 @@ class Story:
                        role["running"] and role["silent_until"] is None, role)
 
             def heights() -> dict:
-                return {witness.name: witness.ask("names", "status")["freshness"]["height"]
+                return {witness.place: witness.ask("names", "status")["freshness"]["height"]
                         for witness in self.witnesses.values()}
 
             same = poll(FINAL_SECONDS, lambda: len(set(heights().values())) == 1, 0.2)
             self.need(f"w4 has the same final height as the others within {FINAL_SECONDS} s", same, heights())
             self.measure("w4 caught up, from its start", time.time() - back)
-            roles = {witness.name: witness.ask("names", "status")["witness"] for witness in self.witnesses.values()}
+            roles = {witness.place: witness.ask("names", "status")["witness"] for witness in self.witnesses.values()}
             self.check("all four vote again, and none saw another contradict itself",
                        all(role["running"] and role["silent_until"] is None and role["evidence"] == 0
                            for role in roles.values()), roles)
@@ -2115,7 +2153,7 @@ class Story:
             self.lab.measure("codes_of_the_refusals", codes)
             self.lab.measure("refused_by", "n1 itself, from the final blocks it has: it does not hand such an "
                                            "operation to a witness")
-            after = {node.name: self.show(node)["record"] == before for node in self.followers.values()}
+            after = {node.place: self.show(node)["record"] == before for node in self.followers.values()}
             self.check("the record of the name is unchanged, and the same at all three", all(after.values()), after)
 
     def second_site(self) -> None:
@@ -2139,7 +2177,7 @@ class Story:
         with self.step(8):
             self.all_know(f"{len(CHANGES)} steps are in the history",
                           lambda node: node.ask("names", "history", NAME)["count"] == len(CHANGES))
-            histories = {node.name: node.ask("names", "history", NAME)["entries"]
+            histories = {node.place: node.ask("names", "history", NAME)["entries"]
                          for node in self.followers.values()}
             self.check("the history is the same at n1, n2 and n3",
                        histories["n1"] == histories["n2"] == histories["n3"],
@@ -2178,7 +2216,7 @@ class Story:
             mended = time.time()
             self.lab.measure("cut_off", {"statuses": statuses, "limit_seconds": limit, "last_answer": again,
                                          "packets_withheld": int(count.group(1)) if count else None})
-            self.need("the router of n3 withheld packets to or from the witnesses", count and int(count.group(1)))
+            self.given("the router of n3 withheld packets to or from the witnesses", count and int(count.group(1)))
             self.need("names resolve goes on answering with Bob's site, as of a time that stands still",
                       stands and not wrong and again["freshness"]["verified_as_of"] == stands, wrong[:3])
             self.need(f"the gateway of n3 refuses the name with 503 within {limit + 20} s", stale, statuses[-5:])
@@ -2204,10 +2242,10 @@ class Story:
         found = {}
         for node in (*self.witnesses.values(), *self.followers.values()):
             if node.alive():
-                found[node.name] = {"names": node.ask("names", "status", check=False),
+                found[node.place] = {"names": node.ask("names", "status", check=False),
                                     "tracked": node.ask("names", "tracked", check=False)}
             else:
-                found[node.name] = "not running"
+                found[node.place] = "not running"
         self.lab.measure("status_when_it_broke_off", found)
 
     def facts(self) -> None:
@@ -2221,8 +2259,9 @@ class Story:
             homes = {outside_address(number): f"n{number}" for number in FOLLOWERS}
             strange = pairs([packet for packet in ledger
                              if not {packet.source, packet.target} <= WITNESSES.keys() | homes.keys()])
-            self.check("the witnesses exchanged packets with each other and with the routers of n1, n2 and n3, "
-                       "and with nobody else", ledger and not strange, strange)
+            stranger = self.judge("the witnesses exchanged packets with each other and with the routers of n1, n2 "
+                                  "and n3, and with nobody else", strange,
+                                  missing="" if ledger else "no packet of a witness was captured")
             size: Counter = Counter()
             for packet in ledger:
                 size[packet.source, packet.target] += packet.length
@@ -2236,48 +2275,63 @@ class Story:
                                                for home in homes for address, name in WITNESSES.items()})
             silent = [f"{homes[home]} and {name}" for home in homes for address, name in WITNESSES.items()
                       if not (size[home, address] and size[address, home])]
-            self.check("every follower exchanged packets with every witness", not silent, silent)
+            # Before step 1 is over they may not have come to it.
+            early = "" if self.steps[1]["ran"] else "the story broke off before every follower was confirmed"
+            if early:
+                self.lab.not_judged("step 11: every follower exchanged packets with every witness", early)
+            else:
+                self.check("every follower exchanged packets with every witness", not silent, silent)
             # n1 has other business with n2 and n3, and nobody can tell what is
             # in a packet. But n2 and n3 had none before they paired.
             strangers = {outside_address(2), outside_address(3)}
             met = pairs([packet for packet in packets if {packet.source, packet.target} == strangers
                          and packet.time < (self.befriended or end)])
-            self.check("no packet went between the routers of n2 and n3 before those two were paired, "
-                       "though both followed the ledger", not met, met)
+            self.judge("no packet went between the routers of n2 and n3 before those two were paired, "
+                       "though both followed the ledger", met, missing=early)
             known = {witness.fingerprint for witness in self.witnesses.values()}
-            links = {node.name: [line for line in node.events(self.began) if line["event"] == "names_connected"]
+            links = {node.place: [line for line in node.events(self.began) if line["event"] == "names_connected"]
                      for node in self.followers.values()}
-            self.check("by its log, each follower dialled only witnesses for the ledger, and nobody dialled it",
-                       all(lines and all(line["peer"] in known and line["dialled_here"] for line in lines)
-                           for lines in links.values()),
-                       {name: len(lines) for name, lines in links.items()})
+            foreign = [line for lines in links.values() for line in lines
+                       if not (line["peer"] in known and line["dialled_here"])]
+            self.judge("by its log, each follower dialled only witnesses for the ledger, and nobody dialled it",
+                       foreign, foreign or {place: len(lines) for place, lines in links.items()},
+                       "" if all(links.values()) else "a follower has no line about a connection for the ledger")
 
-            false = None
-            witness = next((one for one in self.witnesses.values() if one.alive() and one.names), None)
-            if witness:
-                entries = witness.ask("names", "history", NAME)["entries"]
-                false = sorted(map(str, (one for one in self.told if owner_at(entries, one[1]) != one[2:])))
-                self.lab.measure("different_answers_about_the_owner", len(self.told))
-            self.check("no follower ever told an owner that was not the final one at the height it told",
-                       false == [] and self.told, false)
-            old = [one for one in self.served if one[1] is None or one[1] > one[2]]
+            false, missing = [], "no follower told an owner"
+            self.lab.measure("different_answers_about_the_owner", len(self.told))
+            if any(owner for _, _, owner, _ in self.told):
+                witness = next((one for one in self.witnesses.values() if one.alive()), None)
+                history = witness and witness.ask("names", "history", NAME, check=False)
+                missing = "" if history else "no witness tells the history"
+                if history:
+                    false = sorted(str(one) for one in self.told if owner_at(history["entries"], one[1]) != one[2:])
+            false = self.judge("no follower ever told an owner that was not the final one at the height it told",
+                               false, missing=missing)
+            ages = [age for _, age, _ in self.served]
+            old = [one for one in self.served if one[1] is not None and one[1] > one[2]]
             self.lab.measure("answers_of_a_gateway_under_the_name", {
-                "count": len(self.served),
-                "oldest_confirmation_ms": {name: max((age or 0 for node, age, _ in self.served if node == name),
-                                                     default=None) for name in ("n1", "n2", "n3")}})
-            self.check("no gateway served the name on a confirmation older than its limit",
-                       self.served and not old, old[:5])
+                "count": len(ages), "without_a_time": ages.count(None),
+                "oldest_confirmation_ms": {place: max((age for where, age, _ in self.served
+                                                       if where == place and age is not None), default=None)
+                                           for place in ("n1", "n2", "n3")}})
+            old = self.judge("no gateway served the name on a confirmation older than its limit", old, old[:5],
+                             "no gateway served the name" if not ages
+                             else "an answer had no time in it" if None in ages else "")
 
             keys, seeds = self.owners.keys, self.owners.seeds
-            self.check("the search for the secret keys of the owners finds them where they belong",
-                       len(seeds) == 3 and len(files_with(keys, seeds)) == 3)
+            # A search that finds nothing means something only if it can find.
+            able = len(files_with(keys, seeds)) == len(seeds)
             leaked = files_with(self.lab.work, seeds, keys) + files_with(self.lab.output, seeds)
-            self.check("and nowhere else: in no state directory, no operation and no log", not leaked, leaked)
+            leaked = self.judge("no secret key of an owner is outside the directory for them: in no state directory, "
+                                "no operation and no log", leaked,
+                                missing="there were no keys yet" if not seeds
+                                else "" if able else "the search does not even find them where they belong")
             self.lab.measure("kill_criteria_met", {
-                "an owner that was never final": bool(false) if false is not None else "not known",
-                "a name served beyond the limit": bool(old),
-                "a secret key outside its directory": bool(leaked),
-                "a packet of the ledger to somebody else": bool(strange)})
+                "an owner that was never final": false,
+                "a name served beyond the limit": old,
+                "a secret key outside its directory": leaked,
+                "a packet of the ledger to somebody else": stranger})
+            self.given("the search for the secret keys of the owners finds them where they belong", able)
 
 
 def connected(one: Node, other: Node) -> bool:
@@ -2309,6 +2363,9 @@ def names(lab: Lab) -> None:
     behind = [entry["step"] for entry in story.steps if not entry["ran"]]
     if behind:
         raise HarnessError(f"steps that did not run: {behind}")
+    open_questions = [entry["name"] for entry in lab.record["assertions"] if entry["held"] is None]
+    if open_questions:
+        raise HarnessError(f"the story came to its end, and this could not be judged: {open_questions}")
 
 
 def names_over(lab: Lab) -> None:
@@ -2407,12 +2464,12 @@ def run_phase(lab: Lab, name: str, title: str, limit: int, work) -> None:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
         record["status"] = "ran"
-        held = all(entry["held"] for entry in record["assertions"])
+        held = all(entry["held"] is not False for entry in record["assertions"])
         record["outcome"] = HELD if held else FAILED
     except NotRun as reason:
-        record["status"] = f"not run: {reason}"
+        record["status"] = f"{'broke off' if isinstance(reason, BrokeOff) else 'not run'}: {reason}"
         # That two nodes did not pair is a result as well.
-        failed = any(not entry["held"] for entry in record["assertions"])
+        failed = any(entry["held"] is False for entry in record["assertions"])
         record["outcome"] = FAILED if failed else NOT_RUN
     except (Exception, PhaseTimeout) as error:
         record["status"] = "failed"
@@ -2448,15 +2505,22 @@ def verdict(results: dict) -> tuple[int, str]:
               and name not in broken and name not in failed]
     # A phase that ran without an assertion has to be one that only measures.
     empty = [name for name in selected if outcomes[name] == HELD
-             and not phases[name]["assertions"] and name != "P7"]
+             and all(entry["held"] is None for entry in phases[name]["assertions"]) and name != "P7"]
+    # What failed before or after the test broke is not hidden by that.
+    also = [name for name in broken if any(entry["held"] is False and not entry.get("setup")
+                                           for entry in phases.get(name, {}).get("assertions", []))]
     if results.get("secret_found"):
         return 2, "harness error: a ticket or the key of an owner was in the evidence (it was removed)"
     if broken or empty:
-        return 2, f"harness error in {', '.join(broken + empty)}: no result there"
+        text = (f"harness error in {', '.join(broken + empty)}: the test broke there, which is no result "
+                "for or against the hypothesis")
+        if failed or also:
+            text += f"; apart from that an assertion failed in {', '.join(failed + also)}, which has to be looked at"
+        return 2, text
     if failed:
         return 1, f"assertion failed in {', '.join(failed)}: a result against the hypothesis"
     if absent:
-        return 3, f"not run: {', '.join(absent)}"
+        return 3, f"did not run: {', '.join(absent)}: nothing is known about that"
     return 0, "every selected phase ran and every assertion held"
 
 
@@ -2491,9 +2555,14 @@ def summary(results: dict) -> str:
         for step in measured.get("steps", []):
             if not (step["ran"] and step["held"]):
                 details.append(f"- {record['phase']}, step {step['step']} ({step['title']}): "
-                               + ("ran to its end" if step["ran"] else "**did not get to its end**"))
-        details += [f"- {record['phase']}: **assertion failed**: {entry['name']}: {cell(entry['measured'])}"
-                    for entry in record["assertions"] if not entry["held"]]
+                               + ("ran to its end" if step["ran"] else "**did not get to its end**"
+                                  if step["seconds"] is not None else "not begun"))
+        for entry in record["assertions"]:
+            if entry["held"]:
+                continue
+            what = ("" if entry["held"] is None else "**the test did not set this up**: " if entry.get("setup")
+                    else "**assertion failed**: ")
+            details.append(f"- {record['phase']}: {what}{entry['name']}: {cell(entry['measured'])}")
         if record.get("error"):
             details.append(f"- {record['phase']}: **harness error**: {cell(record['error'])}")
     code, reason = verdict(results)
@@ -2625,7 +2694,7 @@ def self_test() -> int:
     assert tuple(names[at:at + 2]) == NAMES_PHASES and names[at + 2] == "P6"
     self_test_of_names(one_packet, ip_frame)
 
-    def record(name: str, status: str, outcome: str | None, held: bool = True) -> dict:
+    def record(name: str, status: str, outcome: str | None, held: bool | None = True) -> dict:
         return {"phase": name, "title": "", "status": status, "outcome": outcome, "measurements": {},
                 "assertions": [{"name": "a", "held": held, "measured": None}]}
 
@@ -2633,6 +2702,9 @@ def self_test() -> int:
     for others, code in [([], 3), ([record("P1", "ran", HELD)], 0),
                          ([record("P1", "ran", FAILED, False)], 1),
                          ([record("P1", "failed", HARNESS_ERROR)], 2),
+                         ([record("P1", "failed", HARNESS_ERROR, False)], 2),
+                         ([record("P1", "broke off: x", FAILED, False)], 1),
+                         ([record("P1", "ran", HELD, None)], 2),
                          ([record("P1", "running", None)], 2),
                          ([record("P1", "not run: x", NOT_RUN)], 3),
                          ([record("P1", "ran", HELD) | {"assertions": []}], 2)]:

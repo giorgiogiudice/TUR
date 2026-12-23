@@ -19,6 +19,12 @@ import pathlib
 import subprocess
 import tempfile
 
+# Which life of the node at each place is there when P10 begins, as in a whole
+# run: P3 replaces n1 and n2 twice, and the names of the new ones say so. In run
+# 51263296689 the harness looked for n1 and found n1-3.
+LIVES = {1: 3, 2: 3, 3: 1}
+
+# What is wrong, and which kill criterion that meets.
 FAULTS = {
     None: None,
     "a follower tells a wrong owner": "an owner that was never final",
@@ -27,7 +33,16 @@ FAULTS = {
     "a follower asks another follower": "a packet of the ledger to somebody else",
     "three of four witnesses are not enough": None,
     "a witness that was killed has lost its votes": None,
+    "a follower says that it is a witness": None,
+    "the block of the router does nothing": None,
 }
+# With these the test itself is broken, and nothing is learned about TUR.
+NO_RESULT = {"a follower says that it is a witness", "the block of the router does nothing"}
+
+
+def place_of(name: str) -> str:
+    """Where the node with this name is."""
+    return name.split("-")[0]
 
 
 class Clock:
@@ -159,6 +174,8 @@ class World:
             # The witnesses that come back are started when there are keys.
             if self.fault == "a daemon writes down the key of an owner":
                 log.write(next(iter(self.harness.OWNER_SECRETS), "") + "\n")
+        # As long as a real one took in run 51263296689.
+        self.clock.sleep(0.2)
 
     def talk(self, one: str, other: str) -> None:
         for ends in (one, other), (other, one):
@@ -171,6 +188,8 @@ class World:
         return self.packets
 
     def within(self, _namespace: str, *command: str, text: str | None = None, **_options):
+        if self.fault == "the block of the router does nothing":
+            return subprocess.CompletedProcess(command, 0, "packets 0 bytes 0", "")
         if "cutoff" in (text or ""):
             self.cut = True
         elif command[:3] == ("nft", "delete", "table"):
@@ -240,7 +259,8 @@ class World:
                 return None, 1, "TUR-NETWORK-NAMES-001"
             return self.about_names(name, arguments[1:])
         if arguments[0] == "status":
-            others = {"n1": ["n2", "n3"], "n2": ["n1"], "n3": ["n1"]}.get(name, [])
+            others = [other for other in self.programs if {place_of(name), place_of(other)}
+                      in ({"n1", "n2"}, {"n1", "n3"}) and other != name]
             peers = [{"node": f"id-{other}", "link": "connected", "path": "direct", "trusted": True}
                      for other in others]
             return {"node": f"id-{name}", "fingerprint": f"fp-{name}", "peers": peers}, 0, ""
@@ -251,10 +271,10 @@ class World:
         if arguments[:2] == ["site", "publish"]:
             site = f"site-{arguments[4]}"
             self.sites[site] = (pathlib.Path(arguments[2]) / "index.html").read_bytes()
-            self.copies.add((name, site))
+            self.copies.add((place_of(name), site))
             return {"state": "done"}, 0, ""
         if arguments[:2] == ["site", "fetch"]:
-            self.copies.add((name, arguments[2]))
+            self.copies.add((place_of(name), arguments[2]))
             return {"id": 1}, 0, ""
         if arguments[0] == "operations":
             return {"operations": [{"id": 1, "state": "done"}]}, 0, ""
@@ -262,7 +282,7 @@ class World:
         return {}, 0, ""
 
     def about_names(self, name: str, arguments: list[str]) -> tuple[dict, int, str]:
-        as_of = self.verified["n3" if name == "n3" else "others"]
+        as_of = self.verified["n3" if place_of(name) == "n3" else "others"]
         fresh = {"height": self.height, "verified_as_of": as_of or None,
                  "standing": "current" if self.clock.now * 1000 - as_of < 10_000 else "unconfirmed"}
         record, word = self.record, arguments[0]
@@ -276,7 +296,8 @@ class World:
             return {"submission": told, "freshness": fresh}, int(operation["state"] != "final"), "not final"
         if word == "status":
             role = {"running": True, "evidence": 0, "silent_until": None if name in self.voters else 99}
-            return {"role": "witness" if name[0] == "w" else "follower", "freshness": fresh,
+            liar = self.fault == "a follower says that it is a witness" and place_of(name) == "n2"
+            return {"role": "witness" if name[0] == "w" or liar else "follower", "freshness": fresh,
                     "witness": role if name[0] == "w" else None}, 0, ""
         if word == "tracked":
             return {"operations": []}, 0, ""
@@ -296,7 +317,7 @@ class World:
         assert word == "show", arguments
         owner = record and party(record["owner"])
         # Only for a moment, so that the story goes on and the lie is found at its end.
-        if owner and self.fault == "a follower tells a wrong owner" and name == "n1" and record["epoch"] == 2:
+        if owner and self.fault == "a follower tells a wrong owner" and place_of(name) == "n1" and record["epoch"] == 2:
             owner, self.fault = {"keys": [{"key": "o-mallory"}]}, None
         return {"owner": owner, "record": record, "offer": offer, "freshness": fresh,
                 "next": record and {"epoch": record["epoch"], "version": record["version"]}}, 0, ""
@@ -336,7 +357,7 @@ def rehearse(harness, fault: str | None) -> dict:
 
                 lab.pair = pair
                 for number in harness.FOLLOWERS:
-                    lab.add_node(number)
+                    lab.add_node(number, LIVES[number])
                 for one in range(1, 5):
                     world.talk(harness.witness_address(one), harness.witness_address(one % 4 + 1))
                 if fault == "a follower asks another follower":
@@ -363,16 +384,32 @@ def rehearsal(harness) -> None:
         shown = json.dumps([{key: one.get(key) for key in ("status", "outcome", "error", "where")}
                             | {"failed": [entry for entry in one["assertions"] if not entry["held"]]}
                             for one in (story, after)], indent=1)[:6000]
-        met = [name for name, value in story["measurements"].get("kill_criteria_met", {}).items() if value]
+        kill = story["measurements"]["kill_criteria_met"]
+        met = [name for name, value in kill.items() if value is True]
+        steps = {step["step"]: step for step in story["measurements"]["steps"]}
         assert after["outcome"] == harness.HELD, (fault, shown)
         assert met == ([criterion] if criterion else []), (fault, met, shown)
         if fault is None:
             assert story["outcome"] == harness.HELD, shown
             assert all(step["ran"] and step["held"] for step in story["measurements"]["steps"]), shown
             assert harness.verdict(results)[0] == 0
+            assert set(kill.values()) == {False}, kill
+            ages = story["measurements"]["answers_of_a_gateway_under_the_name"]
+            assert ages["count"] and ages["oldest_confirmation_ms"]["n3"] is not None, ages
+        elif fault in NO_RESULT:
+            assert story["outcome"] == harness.HARNESS_ERROR, (fault, shown)
+            code, reason = harness.verdict(results)
+            assert code == 2 and "against the hypothesis" in reason and "apart from that" not in reason, reason
+            assert "assertion failed" not in results["text"] and "did not set this up" in results["text"]
         else:
             assert story["outcome"] == harness.FAILED, (fault, shown)
             assert harness.verdict(results)[0] == 1 and "assertion failed" in results["text"]
+        if fault == "a follower says that it is a witness":
+            # The story ends where it ended in run 51263296689. All that is known
+            # by then is where the packets went.
+            assert not steps[0]["ran"] and steps[1]["seconds"] is None and steps[11]["ran"], shown
+            assert list(kill.values()) == [harness.NOT_JUDGED] * 3 + [False], kill
+            assert all(entry["held"] is not False or entry.get("setup") for entry in story["assertions"]), shown
         if fault == "three of four witnesses are not enough":
             ran = [step["step"] for step in story["measurements"]["steps"] if step["ran"]]
             assert ran == [0, 1, 2, 3, 11], (ran, shown)
