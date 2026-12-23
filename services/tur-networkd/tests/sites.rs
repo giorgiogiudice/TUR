@@ -21,7 +21,7 @@ use tur_network::trust::Role;
 use tur_network::{NetworkCode, SiteId, SiteSecret};
 use tur_networkd::ShellCode;
 use tur_networkd::control::{
-    Call, Nothing, Reason, Revoke, SiteExport, SiteImport, SiteName, Sites, Work,
+    Call, Nothing, Reason, Revoke, SiteExport, SiteImport, SiteName, SiteUnpin, Sites, Work,
 };
 
 use support::{PATIENCE, Scratch, TestNode, ask, pair, pair_as, pattern, taking_part, until};
@@ -411,6 +411,14 @@ async fn a_large_site_arrives_and_nobody_is_kept_waiting() {
         // No stream was given up because of the amount.
         assert_eq!(node.status().slow_streams, 0);
     }
+
+    // The copy of an open site can be fetched again, so nobody is asked.
+    let unpin = Call::SiteUnpin(SiteUnpin {
+        site: site.to_string(),
+        confirm: false,
+    });
+    b.call::<Nothing>(&unpin).expect("given up");
+    assert!(b.site(site).expect("known").pins.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

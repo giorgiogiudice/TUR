@@ -14,8 +14,9 @@
 mod support;
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -28,9 +29,9 @@ use tur_network::trust::Role;
 use tur_network::{NetworkCode, NodeState, SiteId, StateFile};
 use tur_networkd::config::Recording;
 use tur_networkd::control::{
-    self, Call, Operation, Progress, ReadKeyTaken, ReadKeyText, SealedStatus, SettingsSet,
+    self, Call, Nothing, Operation, Progress, ReadKeyTaken, ReadKeyText, SealedStatus, SettingsSet,
     SiteCreate, SiteCreated, SiteExport, SiteImport, SiteName, SiteOpen, SitePublish, SiteReseal,
-    SiteRotated, SiteShare, SiteShared, SiteUnshare, SiteUnshared, TakeReadKey,
+    SiteRotated, SiteShare, SiteShared, SiteUnpin, SiteUnshare, SiteUnshared, TakeReadKey,
 };
 use tur_networkd::log::now_ms;
 use tur_networkd::{Failure, ShellCode};
@@ -312,6 +313,27 @@ fn printed(node: &TestNode, arguments: &[&str]) -> String {
         .args(arguments)
         .output()
         .expect("it runs");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{arguments:?}: {errors}");
+    String::from_utf8(output.stdout).expect("text")
+}
+
+/// As [`printed`], for a program that is given a line on its standard input.
+fn printed_for(node: &TestNode, arguments: &[&str], line: &str) -> String {
+    let mut program = Command::new(env!("CARGO_BIN_EXE_tur-networkd"))
+        .arg("--control")
+        .arg(&node.config.control)
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("it runs");
+    let mut input = program.stdin.take().expect("an input");
+    writeln!(input, "{line}").expect("written");
+    // It has to do with the line alone: the input is still open.
+    let output = program.wait_with_output().expect("it ends");
+    drop(input);
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{arguments:?}: {errors}");
     String::from_utf8(output.stdout).expect("text")
@@ -599,13 +621,30 @@ async fn a_reader_who_is_taken_away_keeps_the_old_and_does_not_get_the_new() {
         missing.iter().any(|data| data["version"] == 5)
     })
     .await;
-    let taken = take(key.text.clone()).expect("taken");
+    let printed_key = ["site", "read-key", "take", "--json"];
+    let taken = printed_for(&b, &printed_key, &key.text);
+    let taken: ReadKeyTaken = serde_json::from_str(&taken).expect("the result");
     assert_eq!((taken.site, taken.epoch), (site, 4));
     reads(&b, site, 5).await;
     assert!(opened(&b, site).await == third);
     let log = log_of(&b);
     assert!(log.contains("sealed_key_arrived"));
     assert!(!log.contains(&key.text) && !log.contains(&wrong));
+
+    // Who gives up the copy loses the key with it, and is told so first.
+    let unpin = Call::SiteUnpin(SiteUnpin {
+        site: site.to_string(),
+        confirm: false,
+    });
+    let refused = b.call::<Nothing>(&unpin).expect_err("not confirmed");
+    assert_eq!(refused.code, ShellCode::NotConfirmed.as_str());
+    assert!(refused.message.contains("read keys are deleted"));
+    assert_eq!(readable(&b, site), Some(5));
+    assert_eq!(epochs_of(&b), [4]);
+    printed(&b, &["site", "unpin", &site.to_string(), "--yes"]);
+    assert_eq!(readable(&b, site), None);
+    assert!(epochs_of(&b).is_empty());
+    until("the copy is deleted", || blobs(&b).is_empty()).await;
 }
 
 /// T20 by identifier. By name it is in `names.rs`, where there is a ledger.
@@ -680,7 +719,17 @@ async fn a_site_stays_sealed_when_the_list_of_sealed_sites_is_lost() {
     let source = Scratch::new();
     write_files(source.path(), &first());
     let site = create_sealed(&a);
+    let notes: SiteCreated = a
+        .call(&Call::SiteCreate(SiteCreate {
+            name: "notes".to_owned(),
+            title: Some("Notes".to_owned()),
+            sealed: true,
+        }))
+        .expect("created");
     a.stop().await;
+    // Of the second site only its key is left that says so.
+    let mark = tur_networkd::sealed::mark_path(a.directory(), &notes.site);
+    fs::remove_file(&mark).expect("removed");
     let list = a.directory().join(StateFile::SealedSites.as_str());
     fs::remove_file(&list).expect("removed");
 
@@ -698,6 +747,24 @@ async fn a_site_stays_sealed_when_the_list_of_sealed_sites_is_lost() {
     let state = state_of(&a);
     let (record, _) = state.sites.newest(&site).expect("a version");
     assert!(record.sealed.is_some() && record.title.is_empty());
+
+    assert!(a.site(notes.site).expect("known").site.sealed);
+    let publish = |title: Option<String>| {
+        a.call::<Operation>(&Call::SitePublish(SitePublish {
+            site: "notes".to_owned(),
+            directory: source.path().to_str().expect("UTF-8").to_owned(),
+            title,
+        }))
+    };
+    // Its title was in the mark, and is not made up.
+    let refused = publish(None).expect_err("refused");
+    assert_eq!(refused.code, ShellCode::RequestInvalid.as_str());
+    let operation = publish(Some("Notes".to_owned())).expect("begun");
+    assert_eq!(a.done(&operation).await, 1);
+    let state = state_of(&a);
+    let (record, _) = state.sites.newest(&notes.site).expect("a version");
+    assert!(record.sealed.is_some() && record.title.is_empty());
+    assert_eq!(a.site(notes.site).expect("known").site.title, "Notes");
     for blob in blobs(&a) {
         let bytes = fs::read(blob).expect("read");
         assert!(!contains(&bytes, b"private letter"));

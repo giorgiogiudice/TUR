@@ -15,14 +15,15 @@
 //!   version only `sealed-sites.json` says that it is sealed. If that file is
 //!   lost, nothing in the core would stop the site from being published for
 //!   everybody. So the daemon writes the fact down a second time, in a [`Mark`]
-//!   beside the secret key of the site. It has the other half too: whoever
-//!   copies the directory with the keys of the sites takes the marks along.
+//!   beside the secret key of the site. The file of that key says it as well,
+//!   and wherever the key goes it goes along: the core signs no open version
+//!   with such a key. The mark is needed for the title and the directory.
 //!
 //! # What cannot be undone
 //!
-//! Taking a reader away, sealing everything again, and settings that delete
-//! something are refused until the person says that they are meant. The texts
-//! that tell the consequences are here.
+//! Taking a reader away, sealing everything again, giving up a copy that can be
+//! read, and settings that delete something are refused until the person says
+//! that they are meant. The texts that tell the consequences are here.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -32,7 +33,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tur_network::files::{check_header, from_document, read_optional, to_document, write_atomic};
-use tur_network::site::site_key_path;
+use tur_network::site::{load_site_key, site_key_path};
 use tur_network::{NetworkCode, NetworkError, NodeState, SCHEMA_VERSION, SiteId};
 
 use crate::errors::Failure;
@@ -61,6 +62,12 @@ pub const HOSTING_NARROWED: &str = "The copies of sealed sites that are kept her
 pub const KEYS_FORGOTTEN: &str = "The read keys of all sealed sites that are not published here \
     are deleted at once. Those sites cannot be read here any more until somebody gives this node \
     a key again. The keys of the sites that are published here stay.";
+
+/// What happens if the copy of a sealed site that can be read is given up.
+pub const KEYS_UNPINNED: &str = "Your copy of this sealed site can be read here. Its read keys \
+    are deleted with it. Afterwards the site can be read here again only if the node of its \
+    publisher still exists and still gives this node a key, or with a read key that was printed \
+    for the epoch the site is in. A copy on another node is of no use without a key.";
 
 /// What sealing everything again costs. `bytes` is the size of the version that
 /// is there now.
@@ -160,15 +167,30 @@ pub fn known(state: &NodeState) -> BTreeSet<SiteId> {
         .collect()
 }
 
-/// Whether a site of this computer is sealed. Everything that says so is asked.
+/// Whether the secret key of a site was made for a sealed site. False if there
+/// is no such key here.
+///
+/// # Errors
+///
+/// Those of `load_site_key`, but for a key that is not here.
+pub fn key_says_sealed(directory: &Path, site: &SiteId) -> Result<bool, NetworkError> {
+    match load_site_key(&site_key_path(directory, site)) {
+        Ok(secret) => Ok(secret.is_sealed()),
+        Err(error) if error.code == NetworkCode::SiteKeyMissing => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a site of this computer is sealed. Everything that says so is asked:
+/// its key, its mark, the list of the node and the newest record.
 ///
 /// # Errors
 ///
 /// * `NetworkCode::SealHistoryInvalid` if the site is said to be sealed and has
 ///   an open version.
-/// * Those of [`Mark::load`].
+/// * Those of [`Mark::load`] and [`key_says_sealed`].
 pub fn is_sealed(state: &NodeState, directory: &Path, site: &SiteId) -> Result<bool, Failure> {
-    let marked = Mark::load(directory, site)?.is_some();
+    let marked = Mark::load(directory, site)?.is_some() || key_says_sealed(directory, site)?;
     let entered = state.sealed_sites.get(site).is_some();
     match state.sites.newest(site) {
         Some((record, _)) if record.sealed.is_some() => Ok(true),
@@ -216,7 +238,7 @@ pub struct Sealing {
 #[cfg(test)]
 mod tests {
     use tur_network::SiteSecret;
-    use tur_network::site::sign_version;
+    use tur_network::site::{sign_version, write_new_site_key};
 
     use super::*;
     use crate::testing::Scratch;
@@ -264,10 +286,33 @@ mod tests {
     }
 
     #[test]
+    fn a_key_says_that_its_site_is_sealed_when_nothing_else_does() {
+        let scratch = Scratch::new("sealed-key");
+        let directory = scratch.path();
+        let state = NodeState::default();
+        for (number, expected) in [(1, true), (2, false)] {
+            let secret = if expected {
+                SiteSecret::of_sealed_site([number; 32])
+            } else {
+                SiteSecret::from_seed([number; 32])
+            };
+            let site = secret.site_id();
+            assert_eq!(key_says_sealed(directory, &site), Ok(false));
+            let path = site_key_path(directory, &site);
+            write_new_site_key(&path, &secret).expect("written");
+            assert_eq!(key_says_sealed(directory, &site), Ok(expected));
+            assert_eq!(is_sealed(&state, directory, &site), Ok(expected));
+            // Whoever cannot read the key does not guess.
+            fs::write(&path, "nonsense").expect("written");
+            assert!(is_sealed(&state, directory, &site).is_err());
+        }
+    }
+
+    #[test]
     fn the_warning_about_a_reader_says_what_it_keeps() {
         assert!(READER_REMOVED.contains("It keeps everything it has fetched, and the keys"));
         assert!(READER_REMOVED.contains("except for parts that are the same as in a version"));
-        assert!(!READER_REMOVED.contains("  "));
+        assert!(!READER_REMOVED.contains("  ") && !KEYS_UNPINNED.contains("  "));
         assert!(reseal_cost(12_345).contains("about 12345 bytes for each"));
     }
 }

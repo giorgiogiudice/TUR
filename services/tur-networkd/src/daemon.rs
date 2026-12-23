@@ -1078,7 +1078,7 @@ impl Daemon {
             Call::SiteStatus(parameters) => block_in_place(|| self.site_status(&parameters.site)),
             Call::SiteReplicate(parameters) => self.replicate_site(&parameters),
             Call::SiteFetch(parameters) => self.fetch_site(&parameters),
-            Call::SiteUnpin(parameters) => self.unpin_site(&parameters.site),
+            Call::SiteUnpin(parameters) => block_in_place(|| self.unpin_site(&parameters)),
             Call::SiteWithdraw(parameters) => self.withdraw_site(&parameters.site),
             Call::SiteExport(parameters) => self.export_site(&parameters),
             Call::SiteImport(parameters) => self.import_site(&parameters),
@@ -1350,11 +1350,15 @@ impl Daemon {
     }
 
     /// Creates the key of a site and writes its name to the disk. That a site is
-    /// sealed is written down beside its key before there is one, and in the
-    /// state of the node after it.
+    /// sealed is written down beside its key before there is one, in the file of
+    /// the key, and in the state of the node after it.
     fn create_site(&mut self, parameters: control::SiteCreate) -> Result<Reply, Failure> {
         let mut seed: [u8; 32] = core_glue::random_bytes(&self.random)?;
-        let secret = SiteSecret::from_seed(seed);
+        let secret = if parameters.sealed {
+            SiteSecret::of_sealed_site(seed)
+        } else {
+            SiteSecret::from_seed(seed)
+        };
         core_glue::wipe(&mut seed);
         let site = secret.site_id();
         let title = clean_title(parameters.title.as_deref().unwrap_or_default());
@@ -1680,8 +1684,13 @@ impl Daemon {
         self.operation(id)
     }
 
-    fn unpin_site(&mut self, site: &str) -> Result<Reply, Failure> {
-        let site = self.book().resolve(site)?;
+    fn unpin_site(&mut self, parameters: &control::SiteUnpin) -> Result<Reply, Failure> {
+        let site = self.book().resolve(&parameters.site)?;
+        // The keys of a site that is published here stay.
+        let published = self.node.state().sealed_sites.get(&site).is_some();
+        if !parameters.confirm && !published && self.node.reads_kept(&site) {
+            return Err(Failure::unconfirmed(sealed::KEYS_UNPINNED));
+        }
         self.command(core_glue::unpin_site(site))?;
         result(&control::Nothing {})
     }
@@ -1804,8 +1813,8 @@ impl Daemon {
         let state = self.node.state();
         let is_new = state.sites.newest(&site).is_none();
         if is_new && state.sealed_sites.get(&site).is_none() {
-            // The state of the node was lost before the first version. The mark
-            // beside the key still says what the site is.
+            // The state of the node was lost before the first version, or the key
+            // was brought here. It still says what the site is.
             let random = core_glue::seal_random(&self.random)?;
             self.command(core_glue::create_sealed(site, random))
                 .map_err(sealed::nothing_published)?;

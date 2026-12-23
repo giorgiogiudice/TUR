@@ -167,8 +167,9 @@ pub enum SiteCommand {
     Replicate(SiteReplicateArgs),
     /// Fetch a site from trusted nodes, and follow its later versions
     Fetch(SiteFetchArgs),
-    /// Give up the copy of a site that was fetched or imported
-    Unpin(SiteArgs),
+    /// Give up the copy of a site that was fetched or imported. The read keys of
+    /// a sealed site go with it
+    Unpin(SiteUnpinArgs),
     /// Withdraw every version of a site of this computer so far
     Withdraw(SiteArgs),
     /// Write a site to a new directory, to carry it on any medium. Its key is
@@ -410,6 +411,19 @@ pub struct SiteCreateArgs {
 pub struct SiteArgs {
     /// Its identifier, or its name on this computer
     pub site: String,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+/// Options of `site unpin`.
+#[derive(Debug, Args)]
+pub struct SiteUnpinArgs {
+    /// The identifier of the site, or its name on this computer
+    pub site: String,
+    /// Yes, also the read keys of a sealed site that can be read here
+    #[arg(long)]
+    pub yes: bool,
     /// How to print
     #[command(flatten)]
     pub output: OutputArgs,
@@ -895,8 +909,9 @@ fn site(command: SiteCommand, client: &mut Client, out: &mut impl Write) -> Resu
             operation(&call, arguments.wait, arguments.output, client, out)
         }
         SiteCommand::Unpin(arguments) => {
-            let value = client.call(&Call::SiteUnpin(control::SiteName {
+            let value = client.call(&Call::SiteUnpin(control::SiteUnpin {
                 site: arguments.site,
+                confirm: arguments.yes,
             }))?;
             show(out, arguments.output, value, |_: Nothing| {
                 "Your copy was given up. What nothing else needs is deleted.\n".to_owned()
@@ -976,7 +991,7 @@ pub(crate) fn operation(
 }
 
 /// The argument itself, or the whole standard input if it is `-`.
-pub(crate) fn argument_or_input(argument: String) -> Result<String, Failure> {
+fn argument_or_input(argument: String) -> Result<String, Failure> {
     if argument != "-" {
         return Ok(argument);
     }
@@ -1479,7 +1494,10 @@ mod tests {
             vec!["tur-networkd", "site", "share", "x"],
             vec!["tur-networkd", "site", "unshare", "x"],
             vec!["tur-networkd", "site", "open", "x"],
-            vec!["tur-networkd", "site", "read-key", "take"],
+            vec!["tur-networkd", "site", "unpin"],
+            // A key is no argument: every user of the computer can read those.
+            vec!["tur-networkd", "site", "read-key", "take", "tur-read:x"],
+            vec!["tur-networkd", "site", "read-key", "take", "-"],
             vec!["tur-networkd", "settings", "set", "enabled", "true"],
             vec!["tur-networkd", "settings", "set", "sealed_keys"],
         ] {
@@ -1504,6 +1522,8 @@ mod tests {
         };
         assert!(!unshare(&[]));
         assert!(unshare(&["--yes"]));
+        let take = ["tur-networkd", "site", "read-key", "take"];
+        assert!(Cli::try_parse_from(take).is_ok());
     }
 
     #[test]

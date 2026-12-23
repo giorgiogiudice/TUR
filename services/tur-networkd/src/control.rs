@@ -43,7 +43,7 @@
 //! | `site_status` | [`SiteName`] | [`SiteStatus`] |
 //! | `site_replicate` | [`SiteReplicate`] | [`Replication`] |
 //! | `site_fetch` | [`SiteFetch`] | [`Operation`] |
-//! | `site_unpin` | [`SiteName`] | [`Nothing`] |
+//! | `site_unpin` | [`SiteUnpin`] | [`Nothing`] |
 //! | `site_withdraw` | [`SiteName`] | [`Nothing`] |
 //! | `site_export` | [`SiteExport`] | [`Operation`] |
 //! | `site_import` | [`SiteImport`] | [`Operation`] |
@@ -129,7 +129,8 @@
 //! read every version of its epoch for ever, and no later epoch. The daemon
 //! writes it nowhere, and neither should a client.
 //!
-//! What cannot be undone needs `confirm`: `site_unshare`, `site_reseal`, and
+//! What cannot be undone needs `confirm`: `site_unshare`, `site_reseal`,
+//! `site_unpin` if the copy is one of a sealed site that can be read here, and
 //! `settings_set` if it deletes something. Without it the answer is
 //! `TUR-NETWORK-CTRL-006`, its message says what would happen, and nothing has.
 
@@ -320,7 +321,7 @@ pub enum Call {
     /// Fetch a site from other nodes.
     SiteFetch(SiteFetch),
     /// Give up the copy of a site that was fetched or imported.
-    SiteUnpin(SiteName),
+    SiteUnpin(SiteUnpin),
     /// Withdraw every version of a site of this computer so far.
     SiteWithdraw(SiteName),
     /// Write a site to a new directory, to carry it on any medium.
@@ -511,6 +512,17 @@ pub struct SiteReplicate {
     pub site: String,
     /// How many copies, from 0 to 32.
     pub copies: u8,
+}
+
+/// The parameters of `site_unpin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteUnpin {
+    /// The site.
+    pub site: String,
+    /// The person knows that the read keys of a sealed site go with the copy.
+    #[serde(default)]
+    pub confirm: bool,
 }
 
 /// The parameters of `site_fetch`.
@@ -1366,8 +1378,9 @@ mod tests {
                 site: "garden".to_owned(),
                 from: Some("x".to_owned()),
             }),
-            Call::SiteUnpin(SiteName {
+            Call::SiteUnpin(SiteUnpin {
                 site: "garden".to_owned(),
+                confirm: false,
             }),
             Call::SiteWithdraw(SiteName {
                 site: "garden".to_owned(),

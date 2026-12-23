@@ -29,8 +29,8 @@
 //! [`crate::daemon`]. Also used elsewhere: `wire::{Open,
 //! FrameDecoder, encode_frame, encode_body, decode_body}` in [`crate::links`],
 //! `record::AddrHint` in [`crate::address`], and `Node::{handle, state, link,
-//! stream_count, id, wrong_blobs, store, replication, sealed_version}` in
-//! [`crate::daemon`].
+//! stream_count, id, wrong_blobs, store, replication, sealed_version,
+//! reads_kept}` in [`crate::daemon`].
 
 use std::fs;
 use std::path::Path;

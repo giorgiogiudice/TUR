@@ -646,7 +646,8 @@ pub fn describe(
     // One that cannot be read is a reason not to publish, and none to hide the
     // site.
     let mark = sealed::Mark::load(directory, &site);
-    let is_sealed = sealed.contains(&site) || !matches!(mark, Ok(None));
+    let by_key = sealed::key_says_sealed(directory, &site);
+    let is_sealed = sealed.contains(&site) || !matches!(mark, Ok(None)) || by_key == Ok(true);
     let title = match mark {
         Ok(Some(mark)) => mark.title,
         _ => present_title(book, &site),

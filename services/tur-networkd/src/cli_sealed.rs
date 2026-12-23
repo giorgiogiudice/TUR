@@ -6,13 +6,13 @@
 //! What cannot be undone needs `--yes`. Without it the daemon refuses, and its
 //! answer says what would have happened.
 
-use std::io::Write;
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use tur_network::settings::HostingSealed;
 
-use crate::cli::{OutputArgs, SiteArgs, absolute, argument_or_input, operation, show};
+use crate::cli::{OutputArgs, SiteArgs, absolute, operation, show};
 use crate::client::Client;
 use crate::control::{self, Call, Nothing};
 use crate::errors::{Failure, ShellCode};
@@ -25,8 +25,10 @@ pub enum ReadKeyCommand {
     /// it to nobody over a way that others can read. A later epoch has another
     /// key, which has to be printed again
     Show(SiteArgs),
-    /// Take a read key that was printed on another computer. A version of the
-    /// site has to be known here already
+    /// Take a read key that was printed on another computer. It is read as one
+    /// line from the standard input, because every user of this computer can see
+    /// the arguments of a program. A version of the site has to be known here
+    /// already
     Take(TakeKeyArgs),
 }
 
@@ -135,9 +137,6 @@ pub struct OpenArgs {
 /// Options of `site read-key take`.
 #[derive(Debug, Args)]
 pub struct TakeKeyArgs {
-    /// The text of the key, or - to read it from the standard input, where
-    /// other users of this computer cannot see it
-    pub text: String,
     /// How to print
     #[command(flatten)]
     pub output: OutputArgs,
@@ -227,7 +226,7 @@ pub(crate) fn read_key(
         }
         ReadKeyCommand::Take(arguments) => {
             let call = Call::SiteReadKeyTake(control::TakeReadKey {
-                text: argument_or_input(arguments.text)?,
+                text: line_of_input()?,
             });
             let value = client.call(&call)?;
             show(
@@ -243,6 +242,22 @@ pub(crate) fn read_key(
             )
         }
     }
+}
+
+/// One line of the standard input, which holds a key.
+fn line_of_input() -> Result<String, Failure> {
+    let input = std::io::stdin().lock();
+    if input.is_terminal() {
+        // If this cannot be shown, the line can still be typed.
+        let _ = writeln!(std::io::stderr(), "Type the read key, and then Enter:");
+    }
+    let mut text = String::new();
+    // More than the daemon would take, so that it can say so.
+    input
+        .take(control::MAX_LINE as u64)
+        .read_line(&mut text)
+        .map_err(|error| Failure::new(ShellCode::Internal, error))?;
+    Ok(text)
 }
 
 pub(crate) fn settings(
