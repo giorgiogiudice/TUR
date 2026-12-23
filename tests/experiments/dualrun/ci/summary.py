@@ -27,6 +27,54 @@ def table(header: list[str], rows: list[list]) -> list[str]:
     return lines + [""]
 
 
+def phase_status(p: dict) -> str | None:
+    """"ran", or what happened instead, with its reason (Experiment.did_not_do_its_work, skip_reason)."""
+    return p.get("status") if not p.get("reason") else f"{p.get('status')}: {p['reason']}"
+
+
+def progress_reports(p: dict) -> str | None:
+    """How the heartbeat's calls to GitHub went. Run 48697718409's table showed "accepted" beside a refused phase,
+    which read as if the phase had been."""
+    beat = p.get("heartbeat")
+    if not beat:
+        return None
+    return f"{beat.get('accepted', 0)} of {beat.get('calls', 0)} calls taken, {beat.get('errors', 0)} errors"
+
+
+NOT_TESTED = "not tested"
+
+
+def refusal_cell(record: dict, refused: str, left: str) -> str | bool:
+    """Whether the check-list refused, only where Windows had left a saved session for it to refuse."""
+    if record.get(refused):
+        return True
+    if record.get(left) == "hibernated":
+        return False
+    return NOT_TESTED if left not in record else f"{NOT_TESTED}: no saved session on the disk ({record[left]})"
+
+
+def resume_cell(record: dict) -> str | float:
+    resume = record.get("native_resume")
+    if not resume:
+        return f"{NOT_TESTED}: not started"
+    if resume.get("start_to_agent_s") is None:
+        return f"never (given up after {(resume.get('no_agent') or {}).get('after_s')} s)"
+    return resume["start_to_agent_s"]
+
+
+def locked_cell(record: dict) -> str | bool:
+    """Whether `shutdown` after the resume answered 1271 (locked): only when Windows was there to be asked."""
+    after = record.get("shutdown_after_resume") or {}
+    if after.get("locked_at_end") is not None:
+        return True
+    asked = [r for r in after.get("end_requests") or [] if r.get("how") == "shutdown"]
+    if not asked:
+        return f"{NOT_TESTED}: no resumed Windows was asked to shut down"
+    if "exit" not in asked[0]:
+        return f"no answer ({asked[0].get('answer') or asked[0].get('error')})"
+    return f"no (exit {asked[0]['exit']})"
+
+
 def outside_writes(s: dict):
     """Writes outside Windows' partitions: the direct session's count at detach, a protected one's in its layer."""
     dropped = (s.get("detach") or {}).get("dropped_writes")
@@ -248,10 +296,11 @@ def write(out: pathlib.Path) -> None:
     if phases:
         lines += ["## Phases (one workflow step each)", ""]
         lines += table(["Phase", "Status", "Minutes", "Limit (min)", "Budget left at start (min)",
-                        "Windows starts after", "Left by an earlier step", "Heartbeat"],
-                       [[name, p.get("status"), p.get("minutes"), p.get("limit_minutes"), p.get("budget_minutes_left"),
+                        "Windows starts after", "Left by an earlier step",
+                        "Progress reports to GitHub (not the phase's result)"],
+                       [[name, phase_status(p), p.get("minutes"), p.get("limit_minutes"), p.get("budget_minutes_left"),
                          p.get("windows_ok_after"), bool(p.get("left_by_an_earlier_step")),
-                         (p.get("heartbeat") or {}).get("api")] for name, p in phases.items()])
+                         progress_reports(p)] for name, p in phases.items()])
     lines += monitor_digest(out)
 
     install = scenarios.get("install", {})
@@ -330,13 +379,13 @@ def write(out: pathlib.Path) -> None:
                 continue
             fast = next((e for e in record.get("ends") or [] if str(e.get("start")).startswith("state-fast")
                          and "anyway" not in str(e.get("start"))), {})
-            resume = record.get("native_resume") or {}
             rows.append([name, record.get("entry_first_in_the_pcs_boot_order"),
-                         f"{fast.get('end')}, {fast.get('end_seconds')} s" + (", FORCED OFF" if fast.get("forced_off") else ""),
-                         record.get("fast_startup_left_on_disk"), record.get("fast_startup_refused"),
-                         record.get("hibernation_refused"),
-                         resume.get("start_to_agent_s") if resume else "not started",
-                         (record.get("shutdown_after_resume") or {}).get("locked_at_end") is not None,
+                         f"{fast.get('end')}, {fast.get('end_seconds')} s" + (", FORCED OFF" if fast.get("forced_off") else "")
+                         if fast else NOT_TESTED,
+                         record.get("fast_startup_left_on_disk", NOT_TESTED),
+                         refusal_cell(record, "fast_startup_refused", "fast_startup_left_on_disk"),
+                         refusal_cell(record, "hibernation_refused", "hibernation_left_on_disk"),
+                         resume_cell(record), locked_cell(record),
                          record.get("forced_off"), record.get("ends_clean")])
         lines += table(["Pass", "First in the PC's BootOrder", "Fast Startup shutdown (end, s)",
                         "Left on disk", "Fast Startup refused", "Hibernation refused", "Resume to agent (s)",

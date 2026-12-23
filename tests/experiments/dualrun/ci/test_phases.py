@@ -941,6 +941,8 @@ class Phased(unittest.TestCase):
         self.assertEqual(run.phase("native0"), 0)
         results = run.results()
         self.assertEqual(results["scenarios"]["install"]["stopped_by"], "QEMU exited")
+        self.assertEqual(results["phases"]["install"]["status"],
+                         "not finished: Windows was not installed; stopped by QEMU exited")
         self.assertEqual(results["scenarios"]["native0"],
                          {"not_run": "the installation did not finish (or did not run in this job)"})
         self.assertEqual(results["phases"]["native0"]["status"], "not run")
@@ -1142,6 +1144,7 @@ class Phased(unittest.TestCase):
         self.assertIn("full", native0b["write"]["error"])
         self.assertNotIn("pc-native-0b", [m["name"] for m in run.lines("machines")])
         self.assertEqual(run.state()["tur_entry"]["stage"], "not written")
+        self.assertTrue(results["phases"]["native0b"]["status"].startswith("not run: not written ("))
         self.assertEqual(results["phases"]["trip-1"]["status"], "ran")
 
     def test_native0b_stopped_from_outside_is_put_back_by_the_next_phase(self):
@@ -1393,6 +1396,7 @@ class Phased(unittest.TestCase):
             self.assertEqual(run.phase(name), 0)
         native0c = run.results()["scenarios"]["native0c"]
         self.assertTrue(native0c["result"].startswith("not started: TUR's entry is not in place"))
+        self.assertTrue(run.results()["phases"]["native0c"]["status"].startswith("refused: not started: TUR's entry"))
         self.assertNotIn("pc-native-0c", [m["name"] for m in run.lines("machines")])
 
     def test_native0c_that_fails_puts_the_store_back(self):
@@ -1517,6 +1521,21 @@ class Phased(unittest.TestCase):
         self.assertNotIn("write", swap)
         self.assertTrue(results["scenarios"]["states-b"]["not_run"].startswith("not started: the order was not swapped"))
         self.assertIn("not_run", results["scenarios"]["locked-guest"]["locked_guest"])
+        # What did no work does not say "ran" (run 48697718409 said it of both), and its step still exits 0.
+        phases = results["phases"]
+        self.assertTrue(phases["swap"]["status"].startswith("refused: Windows is not shut down cleanly"), phases["swap"])
+        self.assertIn("forced off: True", phases["swap"]["status"])
+        self.assertEqual(phases["states-b"]["status"], "not run")
+        self.assertTrue(phases["states-b"]["reason"].startswith("not started: the order was not swapped"))
+        self.assertTrue(phases["locked-guest"]["status"].startswith("not run: Windows was not left shut down cleanly"))
+        self.assertEqual((phases["states-a"]["status"], phases["final"]["status"]), ("ran", "ran"))
+        # The table: no transport word that reads as a result, and nothing claimed about what was not tested.
+        markdown = (run.out / "results.md").read_text()
+        self.assertIn("Progress reports to GitHub (not the phase's result)", markdown)
+        self.assertNotIn("| accepted |", markdown.split("## Phases", 1)[1].split("\n## ", 1)[0])
+        row = next(line for line in markdown.splitlines() if line.startswith("| states-a | 00D0 |"))
+        self.assertIn("| never (given up after", row)
+        self.assertIn("| not tested: no resumed Windows was asked to shut down |", row)
         from dualrunlib import ovmfvars
         self.assertEqual(ovmfvars.boot_entries((run.work / "vm" / "vars-pc.fd").read_bytes())["boot_order"][0], "00D0")
 
@@ -1533,12 +1552,48 @@ class Phased(unittest.TestCase):
         from dualrunlib import ovmfvars
         self.assertEqual(ovmfvars.boot_entries((run.work / "vm" / "vars-pc.fd").read_bytes())["boot_order"][0], "00D0")
 
+    def test_locked_guest_that_never_reached_its_lock_screen_did_no_work(self):
+        run = self.make({"never_ready": ["guest-locked-guest"]})
+        for name in ("install", "native0", "native0b", "locked-guest"):
+            self.assertEqual(run.phase(name), 0)
+        self.assertEqual(run.results()["phases"]["locked-guest"]["status"],
+                         "not run: the guest did not reach the agent, so it was never at its lock screen")
+
     def test_remoteapp_is_never_run(self):
         run = self.make()
         self.assertEqual(run.phase("install"), 0)
         self.assertEqual(run.phase("remoteapp"), 0)
         self.assertTrue(run.results()["scenarios"]["remoteapp"]["not_run"].startswith("excluded"))
         self.assertFalse(any(m["name"].endswith("remoteapp") for m in run.lines("machines")))
+
+
+class PassTable(unittest.TestCase):
+    """summary.py's `states` table: a cell says "not tested" where its precondition never occurred."""
+
+    def test_refusals(self):
+        import summary
+        cell = lambda **record: summary.refusal_cell(record, "refused", "left")
+        self.assertIs(cell(refused=True, left="hibernated"), True)
+        self.assertIs(cell(refused=False, left="hibernated"), False)           # the one that must be seen
+        self.assertEqual(cell(refused=False, left="empty"), "not tested: no saved session on the disk (empty)")
+        self.assertEqual(cell(), "not tested")
+
+    def test_the_shutdown_after_a_resume(self):
+        import summary
+        cell = lambda **after: summary.locked_cell({"shutdown_after_resume": after})
+        power = [{"how": "powerdown", "answer": "sent"}, {"how": "power cut"}]
+        self.assertTrue(cell(end_requests=power).startswith("not tested"))        # state-resume-a of run 48697718409
+        self.assertTrue(summary.locked_cell({}).startswith("not tested"))
+        self.assertIs(cell(end_requests=[{"how": "shutdown", "exit": 1271}], locked_at_end={"x": 1}), True)
+        self.assertEqual(cell(end_requests=[{"how": "shutdown", "exit": 0}]), "no (exit 0)")
+        self.assertEqual(cell(end_requests=[{"how": "shutdown", "answer": "QEMU exited"}]), "no answer (QEMU exited)")
+
+    def test_the_resume(self):
+        import summary
+        self.assertEqual(summary.resume_cell({}), "not tested: not started")
+        self.assertEqual(summary.resume_cell({"native_resume": {"start_to_agent_s": 40.7}}), 40.7)
+        self.assertEqual(summary.resume_cell({"native_resume": {"start_to_agent_s": None, "no_agent": {"after_s": 194.0}}}),
+                         "never (given up after 194.0 s)")
 
 
 class PreviousEnd(unittest.TestCase):

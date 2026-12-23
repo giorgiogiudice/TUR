@@ -65,6 +65,12 @@ While a phase runs, ci/heartbeat.py reports outward every 2 minutes (a GitHub ch
 and writes OUT/host-monitor.jsonl every 30 s. Exit 0 when the harness ran, whatever it
 found; exit 1 when the harness itself failed (a Python exception in the phase).
 
+A phase's status in results.json (phases.*.status) is "ran" only when the phase did what it is
+for, whatever it found. A phase that refused or returned before its work says so instead
+("refused: ...", "not run: ..."; Experiment.did_not_do_its_work), with exit 0 as before: the later
+phases and the uploads depend on it. The workflow's last step (ci/outcome.py) turns the run red
+when a selected phase's status is anything but "ran".
+
 Runs on one CI runner, never on a development machine. The Windows is
 Microsoft's evaluation medium (tests/experiments/dualrun/README.md says how
 it is obtained and what is never kept). Two virtual machine configurations
@@ -736,6 +742,7 @@ class Experiment:
         self.esp_bootstat: bytes | None = None
         self.windows_ok = self.state.get("windows_ok", True)
         self.hb: heartbeat.Heartbeat | None = None
+        self.phase_outcome: str | None = None  # why this phase did not do its work (did_not_do_its_work)
         self.phase_failures: list[str] = []  # a measured failure that fails the phase's step (restart_guest)
         self.instruments = self.phase in INSTRUMENTED_PHASES
         # How long `states` waits for an end request and for a resume (states-a/states-b: SEPARATING_WAIT_S).
@@ -782,6 +789,15 @@ class Experiment:
         except Exception as error:  # noqa: BLE001
             self.log(f"results.md not written: {type(error).__name__}: {error}")
         self.save_state()
+
+    def did_not_do_its_work(self, outcome: str) -> None:
+        """This phase returns without having done what it is for: its status is `outcome` ("refused: <reason>" or
+        "not run: <reason>") instead of "ran" (run_phase). Not for a measured failure: a start that never reached
+        the agent, or a Windows that would not shut down, is what the phase was run to find out.
+
+        Run 48697718409 recorded "ran" for a swap that was refused and for a locked guest that never started."""
+        self.phase_outcome = " ".join(outcome.split())[:500]
+        self.log(f"  this phase did not do its work: {self.phase_outcome}")
 
     def save_state(self) -> None:
         self.state["windows_ok"] = self.windows_ok
@@ -2127,6 +2143,7 @@ class Experiment:
         out["after_full_shutdown"] = self.volume_and_check()
         if not s.ready:
             out["stopped"] = "the first start of this scenario did not reach the agent"
+            self.did_not_do_its_work(f"not run: {out['stopped']}; nothing after it was measured")
             self.states_leave_clean(out, starts, suffix)
             return
 
@@ -2449,6 +2466,7 @@ class Experiment:
         self.end(n, "shutdown")
         out["documents_before"] = (before or {}).get("count")
         if before is None:
+            self.did_not_do_its_work("not run: no list of documents from the native start before the sessions")
             return
         disk_before = sparse_sha(self.disk)
 
@@ -2667,6 +2685,7 @@ class Experiment:
                 self.end(g, "kill")
             else:
                 self.results["sessions"].append(g.info)
+            self.did_not_do_its_work("not run: the guest did not reach the agent, or was refused")
             return
         m = g.machine
         out["hyperv"], out["balloon_device"] = g.info.get("hyperv"), g.info.get("balloon_device")
@@ -2929,6 +2948,8 @@ class Experiment:
             self.state["installed_windows"] = {k: out.get(k) for k in ("windows", "image_index", "seconds",
                                                                        "disk_allocated_gib")}
             self.state["tur_partition"] = self.tur_partition
+        else:
+            self.did_not_do_its_work(f"not finished: Windows was not installed; stopped by {out.get('stopped_by')}")
 
     def phase_native0(self, out: dict) -> None:
         """Before any guest session: the boot state as the installation left it, the first native start, the baseline."""
@@ -3023,6 +3044,7 @@ class Experiment:
         if esp is None:
             self.state["tur_entry"] = {"stage": "not written", "why": "the EFI system partition could not be read"}
             out["result"] = "not written: the EFI system partition could not be read; the trips run without the entry"
+            self.did_not_do_its_work(f"not run: {out['result']}")
             return
         backup = self.vm / self.TUR_BACKUP
         fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -3040,6 +3062,7 @@ class Experiment:
                 out["restore"] = self.restore_pc_vars("the entry was not written as intended")
             self.state["tur_entry"].update(stage="not written", why=write.get("error"))
             out["result"] = f"not written ({write.get('error')}); the store is as before; the trips run without the entry"
+            self.did_not_do_its_work(f"not run: {out['result']}")
             return
         self.state["tur_entry"].update(stage="written", number=write["number"], value_sha256=write["value_sha256"])
         self.save_state()
@@ -3065,6 +3088,7 @@ class Experiment:
         if tur.get("stage") != "in place for the trips":
             out["result"] = (f"not started: TUR's entry is not in place (stage {tur.get('stage')!r}); a control start "
                              "needs it")
+            self.did_not_do_its_work(f"refused: {out['result']}")
             return
         tur["stage"] = "starting native-0c"
         self.save_state()
@@ -3155,6 +3179,7 @@ class Experiment:
         if tur.get("stage") != "in place for the trips" or not tur.get("number"):
             out["result"] = f"refused: TUR's entry is not in place (stage {tur.get('stage')!r}); nothing to swap"
             self.state["swap"]["why"] = out["result"]
+            self.did_not_do_its_work(out["result"])
             return
         out["before"] = self.volume_and_check()
         left = self.state.get("left_not_shut_down")
@@ -3165,7 +3190,12 @@ class Experiment:
             out["after_cleaning_start"] = self.volume_and_check()
             if s.info.get("forced_off") or not self.clean_disk(out["after_cleaning_start"]):
                 out["result"] = "refused: Windows is not shut down cleanly, even after a cleaning start"
+                refused = out["after_cleaning_start"]["check"]["refusals"]
+                out["result"] += (f" (forced off: {bool(s.info.get('forced_off'))}; the check-list: "
+                                  f"{', '.join(refused) or 'accepts'}; hibernation file: "
+                                  f"{self.system_hibernation(out['after_cleaning_start']['volume'])})")
                 self.state["swap"]["why"] = out["result"]
+                self.did_not_do_its_work(out["result"])
                 return
             self.state.pop("left_not_shut_down", None)
         data = self.pc_vars.read_bytes()
@@ -3174,6 +3204,7 @@ class Experiment:
         except ovmfvars.VarsError as error:
             out["result"] = f"refused: no Windows entry in the PC's BootOrder ({error})"[:400]
             self.state["swap"]["why"] = out["result"]
+            self.did_not_do_its_work(out["result"])
             return
         old = [f"{n:04X}" for n in _boot_order(ovmfvars.current(data).get("BootOrder"))]
         order = [windows, tur["number"]] + [n for n in old if n not in (windows, tur["number"])]
@@ -3192,6 +3223,7 @@ class Experiment:
                 out["restore"] = self.restore_before_swap("the order was not written as intended")
             self.state["swap"].update(stage="not written", why=write.get("error"))
             out["result"] = f"not written ({write.get('error')}); states-b is not run"
+            self.did_not_do_its_work(f"not run: {out['result']}")
             return
         self.state["swap"]["stage"] = "starting"
         self.save_state()
@@ -3256,8 +3288,26 @@ class Experiment:
         is attached only to a disk the check-list accepts)."""
         if self.state.get("left_not_shut_down"):
             out["locked_guest"] = {"not_run": f"Windows was not left shut down cleanly: {self.state['left_not_shut_down']}"}
+            self.did_not_do_its_work(f"not run: {out['locked_guest']['not_run']}")
             return
         self.states_locked_guest(dict(out, ends_clean=True), into=out, tag="locked-guest")
+        record = out["locked_guest"]
+        if record.get("not_run"):
+            self.did_not_do_its_work(f"not run: {record['not_run']}")
+        elif (record.get("attach") or {}).get("exit"):
+            self.did_not_do_its_work(self.refused_guest(record["attach"]))
+        elif record.get("start_error") or record.get("start_to_agent_s") is None:
+            self.did_not_do_its_work("not run: the guest did not reach the agent, so it was never at its lock screen")
+        elif not record.get("locked"):
+            self.did_not_do_its_work("not run: Windows was not seen to be locked before the power button "
+                                     f"({record.get('lock_error') or record.get('lock')})")
+
+    @staticmethod
+    def refused_guest(attach: dict | None) -> str:
+        """The outcome of a phase whose only guest the launcher did not attach."""
+        attach = attach or {}
+        why = "; ".join(filter(None, [", ".join(attach.get("refusals") or []), attach.get("error")]))
+        return f"refused: the launcher did not let the guest start ({why or 'no reason given'})"
 
     def phase_trip(self, out: dict, number: int) -> None:
         """One registered round trip of H1: the disk as TUR's guest in DIRECT mode, then Windows by itself.
@@ -3291,6 +3341,7 @@ class Experiment:
         if g.info.get("refused") or not g.machine:
             out["guest"] = {"refused": g.info.get("attach"), "start_error": g.info.get("start_error")}
             self.results["sessions"].append(g.info)
+            self.did_not_do_its_work(self.refused_guest(g.info.get("attach")) + "; only the native start ran")
         else:
             if g.ready:
                 self.settle(g, 30)
@@ -3394,6 +3445,7 @@ class Experiment:
             out["boot_state_after"] = self.boot_state(tag, g, session_vars=self.vm / f"vars-{tag}.fd")
         else:
             self.results["sessions"].append(g.info)
+            self.did_not_do_its_work(self.refused_guest(g.info.get("attach")))
         self.state.setdefault("hyperv_works", {})[which] = bool(g.ready and g.info.get("start_error") is None)
 
     def phase_guest_hv_basic(self, out: dict) -> None:
@@ -3408,6 +3460,11 @@ class Experiment:
         out["hyperv_chosen"] = choice
         out["hyperv_chosen_because"] = {"full": works.get("full"), "basic": works.get("basic")}
         self.scenario_controller(out, hyperv=choice)
+        parts = {tag: out.get(tag) or {} for tag in ("on-ahci", "secure-boot-enforced")}
+        why = [f"{tag}: {part.get('not_run') or self.refused_guest(part.get('attach'))}" for tag, part in parts.items()
+               if part.get("not_run") or (part.get("attach") or {}).get("exit")]
+        if len(why) == len(parts):
+            self.did_not_do_its_work("not run: neither part ran (" + "; ".join(why) + ")")
 
     # -- driver -------------------------------------------------------------
 
@@ -3478,7 +3535,7 @@ class Experiment:
                     scenario["restored_by_a_later_phase"] = record["tur_entry_restored"]
             reason = self.skip_reason(name)
             if reason:
-                record["status"] = "not run"
+                record["status"], record["reason"] = "not run", reason
                 self.results["scenarios"][name] = {"not_run": reason}
                 self.log(f"=== phase {name}: NOT RUN: {reason}")
             else:
@@ -3495,7 +3552,7 @@ class Experiment:
                         method(out)
                     else:
                         getattr(self, f"scenario_{name}")(out)
-                    record["status"] = "ran"
+                    record["status"] = self.phase_outcome or "ran"
                     if self.phase_failures:
                         # Measured, not a harness error, but the step fails so that it shows (restart_guest).
                         crashed = True
