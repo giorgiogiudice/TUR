@@ -44,9 +44,9 @@ const MARK_KIND: &str = "tur-networkd-sealed-site";
 /// the design.
 pub const READER_REMOVED: &str = "This node is no longer given keys for this site. It keeps \
     everything it has fetched, and the keys to everything that is in the site now. It will not \
-    be able to read what you publish from the next version on, where that differs from what is \
-    there now. To change the keys of everything, use `site reseal`; that sends the whole site \
-    to every host again.";
+    be able to read what you publish from the next version on, except for parts that are the \
+    same as in a version it could read. To change the keys of everything, use `site reseal`; \
+    that sends the whole site to every host again.";
 
 /// What is added for a node that gets every key anyway.
 pub const STILL_A_READER: &str = "But this is a node of yours with the ability seal-keys, so it \
@@ -266,6 +266,7 @@ mod tests {
     #[test]
     fn the_warning_about_a_reader_says_what_it_keeps() {
         assert!(READER_REMOVED.contains("It keeps everything it has fetched, and the keys"));
+        assert!(READER_REMOVED.contains("except for parts that are the same as in a version"));
         assert!(!READER_REMOVED.contains("  "));
         assert!(reseal_cost(12_345).contains("about 12345 bytes for each"));
     }
