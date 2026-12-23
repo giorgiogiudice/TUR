@@ -27,6 +27,7 @@
 //! * [`content`]: content by its hash, chunks and manifests.
 //! * [`blobstore`]: where blobs are kept, and which of them.
 //! * [`site`]: sites, their keys, signed versions, withdrawals and names.
+//! * [`package`]: a whole site in a directory, to carry on any medium.
 //! * [`settings`]: the settings, all of which start switched off.
 //! * [`node`]: the node itself, which joins all of the above.
 //! * [`files`]: how state files are read and written.
@@ -107,6 +108,7 @@ pub mod identity;
 mod keys;
 pub mod message;
 pub mod node;
+pub mod package;
 pub mod pairing;
 pub mod record;
 pub mod settings;
