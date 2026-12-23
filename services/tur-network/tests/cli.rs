@@ -251,9 +251,8 @@ fn a_revocation_waits_for_the_other_computers_of_the_person() {
         )
     };
     let entries = [entry(&other), entry(&stolen)].join(",");
-    let list = format!(
-        "{{\"schema_version\":1,\"kind\":\"tur-network-trust\",\"entries\":[{entries}]}}"
-    );
+    let list =
+        format!("{{\"schema_version\":1,\"kind\":\"tur-network-trust\",\"entries\":[{entries}]}}");
     std::fs::write(scratch.state().join("trust.json"), list).expect("written");
 
     let revoked = scratch.json(&["trust", "revoke", &stolen]);
@@ -350,7 +349,11 @@ fn nothing_is_changed_while_another_program_holds_the_state() {
         scratch.refused(command, "TUR-NETWORK-NODE-013");
     }
     let refused = scratch.run(&["settings", "set", "max_peers", "8"]);
-    assert!(refused.stderr.contains("tur-networkd"), "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("tur-networkd"),
+        "{}",
+        refused.stderr
+    );
     // Reading needs no lock.
     let settings = scratch.json(&["settings", "show"]);
     assert_eq!(settings["max_peers"], 7);

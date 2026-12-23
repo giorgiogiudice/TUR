@@ -744,8 +744,7 @@ fn a_reader_keeps_a_withdrawn_copy_and_gives_it_to_nobody() {
     network.command(a, Command::WithdrawSite { envelope });
     network.advance(2);
     let missing = |answers: &[Vec<u8>]| {
-        answers.len() == 1
-            && decode_body::<BlobReply>(&answers[0]) == Ok(BlobReply::Missing { id })
+        answers.len() == 1 && decode_body::<BlobReply>(&answers[0]) == Ok(BlobReply::Missing { id })
     };
     let answers = say(&mut network, e, 9001, &BlobRequest::Want { id });
     assert!(missing(&answers));
