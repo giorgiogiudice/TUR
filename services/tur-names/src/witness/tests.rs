@@ -1,24 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 
 use super::*;
-use crate::op::Action as Change;
-use crate::owner::OwnerSpec;
+use crate::ids::Commitment;
 use crate::testing::{
-    EPOCH_MS, block_after, certify, genesis, leader, name, owner, sign, site, witness,
+    EPOCH_MS, announce, block_after, certify, genesis, leader, note, owner, register, sign,
+    witness,
 };
 
-/// An operation that is valid on an empty ledger.
-fn registration(subject: &str) -> SignedOperation {
-    let chain = Chain::new(genesis(4));
-    registration_on(&chain, subject)
-}
-
-fn registration_on(chain: &Chain, subject: &str) -> SignedOperation {
-    let action = Change::Register {
-        owner: OwnerSpec::single(owner(1).key()),
-        target: Some(site(1)),
-    };
-    sign(chain.final_state(), subject, action, &[&owner(1)])
+/// Operation `number` of those that are valid on an empty ledger.
+fn noted(number: u8) -> SignedOperation {
+    note(&State::new(&genesis(4)), number)
 }
 
 /// The first epoch from one on that this witness does not lead.
@@ -98,7 +89,7 @@ fn a_witness_alone_finalises_and_then_rests() {
     let mut alone =
         Witness::new(witness(0), Arc::clone(&genesis), &Saved::default()).expect("a witness");
     assert_eq!(proposals(&alone.handle(Event::Tick, 10 * EPOCH_MS)), 0);
-    let operation = registration_on(alone.chain(), "example.tur");
+    let operation = note(alone.chain().final_state(), 1);
     let id = operation.id();
     let actions = alone.handle(Event::Submitted(operation), 10 * EPOCH_MS + 1);
     assert!(actions.contains(&Action::Notify(Notice::Accepted(id))));
@@ -117,7 +108,8 @@ fn a_witness_alone_finalises_and_then_rests() {
     // The operation, and two blocks that bury it.
     assert_eq!(proposed, vec![1, 1, 1, 0, 0, 0]);
     assert_eq!(alone.chain().final_height(), 2);
-    let record = alone.chain().final_state().record(&name("example.tur"));
+    let commitment = Commitment::from_bytes([1; 32]);
+    let record = alone.chain().final_state().commitment(&commitment);
     assert!(record.is_some());
     assert_eq!(alone.waiting(), 0);
 
@@ -139,7 +131,7 @@ fn a_leader_proposes_once_in_its_epoch() {
     let mut leader = fresh(0);
     let epoch = epoch_of(0, 100);
     let before = (epoch - 1) * EPOCH_MS;
-    leader.handle(Event::Submitted(registration("example.tur")), before);
+    leader.handle(Event::Submitted(noted(1)), before);
     let actions = leader.handle(Event::Tick, epoch * EPOCH_MS);
     assert_eq!(proposals(&actions), 1);
     assert_eq!(leader.votes().epoch, epoch);
@@ -154,7 +146,7 @@ fn a_vote_is_stored_before_it_leaves() {
     let mut voter = fresh(0);
     let epoch = epoch_of_another(0, 100);
     let from = leader(&genesis(4), epoch);
-    let operation = registration("example.tur");
+    let operation = noted(1);
     let root = voter.chain().final_id();
     let block = block_after(voter.chain(), root, 1, epoch, vec![operation]);
     let id = block.id();
@@ -189,12 +181,12 @@ fn a_second_block_of_a_leader_gets_no_vote_and_is_reported() {
     let epoch = epoch_of_another(0, 100);
     let from = leader(&genesis(4), epoch);
     let root = voter.chain().final_id();
-    let make = |chain: &Chain, subject: &str| {
-        block_after(chain, root, 1, epoch, vec![registration(subject)])
+    let make = |chain: &Chain, number: u8| {
+        block_after(chain, root, 1, epoch, vec![noted(number)])
     };
-    let first = make(voter.chain(), "one.tur");
-    let second = make(voter.chain(), "two.tur");
-    let third = make(voter.chain(), "three.tur");
+    let first = make(voter.chain(), 1);
+    let second = make(voter.chain(), 2);
+    let third = make(voter.chain(), 3);
     let first_id = first.id();
     let actions = give(&mut voter, from, proposal(first), epoch);
     assert_eq!(votes(&actions), vec![first_id]);
@@ -233,8 +225,8 @@ fn a_restarted_witness_does_not_vote_twice() {
     let epoch = epoch_of_another(0, 100);
     let from = leader(&genesis(4), epoch);
     let root = voter.chain().final_id();
-    let first = block_after(voter.chain(), root, 1, epoch, vec![registration("one.tur")]);
-    let second = block_after(voter.chain(), root, 1, epoch, vec![registration("two.tur")]);
+    let first = block_after(voter.chain(), root, 1, epoch, vec![noted(1)]);
+    let second = block_after(voter.chain(), root, 1, epoch, vec![noted(2)]);
     let mut saved = Saved::default();
     for action in give(&mut voter, from, proposal(first), epoch) {
         if let Action::Persist(stored) = action {
@@ -253,11 +245,16 @@ fn a_witness_that_forgot_a_chain_does_not_help_a_shorter_one() {
     let block = || {
         let chain = Chain::new(genesis(4));
         let root = chain.final_id();
-        block_after(&chain, root, 1, epoch, vec![registration("one.tur")])
+        block_after(&chain, root, 1, epoch, vec![noted(1)])
     };
     // It knew a notarized chain of one block, and only that is left of it.
-    let mut saved = Saved::default();
-    saved.votes.notarized_height = 1;
+    let saved = Saved {
+        votes: VoteRecord {
+            notarized_height: 1,
+            ..VoteRecord::default()
+        },
+        ..Saved::default()
+    };
     let mut forgetful = Witness::new(witness(0), genesis(4), &saved).expect("restarted");
     let actions = give(&mut forgetful, from, proposal(block()), epoch);
     assert!(votes(&actions).is_empty());
@@ -272,7 +269,7 @@ fn only_the_current_epoch_gets_a_vote() {
     let from = leader(&genesis(4), epoch);
     let chain = Chain::new(genesis(4));
     let root = chain.final_id();
-    let block = block_after(&chain, root, 1, epoch, vec![registration("one.tur")]);
+    let block = block_after(&chain, root, 1, epoch, vec![noted(1)]);
 
     let mut late = fresh(0);
     let actions = give(&mut late, from, proposal(block.clone()), epoch + 1);
@@ -302,7 +299,7 @@ fn a_witness_fetches_the_parent_and_votes_then() {
     let from = leader(&genesis(4), epoch);
     let mut source = Chain::new(genesis(4));
     let root = source.final_id();
-    let operations = vec![registration("one.tur")];
+    let operations = vec![noted(1)];
     let parent = block_after(&source, root, 1, first_epoch, operations);
     let parent = certify(&genesis(4), parent, first_epoch, 2);
     assert_eq!(source.add_certified(&parent), Ok(true));
@@ -335,7 +332,7 @@ fn what_only_witnesses_say_is_not_taken_from_others() {
     let mut voter = fresh(0);
     let epoch = epoch_of_another(0, 100);
     let root = voter.chain().final_id();
-    let block = block_after(voter.chain(), root, 1, epoch, vec![registration("one.tur")]);
+    let block = block_after(voter.chain(), root, 1, epoch, vec![noted(1)]);
     let id = block.id();
     let actions = give(&mut voter, 9, proposal(block), epoch);
     assert!(votes(&actions).is_empty());
@@ -360,26 +357,61 @@ fn a_submitted_operation_gets_an_answer_and_is_passed_on() {
         })
     };
     let passed_on = |actions: &[Action]| {
-        actions.iter().any(|action| {
-            matches!(
-                action,
-                Action::Broadcast {
-                    message: Message::Submit { .. }
-                }
-            )
-        })
+        actions
+            .iter()
+            .filter(|action| {
+                matches!(
+                    action,
+                    Action::Send {
+                        message: Message::Submit { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
     };
-    let actions = give(&mut voter, 9, submit(registration("one.tur")), 100);
+    let actions = give(&mut voter, 9, submit(noted(1)), 100);
     assert_eq!(result(&actions), Some(None));
-    assert!(passed_on(&actions));
-    // Another witness passed it on already.
-    let actions = give(&mut voter, 1, submit(registration("two.tur")), 100);
+    assert_eq!(passed_on(&actions), 3);
+    // From another witness as well: it may have told nobody else.
+    let actions = give(&mut voter, 1, submit(noted(2)), 100);
     assert_eq!(result(&actions), None);
-    assert!(!passed_on(&actions));
+    assert_eq!(passed_on(&actions), 2);
+    // But only once.
+    for from in [1, 2, 9] {
+        let actions = give(&mut voter, from, submit(noted(2)), 100);
+        assert_eq!(passed_on(&actions), 0);
+    }
     assert_eq!(voter.waiting(), 2);
-    let actions = give(&mut voter, 9, submit(registration("one.com")), 100);
+    let empty = State::new(&genesis(4));
+    let closed = sign(&empty, "one.com", register(1), &[&owner(1)]);
+    let actions = give(&mut voter, 9, submit(closed), 100);
     assert_eq!(result(&actions), Some(Some(NamesCode::SuffixClosed)));
-    assert!(!passed_on(&actions));
+    assert_eq!(passed_on(&actions), 0);
+}
+
+#[test]
+fn an_operation_waits_until_it_is_final() {
+    let genesis = genesis(4);
+    let mut voter = fresh(0);
+    voter.handle(Event::Submitted(noted(1)), 99 * EPOCH_MS);
+    assert_eq!(voter.waiting(), 1);
+    let mut source = Chain::new(Arc::clone(&genesis));
+    let mut parent = source.final_id();
+    let mut operations = vec![noted(1)];
+    for (height, epoch, waiting) in [(1, 100, 1), (2, 101, 1), (3, 102, 0)] {
+        let ops = std::mem::take(&mut operations);
+        let block = block_after(&source, parent, height, epoch, ops);
+        let certified = certify(&genesis, block, epoch, 2);
+        assert_eq!(source.add_certified(&certified), Ok(true));
+        parent = certified.block.id();
+        let blocks = Message::Blocks {
+            blocks: vec![certified],
+            more: false,
+        };
+        give(&mut voter, 1, blocks, 110);
+        assert_eq!(voter.waiting(), waiting, "{height}");
+    }
 }
 
 #[test]
@@ -401,7 +433,7 @@ fn a_question_is_answered_with_blocks_and_a_statement() {
     assert!(blocks.is_empty());
     let (who, head) = head.open(&genesis(4)).expect("good");
     assert_eq!(who, witness(0).node_id());
-    assert_eq!((head.epoch, head.final_height), (100, 0));
+    assert_eq!((head.at, head.final_height), (100 * EPOCH_MS, 0));
 }
 
 #[test]
@@ -411,7 +443,7 @@ fn a_clock_that_was_set_back_makes_nobody_sign() {
     voter.handle(Event::Tick, (epoch + 1) * EPOCH_MS);
     let from = leader(&genesis(4), epoch);
     let root = voter.chain().final_id();
-    let block = block_after(voter.chain(), root, 1, epoch, vec![registration("one.tur")]);
+    let block = block_after(voter.chain(), root, 1, epoch, vec![noted(1)]);
     let actions = give(&mut voter, from, proposal(block), epoch);
     assert!(votes(&actions).is_empty());
 }
@@ -419,18 +451,23 @@ fn a_clock_that_was_set_back_makes_nobody_sign() {
 #[test]
 fn the_waiting_operations_for_one_name_are_bounded() {
     let mut voter = fresh(0);
-    let chain = Chain::new(genesis(4));
+    let empty = State::new(&genesis(4));
+    // Nine people announced the same name, and none knows of the others.
+    let announcements = (1..=9u8)
+        .map(|number| {
+            let action = announce(&empty, "one.tur", number);
+            sign(&empty, "", action, &[&owner(number)])
+        })
+        .collect();
+    let root = voter.chain().final_id();
+    let block = block_after(voter.chain(), root, 1, 90, announcements);
+    let blocks = Message::Blocks {
+        blocks: vec![certify(&genesis(4), block, 90, 2)],
+        more: false,
+    };
+    give(&mut voter, 1, blocks, 100);
     for number in 1..=9u8 {
-        let action = Change::Register {
-            owner: OwnerSpec::single(owner(number).key()),
-            target: None,
-        };
-        let operation = sign(
-            chain.final_state(),
-            "one.tur",
-            action,
-            &[&owner(number)],
-        );
+        let operation = sign(&empty, "one.tur", register(number), &[&owner(number)]);
         voter.handle(Event::Submitted(operation), 100 * EPOCH_MS);
     }
     assert_eq!(voter.waiting(), MAX_PENDING_PER_NAME);

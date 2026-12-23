@@ -28,26 +28,31 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
-use tur_network::files::write_atomic;
-use tur_network::{NodeId, SiteId};
+use tur_network::files::{FILE_MODE, write_atomic};
+use tur_network::{ContentId, NodeId, SiteId};
 
 use crate::SCHEMA_VERSION;
 use crate::block::{Genesis, GenesisBody};
 use crate::codes::{CodeEntry, NamesCode, NamesError, registry};
-use crate::ids::{LedgerId, NameId, NoteHash, OpId};
+use crate::ids::{LedgerId, NameId, NoteHash, OpId, Salt};
 use crate::name::Name;
 use crate::op::{
-    Action, Operation, Permission, Recovery, SignedOperation, SubnameMode, TargetChoice,
+    Action, Operation, Permission, Pin, Recovery, SignedOperation, SubnameMode, Target,
+    TargetChoice, commitment, target_text,
 };
 use crate::owner::{OwnerKey, OwnerSpec, load_owner_key, write_new_owner_key};
 use crate::record::{HistoryEntry, NameRecord};
 use crate::snapshot::{ReadSnapshot, Snapshot};
+
+/// One second in milliseconds.
+const SECOND_MS: u64 = 1000;
 
 /// One hour in milliseconds.
 const HOUR_MS: u64 = 3_600_000;
@@ -133,8 +138,9 @@ pub struct GenesisArgs {
     /// The node identifier of a witness; repeat it for each of them
     #[arg(long = "witness", value_name = "NODE", required = true)]
     pub witnesses: Vec<String>,
-    /// A label under which anybody may register names; repeat it for more
-    #[arg(long = "suffix", value_name = "LABEL", required = true)]
+    /// A suffix under which anybody may register names, best one that ends
+    /// with .alt; repeat it for more
+    #[arg(long = "suffix", value_name = "SUFFIX", required = true)]
     pub suffixes: Vec<String>,
     /// The length of an epoch in milliseconds
     #[arg(long, value_name = "MS", default_value_t = 2000)]
@@ -142,12 +148,18 @@ pub struct GenesisArgs {
     /// The most operations in one block
     #[arg(long, value_name = "N", default_value_t = 16)]
     pub max_ops: u32,
-    /// How many names one key can register in one day
+    /// How many names one key can announce in one day
     #[arg(long, value_name = "N", default_value_t = 5)]
     pub registrations_per_day: u32,
     /// The shortest delay of a recovery, in hours
     #[arg(long, value_name = "HOURS", default_value_t = 168)]
     pub min_recovery_hours: u64,
+    /// The shortest time between announcing and registering a name, in seconds
+    #[arg(long, value_name = "SECONDS", default_value_t = 60)]
+    pub min_commit_seconds: u64,
+    /// The longest time between announcing and registering a name, in hours
+    #[arg(long, value_name = "HOURS", default_value_t = 24)]
+    pub max_commit_hours: u64,
     /// Words for people, and to tell this ledger from others
     #[arg(long, value_name = "TEXT", default_value = "")]
     pub note: String,
@@ -218,12 +230,31 @@ impl PermissionArg {
 /// The commands under `op`.
 #[derive(Debug, Subcommand)]
 pub enum OpCommand {
-    /// Register a name. The keys that sign own it, unless --to says otherwise
+    /// Announce a registration without saying which name. Keep the salt file
+    /// secret, and register when the ledger has had this for long enough
+    RegisterCommit {
+        /// What every operation has.
+        #[command(flatten)]
+        common: Common,
+        /// The new file for the secret random part, needed to register
+        #[arg(long, value_name = "FILE")]
+        salt_file: PathBuf,
+        /// A key of the owner, if not the keys that sign; repeat it for several
+        #[arg(long = "to", value_name = "OWNER-KEY")]
+        to: Vec<String>,
+        /// How many of the keys have to sign. Needed if there are several
+        #[arg(long, value_name = "N")]
+        threshold: Option<u8>,
+    },
+    /// Register a name that was announced, with the same name and owner
     Register {
         /// What every operation has.
         #[command(flatten)]
         common: Common,
-        /// A key of the owner; repeat it for an owner of several keys
+        /// The file that `op register-commit` wrote
+        #[arg(long, value_name = "FILE")]
+        salt_file: PathBuf,
+        /// A key of the owner, if not the keys that sign; repeat it for several
         #[arg(long = "to", value_name = "OWNER-KEY")]
         to: Vec<String>,
         /// How many of the keys have to sign. Needed if there are several
@@ -232,6 +263,9 @@ pub enum OpCommand {
         /// The site the name shows
         #[arg(long, value_name = "SITE")]
         target: Option<String>,
+        /// Show only this version of the site
+        #[arg(long, value_name = "NUMBER:RECORD", requires = "target")]
+        pin: Option<String>,
     },
     /// Change the site a name shows, or show none
     SetTarget {
@@ -241,6 +275,9 @@ pub enum OpCommand {
         /// The site
         #[arg(long, value_name = "SITE", required_unless_present = "none")]
         target: Option<String>,
+        /// Show only this version of the site
+        #[arg(long, value_name = "NUMBER:RECORD", conflicts_with = "none")]
+        pin: Option<String>,
         /// Show no site
         #[arg(long, conflicts_with = "target")]
         none: bool,
@@ -287,6 +324,15 @@ pub enum OpCommand {
         #[arg(long, conflicts_with = "by")]
         none: bool,
     },
+    /// Take other keys as the same owner. Administrators and recovery stay
+    RotateOwner {
+        /// What every operation has.
+        #[command(flatten)]
+        common: Common,
+        /// The new keys.
+        #[command(flatten)]
+        new_owner: OwnerArgs,
+    },
     /// Offer a name to a new owner. It stays yours until they accept
     TransferStart {
         /// What every operation has.
@@ -316,6 +362,9 @@ pub enum OpCommand {
         /// Show this site from now on
         #[arg(long, value_name = "SITE", conflicts_with = "clear_target")]
         target: Option<String>,
+        /// Show only this version of the site, be it the old one or --target
+        #[arg(long, value_name = "NUMBER:RECORD", conflicts_with = "clear_target")]
+        pin: Option<String>,
         /// Show no site from now on
         #[arg(long)]
         clear_target: bool,
@@ -483,6 +532,7 @@ struct KeyReport {
     kind: &'static str,
     key: OwnerKey,
     fingerprint: String,
+    spoken: String,
 }
 
 #[derive(Serialize)]
@@ -499,6 +549,9 @@ struct GenesisReport<'a> {
     max_ops: u32,
     max_registrations_per_key_per_day: u32,
     min_recovery_delay_ms: u64,
+    min_commit_age_ms: u64,
+    max_commit_age_ms: u64,
+    warnings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -519,7 +572,7 @@ struct NameLine<'a> {
     owner: &'a OwnerSpec,
     epoch: u64,
     version: u64,
-    target: Option<SiteId>,
+    target: Option<Target>,
 }
 
 #[derive(Serialize)]
@@ -595,7 +648,7 @@ fn dispatch(cli: &Cli, out: &mut dyn Write) -> Result<(), Failure> {
     match &cli.command {
         Command::Key { command } => match command {
             KeyCommand::New { file } => {
-                let secret = write_new_owner_key(file, random_seed()?)?;
+                let secret = write_new_owner_key(file, random_bytes()?)?;
                 print_key(secret.key(), json, out)
             }
             KeyCommand::Show { file } => print_key(load_owner_key(file)?.key(), json, out),
@@ -645,6 +698,10 @@ fn read_text(path: &Path) -> Result<String, NamesError> {
 
 /// Writes a new file. One that exists is left alone.
 fn write_new(path: &Path, text: &str) -> Result<(), NamesError> {
+    write_new_as(path, text, 0o644)
+}
+
+fn write_new_as(path: &Path, text: &str, mode: u32) -> Result<(), NamesError> {
     let unwritable = |reason: String| {
         NamesError::new(
             NamesCode::FileUnwritable,
@@ -654,6 +711,7 @@ fn write_new(path: &Path, text: &str) -> Result<(), NamesError> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(mode)
         .open(path)
         .map_err(|error| unwritable(error.to_string()))?;
     file.write_all(text.as_bytes())
@@ -661,7 +719,7 @@ fn write_new(path: &Path, text: &str) -> Result<(), NamesError> {
         .map_err(|error| unwritable(error.to_string()))
 }
 
-fn random_seed() -> Result<[u8; 32], NamesError> {
+fn random_bytes() -> Result<[u8; 32], NamesError> {
     let mut seed = [0u8; 32];
     SystemRandom::new().fill(&mut seed).map_err(|_| {
         NamesError::new(
@@ -695,8 +753,35 @@ fn parse_site(text: &str) -> Result<SiteId, Failure> {
         .map_err(|error| Failure::Usage(format!("not a site: {}", error.detail)))
 }
 
-fn parse_site_option(text: Option<&str>) -> Result<Option<SiteId>, Failure> {
-    text.map(parse_site).transpose()
+/// A version of a site, as `NUMBER:RECORD`.
+fn parse_pin(text: &str) -> Result<Pin, Failure> {
+    let pin = text.split_once(':').and_then(|(seq, record)| {
+        Some(Pin {
+            seq: seq.parse::<u64>().ok()?,
+            record_id: record.parse::<ContentId>().ok()?,
+        })
+    });
+    pin.ok_or_else(|| {
+        Failure::Usage("a version is its number, a colon and the record's identifier".to_owned())
+    })
+}
+
+fn parse_target(site: Option<&str>, pin: Option<&str>) -> Result<Option<Target>, Failure> {
+    let pin = pin.map(parse_pin).transpose()?;
+    let site = site.map(parse_site).transpose()?;
+    Ok(site.map(|site| Target { site, pin }))
+}
+
+/// The owner of a new name: the keys that were given, or else those that sign.
+fn new_owner(common: &Common, to: &[String], threshold: Option<u8>) -> Result<OwnerSpec, Failure> {
+    if !to.is_empty() {
+        return parse_owner(to, threshold);
+    }
+    let mut keys: Vec<OwnerKey> = Vec::new();
+    for path in &common.keys {
+        keys.push(load_owner_key(path)?.key());
+    }
+    owner_of(keys, threshold)
 }
 
 /// An owner of these keys. One key needs no threshold; for several the person
@@ -755,6 +840,7 @@ fn print_key(key: OwnerKey, json: bool, out: &mut dyn Write) -> Result<(), Failu
         kind: "owner-key",
         key,
         fingerprint: key.fingerprint(),
+        spoken: key.spoken(),
     };
     if json {
         return print_json(&report, out);
@@ -762,6 +848,7 @@ fn print_key(key: OwnerKey, json: bool, out: &mut dyn Write) -> Result<(), Failu
     let lines = [
         format!("Owner key:   {}", report.key),
         format!("Fingerprint: {}", report.fingerprint),
+        format!("Spoken:      {}", report.spoken),
     ];
     print_lines(&lines, out)
 }
@@ -782,9 +869,30 @@ fn genesis_new(args: &GenesisArgs, json: bool, out: &mut dyn Write) -> Result<()
         max_ops: args.max_ops,
         max_registrations_per_key_per_day: args.registrations_per_day,
         min_recovery_delay_ms: args.min_recovery_hours.saturating_mul(HOUR_MS),
+        min_commit_age_ms: args.min_commit_seconds.saturating_mul(SECOND_MS),
+        max_commit_age_ms: args.max_commit_hours.saturating_mul(HOUR_MS),
     })?;
     write_new(&args.out, genesis.text())?;
     print_genesis(&genesis, json, out)
+}
+
+/// What somebody should know before they use a ledger.
+fn genesis_warnings(genesis: &Genesis) -> Vec<String> {
+    let mut warnings: Vec<String> = Vec::new();
+    for suffix in &genesis.body().open_suffixes {
+        if suffix != "alt" && !suffix.ends_with(".alt") {
+            warnings.push(format!(
+                "WARNING: names under .{suffix} can be names of the internet as well, now or one \
+                 day. They would belong to somebody else there, and people would be misled. Only \
+                 a suffix that ends with .alt can never collide (RFC 9476)."
+            ));
+        }
+    }
+    if genesis.tolerated() == 0 {
+        warnings
+            .push("WARNING: with fewer than 4 witnesses, none may be dishonest.".to_owned());
+    }
+    warnings
 }
 
 fn print_genesis(genesis: &Genesis, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
@@ -803,6 +911,9 @@ fn print_genesis(genesis: &Genesis, json: bool, out: &mut dyn Write) -> Result<(
             max_ops: body.max_ops,
             max_registrations_per_key_per_day: body.max_registrations_per_key_per_day,
             min_recovery_delay_ms: body.min_recovery_delay_ms,
+            min_commit_age_ms: body.min_commit_age_ms,
+            max_commit_age_ms: body.max_commit_age_ms,
+            warnings: genesis_warnings(genesis),
         };
         return print_json(&report, out);
     }
@@ -813,8 +924,12 @@ fn print_genesis(genesis: &Genesis, json: bool, out: &mut dyn Write) -> Result<(
         format!("Open suffixes: {}", body.open_suffixes.join(", ")),
         format!("Operations in a block: at most {}", body.max_ops),
         format!(
-            "Registrations by one key in a day: at most {}",
+            "Announcements by one key in a day: at most {}",
             body.max_registrations_per_key_per_day
+        ),
+        format!(
+            "From announcing a name to registering it: {} to {} milliseconds",
+            body.min_commit_age_ms, body.max_commit_age_ms
         ),
         format!(
             "Delay of a recovery: at least {} milliseconds",
@@ -828,14 +943,12 @@ fn print_genesis(genesis: &Genesis, json: bool, out: &mut dyn Write) -> Result<(
         ),
     ];
     lines.extend(body.witnesses.iter().map(|witness| format!("  {witness}")));
-    if genesis.tolerated() == 0 {
-        lines.push("WARNING: with fewer than 4 witnesses, none may be dishonest.".to_owned());
-    }
     lines.push(
         "The witnesses never change. Names here have nothing to do with names of the internet, \
          even if they look the same."
             .to_owned(),
     );
+    lines.append(&mut genesis_warnings(genesis));
     print_lines(&lines, out)
 }
 
@@ -875,11 +988,22 @@ impl Place {
     }
 }
 
-fn place(common: &Common, registration: bool) -> Result<Place, Failure> {
+/// What of the record an operation is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    /// Nothing: there is no record yet.
+    New,
+    /// The ownership epoch: an answer to an offer.
+    Epoch,
+    /// The ownership epoch and the version.
+    Version,
+}
+
+fn place(common: &Common, bound: Bound) -> Result<Place, Failure> {
     let name = parse_name(&common.name)?;
     if let Some(path) = &common.state {
         let snapshot = Snapshot::read(&read_text(path)?)?;
-        let (epoch, version) = if registration {
+        let (epoch, version) = if bound == Bound::New {
             (0, 0)
         } else {
             let record = snapshot.state.record(&name).ok_or_else(|| {
@@ -888,7 +1012,8 @@ fn place(common: &Common, registration: bool) -> Result<Place, Failure> {
                     format!("{name} is not in {}", path.display()),
                 )
             })?;
-            (record.epoch, record.version)
+            let version = if bound == Bound::Epoch { 0 } else { record.version };
+            (record.epoch, version)
         };
         return Ok(Place {
             name,
@@ -904,16 +1029,19 @@ fn place(common: &Common, registration: bool) -> Result<Place, Failure> {
         ));
     };
     let ledger = Genesis::parse(&read_text(path)?)?.ledger();
-    let (epoch, version) = if registration {
-        (0, 0)
-    } else {
-        match (common.epoch, common.record_version) {
-            (Some(epoch), Some(version)) => (epoch, version),
-            _ => {
-                return Err(Failure::Usage(
-                    "without --state, --epoch and --record-version are needed".to_owned(),
-                ));
-            }
+    let (epoch, version) = match (bound, common.epoch, common.record_version) {
+        (Bound::New, _, _) => (0, 0),
+        (Bound::Epoch, Some(epoch), _) => (epoch, 0),
+        (Bound::Version, Some(epoch), Some(version)) => (epoch, version),
+        (Bound::Epoch, None, _) => {
+            return Err(Failure::Usage(
+                "without --state, --epoch is needed".to_owned(),
+            ));
+        }
+        (Bound::Version, _, _) => {
+            return Err(Failure::Usage(
+                "without --state, --epoch and --record-version are needed".to_owned(),
+            ));
         }
     };
     Ok(Place {
@@ -936,9 +1064,14 @@ fn build(
         Some(time) => time,
         None => in_hours(24)?,
     };
+    let name = match &action {
+        // It would be pointless to hide the name and state it as well.
+        Action::RegisterCommit { .. } => None,
+        _ => Some(place.name),
+    };
     let operation = Operation {
         ledger: place.ledger,
-        name: place.name,
+        name,
         epoch: place.epoch,
         version: place.version,
         valid_until,
@@ -979,7 +1112,7 @@ fn print_operation(
         "signed by:".to_owned(),
     ];
     for signer in verified.signers() {
-        lines.push(format!("  {signer} (fingerprint {})", signer.fingerprint()));
+        lines.push(format!("  {}", signer.describe()));
     }
     lines.push(
         "The signatures are good. Whether these keys may do this is decided by the ledger."
@@ -1004,28 +1137,44 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             return print_operation(&signed, json, out);
         }
         OpCommand::Show { file } => return print_operation(&read_operation(file)?, json, out),
+        OpCommand::RegisterCommit {
+            common,
+            salt_file,
+            to,
+            threshold,
+        } => {
+            let place = place(common, Bound::New)?;
+            let owner = new_owner(common, to, *threshold)?;
+            let salt = Salt::from_bytes(random_bytes()?);
+            // Before the operation: without the salt that would be worthless.
+            write_new_as(salt_file, &format!("{salt}\n"), FILE_MODE)?;
+            let commitment = commitment(&place.ledger, &place.name, &owner, &salt);
+            (common, place, Action::RegisterCommit { commitment })
+        }
         OpCommand::Register {
             common,
+            salt_file,
             to,
             threshold,
             target,
+            pin,
         } => {
-            let owner = if to.is_empty() {
-                let mut keys: Vec<OwnerKey> = Vec::new();
-                for path in &common.keys {
-                    keys.push(load_owner_key(path)?.key());
-                }
-                owner_of(keys, *threshold)?
-            } else {
-                parse_owner(to, *threshold)?
+            let action = Action::Register {
+                owner: new_owner(common, to, *threshold)?,
+                target: parse_target(target.as_deref(), pin.as_deref())?,
+                salt: read_text(salt_file)?.trim_end().parse::<Salt>()?,
             };
-            let target = parse_site_option(target.as_deref())?;
-            let action = Action::Register { owner, target };
-            (common, place(common, true)?, action)
+            (common, place(common, Bound::New)?, action)
         }
-        OpCommand::SetTarget { common, target, .. } => {
-            let target = parse_site_option(target.as_deref())?;
-            (common, place(common, false)?, Action::SetTarget { target })
+        OpCommand::SetTarget {
+            common,
+            target,
+            pin,
+            ..
+        } => {
+            let target = parse_target(target.as_deref(), pin.as_deref())?;
+            let action = Action::SetTarget { target };
+            (common, place(common, Bound::Version)?, action)
         }
         OpCommand::SetAdmin {
             common,
@@ -1042,11 +1191,11 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
                 permissions,
                 until: *until,
             };
-            (common, place(common, false)?, action)
+            (common, place(common, Bound::Version)?, action)
         }
         OpCommand::RemoveAdmin { common, admin } => {
             let key = admin.parse::<OwnerKey>()?;
-            (common, place(common, false)?, Action::RemoveAdmin { key })
+            (common, place(common, Bound::Version)?, Action::RemoveAdmin { key })
         }
         OpCommand::SetRecovery {
             common,
@@ -1064,7 +1213,12 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
                 })
             };
             let action = Action::SetRecovery { recovery };
-            (common, place(common, false)?, action)
+            (common, place(common, Bound::Version)?, action)
+        }
+        OpCommand::RotateOwner { common, new_owner } => {
+            let new_owner = parse_owner(&new_owner.to, new_owner.threshold)?;
+            let action = Action::RotateOwner { new_owner };
+            (common, place(common, Bound::Version)?, action)
         }
         OpCommand::TransferStart {
             common,
@@ -1083,43 +1237,45 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
                 expires_at: in_hours(*expires_hours)?,
                 note_hash,
             };
-            (common, place(common, false)?, action)
+            (common, place(common, Bound::Version)?, action)
         }
         OpCommand::TransferAccept {
             common,
             transfer,
             target,
+            pin,
             clear_target,
         } => {
-            let place = place(common, false)?;
+            let place = place(common, Bound::Epoch)?;
             let transfer = place.transfer(transfer.as_deref())?;
-            let target = match parse_site_option(target.as_deref())? {
-                Some(site) => TargetChoice::Set(site),
-                None if *clear_target => TargetChoice::Clear,
-                None => TargetChoice::Keep,
+            let target = match (parse_target(target.as_deref(), pin.as_deref())?, pin) {
+                (Some(target), _) => TargetChoice::Set(target),
+                (None, Some(pin)) => TargetChoice::KeepPinned(parse_pin(pin)?),
+                (None, None) if *clear_target => TargetChoice::Clear,
+                (None, None) => TargetChoice::Keep,
             };
             (common, place, Action::TransferAccept { transfer, target })
         }
         OpCommand::TransferCancel { common, transfer } => {
-            let place = place(common, false)?;
+            let place = place(common, Bound::Epoch)?;
             let transfer = place.transfer(transfer.as_deref())?;
             (common, place, Action::TransferCancel { transfer })
         }
         OpCommand::TransferDecline { common, transfer } => {
-            let place = place(common, false)?;
+            let place = place(common, Bound::Epoch)?;
             let transfer = place.transfer(transfer.as_deref())?;
             (common, place, Action::TransferDecline { transfer })
         }
         OpCommand::RecoveryStart { common, new_owner } => {
             let new_owner = parse_owner(&new_owner.to, new_owner.threshold)?;
             let action = Action::RecoveryStart { new_owner };
-            (common, place(common, false)?, action)
+            (common, place(common, Bound::Version)?, action)
         }
         OpCommand::RecoveryCancel { common } => {
-            (common, place(common, false)?, Action::RecoveryCancel)
+            (common, place(common, Bound::Version)?, Action::RecoveryCancel)
         }
         OpCommand::RecoveryFinish { common } => {
-            (common, place(common, false)?, Action::RecoveryFinish)
+            (common, place(common, Bound::Version)?, Action::RecoveryFinish)
         }
         OpCommand::SubnameCreate {
             common,
@@ -1141,17 +1297,17 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             };
             let child = parse_name(child)?;
             let action = Action::SubnameCreate { child, mode };
-            (common, place(common, false)?, action)
+            (common, place(common, Bound::Version)?, action)
         }
         OpCommand::SubnameRemove { common, child } => {
             let child = parse_name(child)?;
             let action = Action::SubnameRemove { child };
-            (common, place(common, false)?, action)
+            (common, place(common, Bound::Version)?, action)
         }
         OpCommand::SubnameRelease { common, child } => {
             let child = parse_name(child)?;
             let action = Action::SubnameRelease { child };
-            (common, place(common, false)?, action)
+            (common, place(common, Bound::Version)?, action)
         }
     };
     build(common, place, action, json, out)
@@ -1186,27 +1342,24 @@ fn state_show(
         };
         return print_json(&report, out);
     }
-    let target = record
-        .target
-        .map_or_else(|| "none".to_owned(), |site| site.to_string());
     let mut lines = vec![
         format!("Name: {} ({})", record.name, record.mode),
         format!("Owner: {}", record.owner.describe()),
         format!("Epoch: {}", record.epoch),
         format!("Version: {}", record.version),
-        format!("Site: {target}"),
+        format!("Shows: {}", target_text(record.target.as_ref())),
     ];
     for admin in &record.admins {
         let words: Vec<&str> = admin.permissions.iter().map(|one| one.as_str()).collect();
         lines.push(format!(
             "Administrator: {} may change {} until {}",
-            admin.key,
+            admin.key.describe(),
             words.join(", "),
             admin.until
         ));
     }
     if let Some(manager) = &record.manager {
-        lines.push(format!("Manager: {manager}"));
+        lines.push(format!("Manager: {}", manager.describe()));
     }
     if let Some(recovery) = &record.recovery {
         lines.push(format!(

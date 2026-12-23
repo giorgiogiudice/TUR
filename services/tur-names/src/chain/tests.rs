@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::block::SignedBlock;
-use crate::op::{Action, SignedOperation};
-use crate::owner::OwnerSpec;
-use crate::testing::{block_after, certify, genesis, name, owner, sign, site};
+use crate::ids::Commitment;
+use crate::op::SignedOperation;
+use crate::testing::{block_after, certify, genesis, note};
 
 /// A chain, and the blocks a test has made for it.
 struct Builder {
@@ -45,15 +45,6 @@ impl Builder {
         let finals = self.chain.settle().expect("no contradiction");
         finals.iter().map(|block| block.height).collect()
     }
-}
-
-/// A registration that is valid in an empty ledger.
-fn registration(chain: &Chain, subject: &str) -> SignedOperation {
-    let action = Action::Register {
-        owner: OwnerSpec::single(owner(1).key()),
-        target: Some(site(1)),
-    };
-    sign(chain.final_state(), subject, action, &[&owner(1)])
 }
 
 #[test]
@@ -298,28 +289,23 @@ fn a_block_has_to_fit_after_its_parent() {
 #[test]
 fn the_operations_of_a_block_are_applied() {
     let mut builder = Builder::new();
-    let operation = registration(&builder.chain, "example.tur");
+    let operation = note(builder.chain.final_state(), 1);
     let first = builder.make(builder.root(), 5, vec![operation.clone()]);
     let id = first.block.id();
     assert_eq!(builder.chain.add_certified(&first), Ok(true));
     assert!(builder.chain.needs_burial(&id));
+    let noted = Commitment::from_bytes([1; 32]);
     let state = builder.chain.state_after(&id).expect("in the tree");
-    assert!(state.record(&name("example.tur")).is_some());
-    assert!(
-        builder
-            .chain
-            .final_state()
-            .record(&name("example.tur"))
-            .is_none()
-    );
+    assert!(state.commitment(&noted).is_some());
+    assert_eq!(builder.chain.final_state().commitment(&noted), None);
     let (two, _) = builder.add((id, 1), 6);
     let certified = builder.make(two, 7, Vec::new());
     assert_eq!(builder.chain.add_certified(&certified), Ok(true));
     let finals = builder.chain.settle().expect("no contradiction");
     assert_eq!(finals[0].operations, vec![operation.id()]);
-    let record = builder.chain.final_state().record(&name("example.tur"));
+    let record = builder.chain.final_state().commitment(&noted);
     let record = record.expect("final");
-    assert_eq!((record.created_at, record.history[0].height), (5000, 1));
+    assert_eq!((record.at, record.height), (5000, 1));
     // What is not final yet has no operation, so nothing has to follow it.
     let tip = builder.chain.tip().0;
     assert!(!builder.chain.needs_burial(&tip));
@@ -329,17 +315,17 @@ fn the_operations_of_a_block_are_applied() {
 fn a_block_with_an_invalid_operation_or_result_is_refused() {
     let mut builder = Builder::new();
     let genesis = Arc::clone(builder.chain.genesis());
-    let operation = registration(&builder.chain, "example.tur");
+    let operation = note(builder.chain.final_state(), 1);
     let good = builder.make(builder.root(), 5, vec![operation.clone()]);
     let block = OpenBlock::open(&good.block, &genesis).expect("good");
     let secret = crate::testing::witness(crate::testing::leader(&genesis, 5));
     let mut content = block.block().clone();
 
-    // The same registration twice.
+    // The same operation twice.
     content.ops.push(operation);
     let twice = SignedBlock::sign(&secret, &content).expect("signed");
     let open = OpenBlock::open(&twice, &genesis).expect("good signatures");
-    let error = builder.chain.add_block(open).expect_err("taken");
+    let error = builder.chain.add_block(open).expect_err("twice");
     assert_eq!(error.code, NamesCode::BlockInvalidOperation);
 
     // Another result, with and without operations.
@@ -360,7 +346,7 @@ fn a_block_with_an_invalid_operation_or_result_is_refused() {
 #[test]
 fn a_chain_is_restored_from_what_was_stored() {
     let mut builder = Builder::new();
-    let operation = registration(&builder.chain, "example.tur");
+    let operation = note(builder.chain.final_state(), 1);
     let first = builder.make(builder.root(), 5, vec![operation]);
     assert_eq!(builder.chain.add_certified(&first), Ok(true));
     let mut parent = (first.block.id(), 1);
@@ -415,6 +401,20 @@ fn old_proposals_that_nobody_wanted_are_forgotten() {
     assert!(builder.chain.block(&id).is_none());
     // What is notarized stays, and what was forgotten can come back.
     assert!(builder.chain.is_firm(&one.0));
+    assert_eq!(builder.chain.add_certified(&certified), Ok(true));
+    assert!(builder.chain.is_firm(&id));
+}
+
+#[test]
+fn a_notarized_block_from_the_future_waits_for_its_time() {
+    let mut builder = Builder::new();
+    let certified = builder.make(builder.root(), 9, Vec::new());
+    let id = certified.block.id();
+    builder.chain.set_horizon(8);
+    let error = builder.chain.add_certified(&certified).expect_err("early");
+    assert_eq!(error.code, NamesCode::BlockFuture);
+    assert!(!builder.chain.knows(&id));
+    builder.chain.set_horizon(9);
     assert_eq!(builder.chain.add_certified(&certified), Ok(true));
     assert!(builder.chain.is_firm(&id));
 }

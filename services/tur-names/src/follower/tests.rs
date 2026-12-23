@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::block::CertifiedBlock;
-use crate::op::Action as Change;
-use crate::owner::OwnerSpec;
-use crate::testing::{EPOCH_MS, block_after, certify, genesis, name, owner, sign, site, witness};
+use crate::state::State;
+use crate::testing::{
+    EPOCH_MS, announce, block_after, certify, genesis, name, note, owner, register, shows, sign,
+    witness,
+};
 
 const START: u64 = 100;
 
@@ -19,32 +21,41 @@ fn fresh() -> Follower {
     follower
 }
 
-fn registration(subject: &str) -> SignedOperation {
-    let action = Change::Register {
-        owner: OwnerSpec::single(owner(1).key()),
-        target: Some(site(1)),
-    };
-    let chain = Chain::new(genesis(4));
-    sign(chain.final_state(), subject, action, &[&owner(1)])
+/// An operation that is valid on an empty ledger.
+fn noted() -> SignedOperation {
+    note(&State::new(&genesis(4)), 1)
 }
 
-/// Three notarized blocks in a row, with an operation in the first.
-fn ledger(operation: SignedOperation) -> Vec<CertifiedBlock> {
+/// Three notarized blocks in a row with these operations, beginning with an
+/// epoch.
+fn row(epoch: u64, operations: [Vec<SignedOperation>; 3]) -> Vec<CertifiedBlock> {
     let genesis = genesis(4);
     let mut chain = Chain::new(Arc::clone(&genesis));
     let mut parent = chain.final_id();
     let mut blocks: Vec<CertifiedBlock> = Vec::new();
-    let mut operations = vec![operation];
-    for height in 1..=3 {
-        let epoch = 50 + height;
-        let ops = std::mem::take(&mut operations);
-        let block = block_after(&chain, parent, height, epoch, ops);
+    for (ops, offset) in operations.into_iter().zip(0..) {
+        let epoch = epoch + offset;
+        let block = block_after(&chain, parent, offset + 1, epoch, ops);
         let certified = certify(&genesis, block, epoch, 2);
         assert_eq!(chain.add_certified(&certified), Ok(true));
         parent = certified.block.id();
         blocks.push(certified);
     }
     blocks
+}
+
+/// Three blocks with an operation in the first.
+fn ledger(operation: SignedOperation) -> Vec<CertifiedBlock> {
+    row(51, [vec![operation], Vec::new(), Vec::new()])
+}
+
+/// Three blocks in which owner 1 gets `example.tur`, final with the third.
+fn named() -> Vec<CertifiedBlock> {
+    let empty = State::new(&genesis(4));
+    let action = announce(&empty, "example.tur", 1);
+    let first = sign(&empty, "", action, &[&owner(1)]);
+    let second = sign(&empty, "example.tur", register(1), &[&owner(1)]);
+    row(51, [vec![first], vec![second], Vec::new()])
 }
 
 fn give(follower: &mut Follower, from: u8, message: Message) -> Vec<Action> {
@@ -68,7 +79,7 @@ fn head(number: u8, epoch: u64, final_height: u64) -> Message {
     let head = Head {
         v: 1,
         ledger,
-        epoch,
+        at: epoch * EPOCH_MS,
         final_height,
         final_block: ledger.genesis_block(),
         tip_height: final_height,
@@ -88,8 +99,7 @@ fn rejected(actions: &[Action]) -> Option<NamesCode> {
 
 #[test]
 fn a_follower_believes_votes_and_not_words() {
-    let operation = registration("example.tur");
-    let good = ledger(operation);
+    let good = named();
     let mut follower = fresh();
     assert_eq!(follower.resolve(&name("example.tur")).value, None);
 
@@ -104,10 +114,11 @@ fn a_follower_believes_votes_and_not_words() {
     assert_eq!(follower.resolve(&name("example.tur")).value, None);
     give(&mut follower, 0, blocks(good[2..].to_vec()));
     let answer = follower.resolve(&name("example.tur"));
-    assert_eq!(answer.value, Some(site(1)));
+    assert_eq!(answer.value, Some(shows(1)));
     assert_eq!((answer.height, answer.at), (2, 52 * EPOCH_MS));
     // One witness gave all of it, so nobody knows whether it is all.
     assert_eq!(answer.standing, Standing::Unconfirmed);
+    assert_eq!(answer.verified_as_of, None);
 }
 
 #[test]
@@ -122,12 +133,71 @@ fn two_thirds_of_the_witnesses_confirm_that_nothing_is_missing() {
     give(&mut follower, 2, head(2, START, 0));
     let as_of = (START - 3) * EPOCH_MS;
     assert_eq!(follower.standing(), Standing::Current { as_of });
+    assert_eq!(follower.verified_as_of(), Some(as_of));
     // One that claims more can be lying. Two cannot both.
     give(&mut follower, 3, head(3, START, 1_000_000));
     assert_eq!(follower.standing(), Standing::Current { as_of });
     give(&mut follower, 2, head(2, START, 7));
     assert_eq!(follower.standing(), Standing::Behind { blocks: 7 });
     assert_eq!(follower.standing().code(), Some(NamesCode::Behind));
+    // That does not undo what was confirmed before.
+    assert_eq!(follower.verified_as_of(), Some(as_of));
+}
+
+#[test]
+fn a_confirmation_is_for_the_same_blocks() {
+    let good = named();
+    let ledger = genesis(4).ledger();
+    let says = |number: u8, final_block: BlockId| {
+        let head = Head {
+            v: 1,
+            ledger,
+            at: START * EPOCH_MS,
+            final_height: 2,
+            final_block,
+            tip_height: 2,
+            tip: final_block,
+        };
+        Message::Head {
+            head: SignedHead::sign(&witness(number), &head).expect("signed"),
+        }
+    };
+    let mut follower = fresh();
+    let second = good[1].block.id();
+    // The statements come before the blocks they are about.
+    for number in 0..3 {
+        give(&mut follower, number, says(number, second));
+    }
+    assert_eq!(follower.verified_as_of(), None);
+    assert_eq!(follower.standing(), Standing::Behind { blocks: 2 });
+    give(&mut follower, 0, blocks(good.clone()));
+    assert_eq!(follower.verified_as_of(), Some(START * EPOCH_MS));
+
+    // The same height with another block confirms nothing.
+    let mut follower = fresh();
+    give(&mut follower, 0, blocks(good));
+    for number in 0..3 {
+        give(&mut follower, number, says(number, ledger.genesis_block()));
+    }
+    assert_eq!(follower.verified_as_of(), None);
+    assert_eq!(follower.standing(), Standing::Unconfirmed);
+}
+
+#[test]
+fn blocks_from_the_future_wait_for_their_time() {
+    let early = row(START + 1, [vec![noted()], Vec::new(), Vec::new()]);
+    let mut follower = fresh();
+    // The third is three epochs ahead, and it would make the first final.
+    let actions = give(&mut follower, 0, blocks(early.clone()));
+    assert_eq!(rejected(&actions), Some(NamesCode::BlockFuture));
+    assert_eq!(follower.chain().final_height(), 0);
+    let event = Event::Received {
+        from: witness(0).node_id(),
+        message: blocks(early[2..].to_vec()),
+    };
+    let actions = follower.handle(event, (START + 1) * EPOCH_MS);
+    assert_eq!(rejected(&actions), None);
+    assert_eq!(follower.chain().final_height(), 2);
 }
 
 #[test]
@@ -158,7 +228,7 @@ fn a_statement_has_to_be_ones_own_and_of_this_time() {
 
 #[test]
 fn an_operation_is_tracked_until_it_is_final() {
-    let operation = registration("example.tur");
+    let operation = noted();
     let id = operation.id();
     let mut follower = fresh();
     let actions = follower.handle(Event::Submit(operation.clone()), START * EPOCH_MS);
@@ -203,16 +273,12 @@ fn an_operation_is_tracked_until_it_is_final() {
 fn an_operation_that_lost_is_refused_for_good() {
     let mut follower = fresh();
     let mine = {
-        let action = Change::Register {
-            owner: OwnerSpec::single(owner(2).key()),
-            target: None,
-        };
         let state = follower.chain().final_state();
-        sign(state, "example.tur", action, &[&owner(2)])
+        sign(state, "example.tur", register(2), &[&owner(2)])
     };
     let id = mine.id();
     follower.handle(Event::Submit(mine), START * EPOCH_MS);
-    let theirs = ledger(registration("example.tur"));
+    let theirs = named();
     let actions = give(&mut follower, 0, blocks(theirs));
     let refused = actions.iter().any(|action| {
         matches!(
@@ -229,7 +295,7 @@ fn an_operation_that_lost_is_refused_for_good() {
 #[test]
 fn an_undecided_operation_is_sent_again() {
     let mut follower = fresh();
-    let operation = registration("example.tur");
+    let operation = noted();
     follower.handle(Event::Submit(operation), START * EPOCH_MS);
     let mut sent = |epoch: u64| {
         follower
@@ -258,7 +324,7 @@ fn a_follower_goes_on_where_it_stopped() {
     for action in give(
         &mut follower,
         0,
-        blocks(ledger(registration("example.tur"))),
+        blocks(named()),
     ) {
         if let Action::Persist(stored) = action {
             saved.store(stored);
@@ -268,7 +334,7 @@ fn a_follower_goes_on_where_it_stopped() {
     let again = Follower::new(genesis(4), everybody(), &saved).expect("restarted");
     assert_eq!(again.chain().final_id(), follower.chain().final_id());
     let answer = again.resolve(&name("example.tur"));
-    assert_eq!(answer.value, Some(site(1)));
+    assert_eq!(answer.value, Some(shows(1)));
     let read = Snapshot::read(&again.snapshot().to_text().expect("written")).expect("read");
     assert_eq!(read.state, *follower.chain().final_state());
     assert_eq!(read.height, 2);

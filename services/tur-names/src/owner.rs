@@ -4,8 +4,25 @@
 //!
 //! An owner key is an Ed25519 key pair that owns names. It is neither the key
 //! of a node nor the key of a site: names, computers and sites change hands
-//! separately. Its text form is the letter `o` and 52 characters of lowercase
-//! base32, so that it is never taken for one of the others.
+//! separately.
+//!
+//! Its text form is the letter `o` and 64 characters of lowercase base32,
+//! which are 40 bytes:
+//!
+//! | Bytes | Content |
+//! |---|---|
+//! | 1 | the signature scheme: 1 is Ed25519, and there is no other yet |
+//! | 32 | the public key |
+//! | 7 | the checksum: the first bytes of SHA-256 over `tur-names/owner-key/1`, a zero byte and the 33 bytes before |
+//!
+//! So a mistyped key is not a key, but for one case in 2^56.
+//!
+//! There is one rule for what a good signature is: that of `ring`'s Ed25519
+//! verification, one signature at a time, by way of
+//! [`tur_network::identity::verify`]. Whoever writes another implementation
+//! has to accept and refuse exactly the same signatures. Libraries differ in
+//! rare cases, and so does checking many signatures at once, and witnesses
+//! that differ would not agree on a block.
 //!
 //! An [`OwnerSpec`] is one to eight such keys and the number of them that has
 //! to sign. With 2 of 3 keys, one stolen or lost key is not the end of the
@@ -26,12 +43,20 @@ use tur_network::identity::{NodeId, NodeSecret, verify};
 
 use crate::SCHEMA_VERSION;
 use crate::codes::{NamesCode, NamesError};
+use crate::ids::{Hasher, sha_256};
+use crate::words::spoken;
 
 /// The most keys one owner can have.
 pub const MAX_OWNER_KEYS: usize = 8;
 
 /// The `kind` of the file of an owner key.
 pub const OWNER_KEY_KIND: &str = "tur-names-owner-key";
+
+/// The number of the signature scheme Ed25519 in the text form of a key.
+pub const ED25519: u8 = 1;
+
+/// The bytes of the text form of a key.
+const KEY_TEXT_BYTES: usize = 40;
 
 /// The most that is read of a key file. A valid one is far smaller.
 const KEY_FILE_LIMIT: u64 = 4096;
@@ -52,12 +77,54 @@ impl OwnerKey {
         &self.0
     }
 
-    /// The first eight characters after the `o`, as `xxxx-xxxx`, for people to
-    /// recognise a key by. It is too short to identify one, and somebody can
-    /// make a key with the same eight characters. The whole key decides.
+    /// The signature scheme and the key.
+    fn tagged(&self) -> [u8; 33] {
+        let mut bytes = [ED25519; 33];
+        bytes[1..].copy_from_slice(&self.0);
+        bytes
+    }
+
+    fn checksum(&self) -> [u8; 7] {
+        let hash = sha_256(&[b"tur-names/owner-key/1\0", &self.tagged()]);
+        let mut checksum = [0u8; 7];
+        checksum.copy_from_slice(&hash[..7]);
+        checksum
+    }
+
+    fn short_hash(&self) -> [u8; 5] {
+        let hash = sha_256(&[b"tur-names/fingerprint/1\0", &self.tagged()]);
+        let mut short = [0u8; 5];
+        short.copy_from_slice(&hash[..5]);
+        short
+    }
+
+    /// Eight characters, as `xxxx-xxxx`, for people to recognise a key by. It
+    /// is too short to identify one: somebody with patience can make a key
+    /// with the same eight characters. The whole key decides.
     pub fn fingerprint(&self) -> String {
-        let text = base32_encode(&self.0);
+        let text = base32_encode(&self.short_hash());
         format!("{}-{}", &text[..4], &text[4..8])
+    }
+
+    /// The first four of the five bytes of the fingerprint as words, for
+    /// reading aloud.
+    pub fn spoken(&self) -> String {
+        spoken(&self.short_hash()[..4])
+    }
+
+    /// The whole key, its fingerprint and its words, as people see it.
+    pub fn describe(&self) -> String {
+        format!(
+            "{self} (fingerprint {}, \"{}\")",
+            self.fingerprint(),
+            self.spoken()
+        )
+    }
+
+    /// Puts the scheme and the key into a hash.
+    pub(crate) fn put(&self, hasher: &mut Hasher) {
+        hasher.tag(ED25519);
+        hasher.fixed(&self.0);
     }
 
     /// Whether `signature` is the signature of `message` by this key.
@@ -68,7 +135,10 @@ impl OwnerKey {
 
 impl fmt::Display for OwnerKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "o{}", base32_encode(&self.0))
+        let mut bytes = [0u8; KEY_TEXT_BYTES];
+        bytes[..33].copy_from_slice(&self.tagged());
+        bytes[33..].copy_from_slice(&self.checksum());
+        write!(f, "o{}", base32_encode(&bytes))
     }
 }
 
@@ -82,16 +152,26 @@ impl FromStr for OwnerKey {
     type Err = NamesError;
 
     fn from_str(text: &str) -> Result<OwnerKey, NamesError> {
-        text.strip_prefix('o')
+        let invalid = |detail: String| NamesError::new(NamesCode::OwnerKeyInvalid, detail);
+        let bytes = text
+            .strip_prefix('o')
             .and_then(base32_decode)
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-            .map(OwnerKey)
+            .and_then(|bytes| <[u8; KEY_TEXT_BYTES]>::try_from(bytes).ok())
             .ok_or_else(|| {
-                NamesError::new(
-                    NamesCode::OwnerKeyInvalid,
-                    "an owner key is the letter o and 52 characters of a-z and 2-7",
-                )
-            })
+                invalid("an owner key is the letter o and 64 characters of a-z and 2-7".to_owned())
+            })?;
+        let mut public = [0u8; 32];
+        public.copy_from_slice(&bytes[1..33]);
+        let key = OwnerKey(public);
+        // The checksum covers the scheme as it is meant to be, so another
+        // scheme is looked at first.
+        if bytes[0] != ED25519 {
+            return Err(invalid(format!("signature scheme {} is not known", bytes[0])));
+        }
+        if bytes[33..] != key.checksum() {
+            return Err(invalid("the checksum is wrong: a mistyped key".to_owned()));
+        }
+        Ok(key)
     }
 }
 
@@ -226,6 +306,15 @@ impl OwnerSpec {
         self.threshold
     }
 
+    /// Puts the number of keys, the keys and the threshold into a hash.
+    pub(crate) fn put(&self, hasher: &mut Hasher) {
+        hasher.length(self.keys.len());
+        for key in &self.keys {
+            key.put(hasher);
+        }
+        hasher.tag(self.threshold);
+    }
+
     /// Whether this key is one of them.
     pub fn contains(&self, key: &OwnerKey) -> bool {
         self.keys.contains(key)
@@ -258,7 +347,7 @@ impl OwnerSpec {
         let keys: Vec<String> = self
             .keys
             .iter()
-            .map(|key| format!("{key} (fingerprint {})", key.fingerprint()))
+            .map(OwnerKey::describe)
             .collect();
         if keys.len() == 1 {
             keys.concat()
@@ -397,7 +486,7 @@ mod tests {
     fn an_owner_key_is_not_a_node_or_a_site() {
         let key = owner(1).key();
         let text = key.to_string();
-        assert_eq!(text.len(), 53);
+        assert_eq!(text.len(), 65);
         assert_eq!(text.parse::<OwnerKey>(), Ok(key));
         assert!(text.parse::<NodeId>().is_err());
         assert!(text.parse::<tur_network::SiteId>().is_err());
@@ -405,8 +494,45 @@ mod tests {
             let error = wrong.parse::<OwnerKey>().expect_err("not an owner key");
             assert_eq!(error.code, NamesCode::OwnerKeyInvalid);
         }
-        assert_eq!(key.fingerprint().replace('-', ""), text[1..9]);
+        assert_eq!(key.fingerprint().len(), 9);
+        assert_eq!(key.spoken().split(' ').count(), 4);
+        assert_ne!(key.fingerprint(), owner(2).key().fingerprint());
+        assert!(key.describe().starts_with(&text));
         assert_eq!(format!("{:?}", owner(1)), "OwnerSecret(..)");
+    }
+
+    #[test]
+    fn a_mistyped_key_is_no_key() {
+        let text = owner(1).key().to_string();
+        for place in 1..text.len() {
+            for other in ['a', '7'] {
+                let mut typed = text.clone();
+                typed.replace_range(place..=place, &other.to_string());
+                if typed != text {
+                    assert!(typed.parse::<OwnerKey>().is_err(), "{place}");
+                }
+            }
+        }
+        // Two characters that changed places.
+        for place in 1..text.len() - 1 {
+            let mut characters: Vec<char> = text.chars().collect();
+            characters.swap(place, place + 1);
+            let typed: String = characters.into_iter().collect();
+            if typed != text {
+                assert!(typed.parse::<OwnerKey>().is_err(), "{place}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_of_another_scheme_is_refused() {
+        let mut bytes = [2u8; KEY_TEXT_BYTES];
+        let hash = sha_256(&[b"tur-names/owner-key/1\0", &bytes[..33]]);
+        bytes[33..].copy_from_slice(&hash[..7]);
+        let text = format!("o{}", base32_encode(&bytes));
+        let error = text.parse::<OwnerKey>().expect_err("another scheme");
+        assert_eq!(error.code, NamesCode::OwnerKeyInvalid);
+        assert!(error.detail.contains("scheme 2"), "{}", error.detail);
     }
 
     #[test]

@@ -17,14 +17,25 @@
 //! [`Standing`]:
 //!
 //! * [`Standing::Current`]: two thirds of the witnesses said lately, with
-//!   their signatures, that they have no final block beyond the last one here.
+//!   their signatures, that they have no final block beyond the last one here,
+//!   and that theirs is one of these.
 //! * [`Standing::Behind`]: more witnesses than can be dishonest say that there
 //!   is more.
 //! * [`Standing::Unconfirmed`]: neither. The answer may be old.
 //!
+//! It also comes with [`Follower::verified_as_of`]: the last time for which two
+//! thirds of the witnesses confirmed what is here. Somebody who is cut off sees
+//! that this time stands still.
+//!
 //! "Current" is not a proof that nothing newer is final anywhere at this
 //! moment. A block becomes final when enough votes exist, which is a moment
 //! before the witnesses have seen all of them.
+//!
+//! # The clock
+//!
+//! A block from a later time than this computer's clock allows is reported and
+//! not used until its time comes ([`FUTURE_EPOCHS`]). Deadlines are counted in
+//! the time of the ledger, and this keeps that time from running ahead.
 //!
 //! # What the surrounding program does
 //!
@@ -34,14 +45,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use tur_network::{NodeId, SiteId};
+use tur_network::NodeId;
 
 use crate::block::{Genesis, Head, SignedHead};
 use crate::chain::{Chain, Conflict, FinalBlock};
 use crate::codes::{NamesCode, NamesError};
 use crate::ids::{BlockId, OpId};
 use crate::name::Name;
-use crate::op::{SignedOperation, VerifiedOperation};
+use crate::op::{Action as Change, SignedOperation, Target, VerifiedOperation};
 use crate::owner::OwnerKey;
 use crate::record::{HistoryEntry, NameRecord};
 use crate::snapshot::Snapshot;
@@ -51,6 +62,9 @@ use crate::witness::{Saved, Stored};
 
 /// How many epochs old a statement of a witness may be to count.
 pub const FRESH_EPOCHS: u64 = 10;
+
+/// How many epochs a block may be ahead of the clock of this computer.
+pub const FUTURE_EPOCHS: u64 = 2;
 
 /// After how many epochs an operation that is not final is sent again.
 pub const RESEND_EPOCHS: u64 = 4;
@@ -160,6 +174,8 @@ pub struct Answer<T> {
     pub height: u64,
     /// Its time, in Unix milliseconds.
     pub at: u64,
+    /// The time for which it is confirmed ([`Follower::verified_as_of`]).
+    pub verified_as_of: Option<u64>,
     /// Whether something newer may be missing.
     pub standing: Standing,
 }
@@ -182,6 +198,8 @@ pub struct Follower {
     sources: Vec<NodeId>,
     /// What each witness said last.
     heads: BTreeMap<NodeId, Head>,
+    /// The last time for which each witness confirmed what is here.
+    confirmed: BTreeMap<NodeId, u64>,
     tracked: BTreeMap<OpId, Tracked>,
     epoch: u64,
     stored: BTreeSet<BlockId>,
@@ -216,6 +234,7 @@ impl Follower {
             chain,
             sources,
             heads: BTreeMap::new(),
+            confirmed: BTreeMap::new(),
             tracked: BTreeMap::new(),
             epoch: 0,
             stored,
@@ -245,6 +264,8 @@ impl Follower {
         if begins {
             self.epoch = epoch;
         }
+        self.chain
+            .set_horizon(self.epoch.saturating_add(FUTURE_EPOCHS));
         match event {
             Event::Tick => {}
             Event::Received { from, message } => self.receive(from, message, &mut actions),
@@ -254,6 +275,7 @@ impl Follower {
             self.poll(&mut actions);
         }
         self.settle(&mut actions);
+        self.confirm();
         actions
     }
 
@@ -340,16 +362,17 @@ impl Follower {
             ));
         }
         // A statement for later would count longer than it is true.
-        if head.epoch > self.epoch + 1 {
+        let epoch = self.chain.genesis().epoch_at(head.at);
+        if epoch > self.epoch + 1 {
             return Err(NamesError::new(
                 NamesCode::BlockFuture,
-                format!("for epoch {}, and it is {}", head.epoch, self.epoch),
+                format!("for epoch {epoch}, and it is {}", self.epoch),
             ));
         }
         let older = self
             .heads
             .get(&witness)
-            .is_some_and(|known| known.epoch > head.epoch);
+            .is_some_and(|known| known.at > head.at);
         if !older {
             self.heads.insert(witness, head);
         }
@@ -405,8 +428,16 @@ impl Follower {
     /// What became of an operation, if the final blocks decide it.
     fn outcome(&self, operation: &VerifiedOperation) -> Option<Outcome> {
         let state = self.chain.final_state();
-        let name = &operation.operation().name;
-        if let Some(height) = state.applied_at(name, &operation.id()) {
+        let applied = match (&operation.operation().name, &operation.operation().action) {
+            (Some(name), _) => state.applied_at(name, &operation.id()),
+            // The commitment may be there by another operation. That is as
+            // good, because the first one counts.
+            (None, Change::RegisterCommit { commitment }) => {
+                state.commitment(commitment).map(|one| one.height)
+            }
+            (None, _) => None,
+        };
+        if let Some(height) = applied {
             return Some(Outcome::Final(height));
         }
         match state.judge(operation, self.chain.final_time()) {
@@ -443,6 +474,12 @@ impl Follower {
             return;
         }
         for block in finals {
+            for &operation in &block.operations {
+                if self.tracked.remove(&operation).is_some() {
+                    let outcome = Outcome::Final(block.height);
+                    actions.push(Action::Notify(Notice::Decided { operation, outcome }));
+                }
+            }
             actions.push(Action::Notify(Notice::Final(block)));
         }
         let decided: Vec<(OpId, Outcome)> = self
@@ -456,21 +493,44 @@ impl Follower {
         }
     }
 
+    /// Notes which witnesses confirm what is here: those whose last final
+    /// block is one of the final blocks here.
+    fn confirm(&mut self) {
+        for (witness, head) in &self.heads {
+            if self.chain.final_at(head.final_height) == Some(head.final_block) {
+                let at = self.confirmed.entry(*witness).or_insert(head.at);
+                *at = head.at.max(*at);
+            }
+        }
+    }
+
     // ----- Questions ----------------------------------------------------
+
+    /// The last time, in Unix milliseconds and by the clocks of the
+    /// witnesses, for which at least two thirds of them confirmed that they had
+    /// no final block that is not here. `None` if that never happened since the
+    /// follower was started.
+    pub fn verified_as_of(&self) -> Option<u64> {
+        let mut times: Vec<u64> = self.confirmed.values().copied().collect();
+        times.sort_unstable();
+        times.reverse();
+        // The newest two thirds are enough, and the oldest of them counts.
+        times.get(self.chain.genesis().quorum() - 1).copied()
+    }
 
     /// How sure it is that nothing newer is missing.
     pub fn standing(&self) -> Standing {
         let genesis = self.chain.genesis();
         let here = self.chain.final_height();
         let oldest = self.epoch.saturating_sub(FRESH_EPOCHS);
-        let fresh: Vec<&Head> = self
-            .heads
-            .values()
-            .filter(|head| head.epoch >= oldest)
-            .collect();
         // Sorted from the highest: so many may lie, and the next one is honest
         // or not higher than an honest one.
-        let mut heights: Vec<u64> = fresh.iter().map(|head| head.final_height).collect();
+        let mut heights: Vec<u64> = self
+            .heads
+            .values()
+            .filter(|head| genesis.epoch_at(head.at) >= oldest)
+            .map(|head| head.final_height)
+            .collect();
         heights.sort_unstable();
         heights.reverse();
         if let Some(&height) = heights.get(genesis.tolerated())
@@ -480,19 +540,9 @@ impl Follower {
                 blocks: height - here,
             };
         }
-        let mut epochs: Vec<u64> = fresh
-            .iter()
-            .filter(|head| head.final_height <= here)
-            .map(|head| head.epoch)
-            .collect();
-        epochs.sort_unstable();
-        epochs.reverse();
-        // The newest two thirds are enough, and the oldest of them counts.
-        match epochs.get(genesis.quorum() - 1) {
-            Some(&epoch) => Standing::Current {
-                as_of: genesis.time_of(epoch),
-            },
-            None => Standing::Unconfirmed,
+        match self.verified_as_of() {
+            Some(as_of) if genesis.epoch_at(as_of) >= oldest => Standing::Current { as_of },
+            _ => Standing::Unconfirmed,
         }
     }
 
@@ -501,13 +551,14 @@ impl Follower {
             value,
             height: self.chain.final_height(),
             at: self.chain.final_time(),
+            verified_as_of: self.verified_as_of(),
             standing: self.standing(),
         }
     }
 
-    /// The site a name shows. `None` if the name is not registered or shows
-    /// no site.
-    pub fn resolve(&self, name: &Name) -> Answer<Option<SiteId>> {
+    /// What a name shows. `None` if the name is not registered or shows no
+    /// site.
+    pub fn resolve(&self, name: &Name) -> Answer<Option<Target>> {
         let record = self.chain.final_state().record(name);
         self.answer(record.and_then(|record| record.target))
     }

@@ -25,16 +25,23 @@
 //! drop a surplus signature and gains nothing by it.
 //!
 //! An operation is made for one ledger, one name, one ownership epoch and one
-//! version of its record, and for a limited time.
+//! version of its record, and for a limited time. Two kinds are different:
+//!
+//! * [`Action::RegisterCommit`] states no name, because the name is what it
+//!   hides.
+//! * The three answers to an offer ([`Action::answers_offer`]) are bound to
+//!   the offer and the ownership epoch, and state version 0. Otherwise
+//!   everybody who can change the version could keep a signed acceptance from
+//!   ever being valid.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use tur_network::SiteId;
+use tur_network::{ContentId, SiteId};
 use tur_network::encoding::{hex_decode_array, hex_encode};
 
 use crate::codes::{NamesCode, NamesError};
-use crate::ids::{LedgerId, NoteHash, OpId, sha_256};
+use crate::ids::{Commitment, Hasher, LedgerId, NoteHash, OpId, Salt, sha_256};
 use crate::name::Name;
 use crate::owner::{MAX_OWNER_KEYS, OwnerKey, OwnerSecret, OwnerSpec};
 
@@ -46,6 +53,10 @@ pub const MAX_OPERATION: usize = 8 * 1024;
 
 /// The most signatures on one operation.
 pub const MAX_SIGNATURES: usize = MAX_OWNER_KEYS;
+
+// An optional property has to be there, as `null`, because an operation has one
+// way to say a thing. `deserialize_with = "Option::deserialize"` makes serde
+// insist on it.
 
 const DOMAIN: &[u8] = b"tur-names/1\0operation\0";
 
@@ -69,16 +80,92 @@ pub struct Recovery {
     pub delay_ms: u64,
 }
 
+/// One published version of a site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    /// The number of the version.
+    pub seq: u64,
+    /// The identifier of its signed record, which names the hash of
+    /// everything in it.
+    pub record_id: ContentId,
+}
+
+/// What a name shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    /// The site.
+    pub site: SiteId,
+    /// The version of it. Without one the name shows whatever the owner of the
+    /// **site** publishes, who need not be the owner of the name.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub pin: Option<Pin>,
+}
+
+impl Target {
+    /// A site in its newest version.
+    pub fn newest(site: SiteId) -> Target {
+        Target { site, pin: None }
+    }
+
+    /// Puts the site and the pin into a hash.
+    pub(crate) fn put(&self, hasher: &mut Hasher) {
+        hasher.fixed(self.site.as_bytes());
+        match &self.pin {
+            Some(pin) => {
+                hasher.tag(1);
+                hasher.number(pin.seq);
+                hasher.content(&pin.record_id);
+            }
+            None => hasher.tag(0),
+        }
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.pin {
+            Some(pin) => write!(
+                f,
+                "the site {} in version {} ({}) only",
+                self.site, pin.seq, pin.record_id
+            ),
+            None => write!(f, "the site {} in its newest version", self.site),
+        }
+    }
+}
+
+/// The announcement of a registration: the hash, in the encoding of
+/// [`crate::ids`], of `tur-names/commitment/1` and a zero byte, the ledger,
+/// the name, the owner and the salt.
+///
+/// Nobody can tell from it which name it is, and it counts for no other
+/// owner.
+pub fn commitment(ledger: &LedgerId, name: &Name, owner: &OwnerSpec, salt: &Salt) -> Commitment {
+    let mut hasher = Hasher::new("tur-names/commitment/1");
+    hasher.fixed(ledger.as_bytes());
+    hasher.text(name.as_str());
+    owner.put(&mut hasher);
+    hasher.fixed(salt.as_bytes());
+    Commitment::from_bytes(hasher.finish())
+}
+
 /// What the recipient of a name does with its target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TargetChoice {
-    /// The name goes on showing the same site.
+    /// The name goes on showing the same target, pinned or not.
+    ///
+    /// If it is not pinned, the previous owner decides what is seen for as
+    /// long as they have the key of the site.
     Keep,
+    /// The name goes on showing the same site, but only this version of it.
+    KeepPinned(Pin),
     /// The name shows no site.
     Clear,
-    /// The name shows this site.
-    Set(SiteId),
+    /// The name shows this.
+    Set(Target),
 }
 
 /// What a name below another one is.
@@ -88,6 +175,7 @@ pub enum SubnameMode {
     /// It belongs to the owner of the name above.
     Delegated {
         /// A key that may change its target as well.
+        #[serde(deserialize_with = "Option::deserialize")]
         manager: Option<OwnerKey>,
     },
     /// It has an owner of its own. The name above has no say in it any more.
@@ -101,18 +189,29 @@ pub enum SubnameMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Action {
-    /// Register a name under an open suffix. Signed by the new owner.
+    /// Announce the registration of a name without saying which. Signed by
+    /// any key, which pays for it with its daily limit.
+    RegisterCommit {
+        /// The announcement ([`commitment`]).
+        commitment: Commitment,
+    },
+    /// Register a name under an open suffix that was announced before. Signed
+    /// by the new owner.
     Register {
         /// The owner.
         owner: OwnerSpec,
-        /// The site the name shows.
-        target: Option<SiteId>,
+        /// What the name shows.
+        #[serde(deserialize_with = "Option::deserialize")]
+        target: Option<Target>,
+        /// The random part of the announcement.
+        salt: Salt,
     },
     /// Change or remove the target. The owner, an administrator who may, or
     /// the manager of a delegated name.
     SetTarget {
-        /// The site the name shows from now on.
-        target: Option<SiteId>,
+        /// What the name shows from now on.
+        #[serde(deserialize_with = "Option::deserialize")]
+        target: Option<Target>,
     },
     /// Appoint an administrator, or change an appointment. The owner.
     SetAdmin {
@@ -131,7 +230,14 @@ pub enum Action {
     /// Choose who can recover the name, or nobody. The owner.
     SetRecovery {
         /// The recovery.
+        #[serde(deserialize_with = "Option::deserialize")]
         recovery: Option<Recovery>,
+    },
+    /// Take other keys as the same owner. The owner. It is not a transfer:
+    /// administrators, managers and the recovery stay.
+    RotateOwner {
+        /// The new keys.
+        new_owner: OwnerSpec,
     },
     /// Offer the name to somebody. The owner.
     TransferStart {
@@ -142,6 +248,7 @@ pub enum Action {
         /// The last moment for accepting, in Unix milliseconds.
         expires_at: u64,
         /// The hash of an agreement about what goes along with the name.
+        #[serde(deserialize_with = "Option::deserialize")]
         note_hash: Option<NoteHash>,
     },
     /// Take an offered name. The recipient.
@@ -170,8 +277,9 @@ pub enum Action {
     RecoveryCancel,
     /// Finish a recovery when its delay is over. The recovery keys.
     RecoveryFinish,
-    /// Create a name one label below. The owner, or an administrator who may.
-    /// For a delegated name that exists, its owner replaces the manager.
+    /// Create a name one label below. The owner, or for a delegated name an
+    /// administrator who may. For a delegated name that exists, the owner
+    /// replaces the manager.
     SubnameCreate {
         /// The whole new name.
         child: Name,
@@ -197,11 +305,14 @@ pub struct Operation {
     /// The ledger.
     pub ledger: LedgerId,
     /// The name whose record changes. For the operations on a name below, it
-    /// is the name above.
-    pub name: Name,
-    /// The ownership epoch of the record. Zero for a registration.
+    /// is the name above. `None` for an announcement and nothing else.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub name: Option<Name>,
+    /// The ownership epoch of the record. Zero for an announcement and a
+    /// registration.
     pub epoch: u64,
-    /// The version of the record. Zero for a registration.
+    /// The version of the record. Zero for an announcement, a registration
+    /// and an answer to an offer.
     pub version: u64,
     /// The last moment at which it may be applied, in Unix milliseconds.
     pub valid_until: u64,
@@ -400,26 +511,46 @@ impl SignedOperation {
 impl TargetChoice {
     fn describe(&self) -> String {
         match self {
-            TargetChoice::Keep => "keep the site it shows".to_owned(),
+            TargetChoice::Keep => "keep what it shows. IF THAT IS NOT PINNED, THE PREVIOUS OWNER \
+                                   OF THE NAME CAN STILL CHANGE THE SITE"
+                .to_owned(),
+            TargetChoice::KeepPinned(pin) => format!(
+                "keep the site it shows, in version {} ({}) only",
+                pin.seq, pin.record_id
+            ),
             TargetChoice::Clear => "show no site".to_owned(),
-            TargetChoice::Set(site) => format!("show the site {site}"),
+            TargetChoice::Set(target) => format!("show {target}"),
         }
     }
 }
 
-fn target_text(target: Option<&SiteId>) -> String {
-    target.map_or_else(|| "no site".to_owned(), |site| format!("the site {site}"))
+/// A target or the lack of one in words.
+pub(crate) fn target_text(target: Option<&Target>) -> String {
+    target.map_or_else(|| "no site".to_owned(), Target::to_string)
 }
 
 impl Action {
+    /// Whether this accepts, declines or withdraws an offer. Such an operation
+    /// is bound to the offer and not to the version of the record.
+    pub fn answers_offer(&self) -> bool {
+        matches!(
+            self,
+            Action::TransferAccept { .. }
+                | Action::TransferCancel { .. }
+                | Action::TransferDecline { .. }
+        )
+    }
+
     /// The word for it, as in its JSON form.
     pub fn word(&self) -> &'static str {
         match self {
+            Action::RegisterCommit { .. } => "register-commit",
             Action::Register { .. } => "register",
             Action::SetTarget { .. } => "set-target",
             Action::SetAdmin { .. } => "set-admin",
             Action::RemoveAdmin { .. } => "remove-admin",
             Action::SetRecovery { .. } => "set-recovery",
+            Action::RotateOwner { .. } => "rotate-owner",
             Action::TransferStart { .. } => "transfer-start",
             Action::TransferAccept { .. } => "transfer-accept",
             Action::TransferCancel { .. } => "transfer-cancel",
@@ -437,7 +568,11 @@ impl Action {
     /// something is there in full and with its fingerprint.
     pub fn describe(&self) -> Vec<String> {
         match self {
-            Action::Register { owner, target } => vec![
+            Action::RegisterCommit { commitment } => vec![
+                "announce the registration of a name, without saying which".to_owned(),
+                format!("announcement: {commitment}"),
+            ],
+            Action::Register { owner, target, .. } => vec![
                 "register the name".to_owned(),
                 format!("owner: {}", owner.describe()),
                 format!("it shows {}", target_text(target.as_ref())),
@@ -453,15 +588,14 @@ impl Action {
                 let words: Vec<&str> = permissions.iter().map(|one| one.as_str()).collect();
                 vec![
                     "appoint an administrator".to_owned(),
-                    format!("administrator: {key} (fingerprint {})", key.fingerprint()),
+                    format!("administrator: {}", key.describe()),
                     format!("may change: {}", words.join(", ")),
                     format!("until {until} (Unix milliseconds)"),
                 ]
             }
-            Action::RemoveAdmin { key } => vec![format!(
-                "dismiss the administrator {key} (fingerprint {})",
-                key.fingerprint()
-            )],
+            Action::RemoveAdmin { key } => {
+                vec![format!("dismiss the administrator {}", key.describe())]
+            }
             Action::SetRecovery { recovery: None } => {
                 vec!["nobody can recover the name any more".to_owned()]
             }
@@ -471,6 +605,10 @@ impl Action {
                 "choose who can recover the name".to_owned(),
                 format!("recovery by: {}", recovery.by.describe()),
                 format!("after a delay of {} milliseconds", recovery.delay_ms),
+            ],
+            Action::RotateOwner { new_owner } => vec![
+                "CHANGE THE KEYS OF THE OWNER".to_owned(),
+                format!("new keys: {}", new_owner.describe()),
             ],
             Action::TransferStart {
                 to,
@@ -515,7 +653,7 @@ impl Action {
                     format!("create {child}, which stays part of this name"),
                     manager.map_or_else(
                         || "manager: nobody".to_owned(),
-                        |key| format!("manager: {key} (fingerprint {})", key.fingerprint()),
+                        |key| format!("manager: {}", key.describe()),
                     ),
                 ],
                 SubnameMode::Independent { owner } => vec![
@@ -533,15 +671,22 @@ impl Action {
 
 impl fmt::Display for Operation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "name: {}", self.name)?;
+        match &self.name {
+            Some(name) => writeln!(f, "name: {name}")?,
+            None => writeln!(f, "name: not stated")?,
+        }
         for line in self.action.describe() {
             writeln!(f, "{line}")?;
         }
-        writeln!(
-            f,
-            "made for epoch {} and version {} of the name",
-            self.epoch, self.version
-        )?;
+        if self.action.answers_offer() {
+            writeln!(f, "made for epoch {} of the name and this offer", self.epoch)?;
+        } else {
+            writeln!(
+                f,
+                "made for epoch {} and version {} of the name",
+                self.epoch, self.version
+            )?;
+        }
         writeln!(f, "valid until {} (Unix milliseconds)", self.valid_until)?;
         write!(f, "ledger: {}", self.ledger)
     }
@@ -558,12 +703,12 @@ mod tests {
     fn operation() -> Operation {
         Operation {
             ledger: LedgerId::from_bytes([1; 32]),
-            name: name("example.tur"),
+            name: Some(name("example.tur")),
             epoch: 2,
             version: 7,
             valid_until: 1000,
             action: Action::SetTarget {
-                target: Some(site(1)),
+                target: Some(Target::newest(site(1))),
             },
         }
     }
@@ -673,6 +818,9 @@ mod tests {
             ("\"epoch\":2", "\"epoch\":-2"),
             ("\"epoch\":2", "\"epoch\":2.0"),
             ("\"epoch\":2,", ""),
+            // What may be absent has to say so.
+            ("\"name\":\"example.tur\",", ""),
+            (",\"pin\":null", ""),
             ("example.tur", "Example.tur"),
             ("set-target", "set-owner"),
         ] {
@@ -709,10 +857,24 @@ mod tests {
         let spec = OwnerSpec::single(owner(1).key());
         let id = OpId::from_bytes([1; 32]);
         let child = name("a.example.tur");
+        let pinned = Target {
+            site: site(1),
+            pin: Some(Pin {
+                seq: 3,
+                record_id: ContentId::of(b"record"),
+            }),
+        };
         let actions = vec![
+            Action::RegisterCommit {
+                commitment: Commitment::from_bytes([4; 32]),
+            },
             Action::Register {
                 owner: spec.clone(),
                 target: None,
+                salt: Salt::from_bytes([5; 32]),
+            },
+            Action::RotateOwner {
+                new_owner: spec.clone(),
             },
             Action::SetTarget { target: None },
             Action::SetAdmin {
@@ -737,7 +899,7 @@ mod tests {
             },
             Action::TransferAccept {
                 transfer: id,
-                target: TargetChoice::Set(site(1)),
+                target: TargetChoice::Set(pinned),
             },
             Action::TransferCancel { transfer: id },
             Action::TransferDecline { transfer: id },
@@ -764,6 +926,27 @@ mod tests {
     }
 
     #[test]
+    fn an_announcement_is_for_one_name_owner_and_ledger() {
+        let ledger = LedgerId::from_bytes([1; 32]);
+        let spec = OwnerSpec::single(owner(1).key());
+        let salt = Salt::from_bytes([5; 32]);
+        let first = commitment(&ledger, &name("a.tur"), &spec, &salt);
+        assert_eq!(first, commitment(&ledger, &name("a.tur"), &spec, &salt));
+        let other = OwnerSpec::single(owner(2).key());
+        for changed in [
+            commitment(&LedgerId::from_bytes([2; 32]), &name("a.tur"), &spec, &salt),
+            commitment(&ledger, &name("b.tur"), &spec, &salt),
+            commitment(&ledger, &name("a.tur"), &other, &salt),
+            commitment(&ledger, &name("a.tur"), &spec, &Salt::from_bytes([6; 32])),
+        ] {
+            assert_ne!(changed, first);
+        }
+        // And what is signed does not show the name.
+        let action = Action::RegisterCommit { commitment: first };
+        assert!(!action.describe().concat().contains("a.tur"));
+    }
+
+    #[test]
     fn the_recipient_is_shown_in_full() {
         let to = owner(3).key();
         let mut offer = operation();
@@ -777,6 +960,7 @@ mod tests {
         assert!(text.contains("name: example.tur"), "{text}");
         assert!(text.contains(&to.to_string()), "{text}");
         assert!(text.contains(&to.fingerprint()), "{text}");
+        assert!(text.contains(&to.spoken()), "{text}");
         assert!(text.contains("valid until 1000"), "{text}");
     }
 }

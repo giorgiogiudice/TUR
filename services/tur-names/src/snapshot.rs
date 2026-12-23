@@ -16,7 +16,7 @@ use crate::chain::Chain;
 use crate::codes::{NamesCode, NamesError};
 use crate::ids::{BlockId, StateHash};
 use crate::record::NameRecord;
-use crate::state::{Registrations, State};
+use crate::state::{Committed, Registrations, State};
 
 /// The `kind` of a snapshot.
 pub const SNAPSHOT_KIND: &str = "tur-names-state";
@@ -37,6 +37,7 @@ pub struct Snapshot {
     names: Vec<NameRecord>,
     removed: Vec<NameRecord>,
     registrations: Vec<Registrations>,
+    committed: Vec<Committed>,
 }
 
 /// A snapshot that was read and checked.
@@ -67,6 +68,7 @@ impl Snapshot {
             names: state.records().cloned().collect(),
             removed: state.removed().cloned().collect(),
             registrations: state.registrations().copied().collect(),
+            committed: state.committed().copied().collect(),
         }
     }
 
@@ -104,6 +106,7 @@ impl Snapshot {
             snapshot.names,
             snapshot.removed,
             snapshot.registrations,
+            snapshot.committed,
         )?;
         if state.hash() != snapshot.state_hash {
             return Err(invalid("the content does not have the hash it states"));

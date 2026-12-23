@@ -11,14 +11,15 @@
 //!
 //! | Operation | Signed by |
 //! |---|---|
+//! | `register-commit` | anybody |
 //! | `register` | the new owner |
 //! | `set-target` | the owner, an administrator with `target`, the manager of a delegated name |
-//! | `set-admin`, `remove-admin`, `set-recovery` | the owner |
+//! | `set-admin`, `remove-admin`, `set-recovery`, `rotate-owner` | the owner |
 //! | `transfer-start`, `transfer-cancel` | the owner |
 //! | `transfer-accept`, `transfer-decline` | the recipient |
 //! | `recovery-start`, `recovery-finish` | the recovery keys |
 //! | `recovery-cancel` | the owner |
-//! | `subname-create` | the owner, an administrator with `subnames` |
+//! | `subname-create` | the owner; for a new delegated name also an administrator with `subnames` |
 //! | `subname-remove`, `subname-release` | the owner |
 //!
 //! A signature by any other key makes the operation invalid, also if enough
@@ -30,15 +31,35 @@
 //! includes its last moment: an operation with `valid_until` 1000 is valid at
 //! 1000 and not at 1001. A recovery can be finished from `ready_at` on.
 //!
+//! # Registering a name
+//!
+//! A name is announced before it is registered: `register-commit` puts a hash
+//! on the ledger that hides the name ([`crate::op::commitment`]), and
+//! `register` is valid only if the hash of its name, owner and salt has been
+//! there for at least the shortest and at most the longest age of the genesis
+//! document. Without that, whoever sees a registration before it is final
+//! could take the name first, and every witness sees it.
+//!
+//! A commitment is removed when it is used, or when it is too old and the next
+//! commitment or registration comes. It counts for the owner it was made for,
+//! no matter who signed it: if somebody copies it, that changes nothing. The
+//! first one stays, so nobody can make it young again by repeating it. The
+//! daily limit of a key counts its commitments.
+//!
 //! # A pending transfer
 //!
 //! While a name is offered, everything is refused but the answer of the
-//! recipient, the cancellation, and a recovery. This holds for the delegated
-//! names below as well, because they are part of what is offered. An offer
+//! recipient, the cancellation, and a recovery, no matter who asks for it.
+//! This holds for the delegated names below and for everything the name could
+//! do with them as well, because they are part of what is offered. An offer
 //! that is out of time counts as absent; the next operation on the name
 //! removes it and says so in the history. The version does not change by
 //! that, so an operation that was refused because of the offer can become valid
 //! afterwards, until its own time is over.
+//!
+//! The answers to an offer are valid for the offer and the ownership epoch they
+//! name, whatever the version. A recovery that is started and cancelled again
+//! changes the version, and a signed acceptance stays valid.
 //!
 //! # Names that were removed
 //!
@@ -53,21 +74,24 @@
 //! `tur-names/state/1` and a zero byte; the ledger; the number of names, and
 //! for each, **in the order of the bytes of its identifier**, the identifier
 //! and [`NameRecord::digest`]; the same for the removed names; the number of
-//! keys that registered something on the last day with a registration, and for
-//! each, in the order of the keys, the key, the day and the count.
+//! keys that announced something on the last day with an announcement, and for
+//! each, in the order of the keys, the key, the day and the count; the number
+//! of commitments, and for each, in the order of their bytes, the commitment,
+//! the operation, the time and the height.
 
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tur_network::SiteId;
 
 use crate::block::Genesis;
 use crate::codes::{NamesCode, NamesError};
-use crate::ids::{Hasher, LedgerId, NameId, OpId, StateHash};
+use crate::ids::{Commitment, Hasher, HistoryHash, LedgerId, NameId, OpId, Salt, StateHash};
 use crate::name::Name;
-use crate::op::{Action, Operation, Permission, SubnameMode, TargetChoice, VerifiedOperation};
+use crate::op::{
+    Action, Operation, Permission, SubnameMode, Target, TargetChoice, VerifiedOperation, commitment,
+};
 use crate::owner::{OwnerKey, OwnerSpec};
 use crate::record::{
     Admin, Change, HistoryEntry, Mode, NameRecord, PendingRecovery, Transfer,
@@ -86,6 +110,8 @@ struct Rules {
     open_suffixes: Vec<String>,
     max_registrations: u32,
     min_recovery_delay_ms: u64,
+    min_commit_age_ms: u64,
+    max_commit_age_ms: u64,
 }
 
 /// A record and its hash.
@@ -102,7 +128,7 @@ impl Kept {
     }
 }
 
-/// How many names a key registered on a day.
+/// How many names a key announced on a day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registrations {
@@ -114,13 +140,27 @@ pub struct Registrations {
     pub count: u32,
 }
 
+/// A name that was announced and is not registered yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Committed {
+    /// The announcement.
+    pub commitment: Commitment,
+    /// The operation that recorded it.
+    pub operation: OpId,
+    /// When it was recorded, in Unix milliseconds.
+    pub at: u64,
+    /// The height of the block.
+    pub height: u64,
+}
+
 /// What an operation did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
     /// The operation.
     pub operation: OpId,
-    /// The name it was for.
-    pub name: Name,
+    /// The name it was for, if it named one.
+    pub name: Option<Name>,
     /// Every record it changed, the name's own first.
     pub changed: Vec<NameId>,
 }
@@ -145,6 +185,7 @@ pub struct State {
     records: BTreeMap<NameId, Arc<Kept>>,
     removed: BTreeMap<NameId, Arc<Kept>>,
     registrations: BTreeMap<OwnerKey, Registrations>,
+    committed: BTreeMap<Commitment, Committed>,
 }
 
 /// The changes of one operation, computed before any of them is made.
@@ -152,7 +193,8 @@ pub struct State {
 struct Plan {
     keep: Vec<NameRecord>,
     remove: Option<NameRecord>,
-    registered: bool,
+    commit: Option<Commitment>,
+    reveal: Option<Commitment>,
 }
 
 /// What every history entry of one operation has in common.
@@ -176,7 +218,7 @@ fn raised(counter: u64) -> Result<u64, NamesError> {
 
 impl Step<'_> {
     fn write(&self, record: &mut NameRecord, change: Change) {
-        record.history.push(HistoryEntry {
+        record.write(HistoryEntry {
             at: self.at,
             height: self.height,
             operation: self.operation,
@@ -276,9 +318,17 @@ fn offer(
             format!("it was to be accepted until {}", late.expires_at),
         );
     }
-    match &record.pending_transfer {
-        Some(transfer) if transfer.id == *id => Ok(transfer.clone()),
-        _ => refuse(NamesCode::TransferNone, format!("{id} is not pending")),
+    if let Some(transfer) = &record.pending_transfer
+        && transfer.id == *id
+    {
+        return Ok(transfer.clone());
+    }
+    // The answer can be here before the offer is. Which of the two codes it is
+    // decides only whether somebody keeps the answer, not whether it is valid.
+    if record.history.iter().any(|entry| entry.operation == *id) {
+        refuse(NamesCode::TransferNone, format!("{id} is not pending"))
+    } else {
+        refuse(NamesCode::OpAhead, format!("{id} is not recorded"))
     }
 }
 
@@ -291,25 +341,31 @@ impl State {
                 open_suffixes: genesis.body().open_suffixes.clone(),
                 max_registrations: genesis.body().max_registrations_per_key_per_day,
                 min_recovery_delay_ms: genesis.body().min_recovery_delay_ms,
+                min_commit_age_ms: genesis.body().min_commit_age_ms,
+                max_commit_age_ms: genesis.body().max_commit_age_ms,
             }),
             records: BTreeMap::new(),
             removed: BTreeMap::new(),
             registrations: BTreeMap::new(),
+            committed: BTreeMap::new(),
         }
     }
 
     /// The state with these records, as [`State::records`],
-    /// [`State::removed`] and [`State::registrations`] gave them.
+    /// [`State::removed`], [`State::registrations`] and [`State::committed`]
+    /// gave them.
     ///
     /// # Errors
     ///
-    /// [`NamesCode::StateInvalid`] if a record is there twice or has the
-    /// identifier of another name. The caller compares the hash.
+    /// [`NamesCode::StateInvalid`] if something is there twice, or a record has
+    /// the identifier of another name or a history that does not go with its
+    /// hash. The caller compares the hash of the state.
     pub fn restore(
         genesis: &Genesis,
         records: Vec<NameRecord>,
         removed: Vec<NameRecord>,
         registrations: Vec<Registrations>,
+        committed: Vec<Committed>,
     ) -> Result<State, NamesError> {
         let mut state = State::new(genesis);
         for (list, map) in [
@@ -324,6 +380,12 @@ impl State {
                         format!("{} has a wrong identifier", record.name),
                     );
                 }
+                if !record.history_is_whole() {
+                    return refuse(
+                        NamesCode::StateInvalid,
+                        format!("the history of {} is not whole", record.name),
+                    );
+                }
                 if map.insert(id, Kept::new(record)).is_some() {
                     return refuse(NamesCode::StateInvalid, format!("{id} is there twice"));
                 }
@@ -332,6 +394,11 @@ impl State {
         for one in registrations {
             if state.registrations.insert(one.key, one).is_some() {
                 return refuse(NamesCode::StateInvalid, "a count is there twice");
+            }
+        }
+        for one in committed {
+            if state.committed.insert(one.commitment, one).is_some() {
+                return refuse(NamesCode::StateInvalid, "a commitment is there twice");
             }
         }
         Ok(state)
@@ -379,9 +446,21 @@ impl State {
         self.removed.values().map(|kept| &kept.record)
     }
 
-    /// The registrations that still count, in the order of the keys.
+    /// How many names the keys announced on the last day with an announcement,
+    /// in the order of the keys.
     pub fn registrations(&self) -> impl Iterator<Item = &Registrations> {
         self.registrations.values()
+    }
+
+    /// The commitments that wait for their registration, in the order of their
+    /// bytes. Some may be too old by now.
+    pub fn committed(&self) -> impl Iterator<Item = &Committed> {
+        self.committed.values()
+    }
+
+    /// The record of a commitment.
+    pub fn commitment(&self, commitment: &Commitment) -> Option<&Committed> {
+        self.committed.get(commitment)
     }
 
     /// The hash of the whole state. The documentation of this module defines
@@ -398,9 +477,16 @@ impl State {
         }
         hasher.length(self.registrations.len());
         for (key, one) in &self.registrations {
-            hasher.fixed(key.as_bytes());
+            key.put(&mut hasher);
             hasher.number(one.day);
             hasher.number(u64::from(one.count));
+        }
+        hasher.length(self.committed.len());
+        for (commitment, one) in &self.committed {
+            hasher.fixed(commitment.as_bytes());
+            hasher.fixed(one.operation.as_bytes());
+            hasher.number(one.at);
+            hasher.number(one.height);
         }
         StateHash::from_bytes(hasher.finish())
     }
@@ -449,7 +535,24 @@ impl State {
             self.records.remove(&record.id);
             self.removed.insert(record.id, Kept::new(record));
         }
-        if plan.registered {
+        if plan.commit.is_some() || plan.reveal.is_some() {
+            let longest = self.rules.max_commit_age_ms;
+            self.committed
+                .retain(|_, one| at.saturating_sub(one.at) <= longest);
+        }
+        if let Some(used) = plan.reveal {
+            self.committed.remove(&used);
+        }
+        if let Some(commitment) = plan.commit {
+            self.committed.insert(
+                commitment,
+                Committed {
+                    commitment,
+                    operation: operation.id(),
+                    at,
+                    height,
+                },
+            );
             let day = at / DAY_MS;
             self.registrations.retain(|_, one| one.day == day);
             for &key in operation.signers() {
@@ -469,20 +572,20 @@ impl State {
 
     /// The record an operation is for, if the operation was made for the
     /// epoch and version it has.
-    fn position(&self, operation: &Operation) -> Result<&NameRecord, NamesError> {
-        let id = operation.name.id(&self.rules.ledger);
+    fn position(&self, name: &Name, operation: &Operation) -> Result<&NameRecord, NamesError> {
+        let id = name.id(&self.rules.ledger);
         let Some(kept) = self.records.get(&id) else {
             if let Some(old) = self.removed.get(&id)
                 && operation.epoch <= old.record.epoch
             {
                 return refuse(
                     NamesCode::OpWrongEpoch,
-                    format!("{} was removed", operation.name),
+                    format!("{name} was removed"),
                 );
             }
             return refuse(
                 NamesCode::NameUnknown,
-                format!("{} is not registered", operation.name),
+                format!("{name} is not registered"),
             );
         };
         let record = &kept.record;
@@ -503,6 +606,17 @@ impl State {
         }
         if operation.epoch > record.epoch {
             return ahead("epoch", operation.epoch, record.epoch);
+        }
+        if operation.action.answers_offer() {
+            // It is bound to the offer. That there is one way to say so keeps
+            // the identifier of an answer the same for everybody.
+            if operation.version != 0 {
+                return refuse(
+                    NamesCode::OpMalformed,
+                    "an answer to an offer is for version 0",
+                );
+            }
+            return Ok(record);
         }
         if operation.version < record.version {
             return refuse(
@@ -544,11 +658,26 @@ impl State {
             at,
             height,
         };
-        if let Action::Register { owner, target } = &operation.action {
-            return self.plan_registration(operation, &step, owner, target.as_ref());
+        let name = match (&operation.name, &operation.action) {
+            (None, Action::RegisterCommit { commitment }) => {
+                return self.plan_commitment(operation, &step, *commitment);
+            }
+            (None, _) => return refuse(NamesCode::OpMalformed, "it states no name"),
+            (Some(_), Action::RegisterCommit { .. }) => {
+                return refuse(NamesCode::OpMalformed, "an announcement states no name");
+            }
+            (Some(name), _) => name,
+        };
+        if let Action::Register {
+            owner,
+            target,
+            salt,
+        } = &operation.action
+        {
+            return self.plan_registration(name, operation, &step, owner, *target, salt);
         }
 
-        let mut record = self.position(operation)?.clone();
+        let mut record = self.position(name, operation)?.clone();
         let mut plan = Plan::default();
         let overdue = record
             .pending_transfer
@@ -566,7 +695,7 @@ impl State {
 
         match &operation.action {
             // Handled above. The name exists, so it is taken.
-            Action::Register { .. } => {
+            Action::RegisterCommit { .. } | Action::Register { .. } => {
                 return refuse(NamesCode::NameTaken, format!("{} is taken", record.name));
             }
             Action::SetTarget { target } => {
@@ -616,6 +745,19 @@ impl State {
                 let recovery = recovery.clone();
                 step.change(&mut record, Change::RecoverySet { recovery })?;
             }
+            Action::RotateOwner { new_owner } => {
+                step.owner_only(&record)?;
+                not_offered(&record)?;
+                not_recovering(&record)?;
+                if *new_owner == record.owner {
+                    return refuse(NamesCode::OwnerSpecInvalid, "these are the keys it has");
+                }
+                let previous = mem::replace(&mut record.owner, new_owner.clone());
+                plan.keep = self.followers(&record, &step, true)?;
+                record.epoch = raised(record.epoch)?;
+                let owner = new_owner.clone();
+                step.change(&mut record, Change::Rotated { previous, owner })?;
+            }
             Action::TransferStart {
                 to,
                 keep_target,
@@ -656,7 +798,9 @@ impl State {
                 }
                 let before = record.target;
                 let after = match target {
-                    TargetChoice::Keep if !transfer.keep_target && before.is_some() => {
+                    TargetChoice::Keep | TargetChoice::KeepPinned(_)
+                        if !transfer.keep_target && before.is_some() =>
+                    {
                         return refuse(
                             NamesCode::TransferTargetExcluded,
                             "the owner excluded the target",
@@ -664,15 +808,27 @@ impl State {
                     }
                     TargetChoice::Keep => before,
                     TargetChoice::Clear => None,
-                    TargetChoice::Set(site) => Some(*site),
+                    TargetChoice::KeepPinned(pin) => {
+                        let Some(kept) = before else {
+                            return refuse(
+                                NamesCode::TransferInvalid,
+                                "there is no target to keep",
+                            );
+                        };
+                        Some(Target {
+                            site: kept.site,
+                            pin: Some(*pin),
+                        })
+                    }
+                    TargetChoice::Set(target) => Some(*target),
                 };
                 let previous = mem::replace(&mut record.owner, transfer.to.clone());
-                plan.keep = self.followers(&record, &step)?;
+                plan.keep = self.followers(&record, &step, false)?;
                 record.epoch = raised(record.epoch)?;
                 record.pending_transfer = None;
                 record.target = after;
                 let change = Change::Transferred {
-                    transfer,
+                    transfer: Box::new(transfer),
                     previous,
                     admins_removed: mem::take(&mut record.admins),
                     recovery_removed: record.recovery.take(),
@@ -732,7 +888,7 @@ impl State {
                     );
                 }
                 let previous = mem::replace(&mut record.owner, recovery.new_owner.clone());
-                plan.keep = self.followers(&record, &step)?;
+                plan.keep = self.followers(&record, &step, false)?;
                 record.epoch = raised(record.epoch)?;
                 let change = Change::Recovered {
                     recovery,
@@ -743,7 +899,13 @@ impl State {
                 step.change(&mut record, change)?;
             }
             Action::SubnameCreate { child, mode } => {
-                step.owner_or_admin(&record, Permission::Subnames)?;
+                // What cannot be undone is for the owner alone.
+                match mode {
+                    SubnameMode::Delegated { .. } => {
+                        step.owner_or_admin(&record, Permission::Subnames)?;
+                    }
+                    SubnameMode::Independent { .. } => step.owner_only(&record)?,
+                }
                 not_offered(&record)?;
                 plan.keep.push(self.created(&record, &step, child, mode)?);
                 let (child, mode) = (child.clone(), mode.clone());
@@ -776,14 +938,60 @@ impl State {
         Ok(plan)
     }
 
-    fn plan_registration(
+    /// Whether a name can be announced, by how many the signers announced
+    /// today.
+    fn plan_commitment(
         &self,
         operation: &Operation,
         step: &Step<'_>,
-        owner: &OwnerSpec,
-        target: Option<&SiteId>,
+        commitment: Commitment,
     ) -> Result<Plan, NamesError> {
-        let name = &operation.name;
+        if operation.epoch != 0 || operation.version != 0 {
+            return refuse(
+                NamesCode::OpMalformed,
+                "an announcement is for epoch 0 and version 0",
+            );
+        }
+        if let Some(known) = self.committed.get(&commitment)
+            && self.counts(known, step.at)
+        {
+            return refuse(
+                NamesCode::CommitmentExists,
+                format!("recorded at {}", known.at),
+            );
+        }
+        let day = step.at / DAY_MS;
+        for key in step.signers {
+            let full = self.registrations.get(key).is_some_and(|one| {
+                one.day == day && one.count >= self.rules.max_registrations
+            });
+            if full {
+                return refuse(
+                    NamesCode::RegistrationLimit,
+                    format!("{key} announced {} today", self.rules.max_registrations),
+                );
+            }
+        }
+        Ok(Plan {
+            commit: Some(commitment),
+            ..Plan::default()
+        })
+    }
+
+    /// Whether a commitment is not too old.
+    fn counts(&self, one: &Committed, at: u64) -> bool {
+        at.saturating_sub(one.at) <= self.rules.max_commit_age_ms
+    }
+
+    fn plan_registration(
+        &self,
+        name: &Name,
+        operation: &Operation,
+        step: &Step<'_>,
+        owner: &OwnerSpec,
+        target: Option<Target>,
+        salt: &Salt,
+    ) -> Result<Plan, NamesError> {
         if operation.epoch != 0 || operation.version != 0 {
             return refuse(
                 NamesCode::OpMalformed,
@@ -802,16 +1010,22 @@ impl State {
             return refuse(NamesCode::NameTaken, format!("{name} is taken"));
         }
         owner.authorises(step.signers)?;
-        let day = step.at / DAY_MS;
-        let full = |key: &&OwnerKey| {
-            self.registrations
-                .get(*key)
-                .is_some_and(|one| one.day == day && one.count >= self.rules.max_registrations)
-        };
-        if let Some(key) = step.signers.iter().find(full) {
+        let reveal = commitment(&self.rules.ledger, name, owner, salt);
+        let known = self
+            .committed
+            .get(&reveal)
+            .filter(|one| self.counts(one, step.at));
+        let Some(known) = known else {
             return refuse(
-                NamesCode::RegistrationLimit,
-                format!("{key} registered {} today", self.rules.max_registrations),
+                NamesCode::CommitmentMissing,
+                format!("{reveal} is not recorded, or too old"),
+            );
+        };
+        let ready_at = known.at.saturating_add(self.rules.min_commit_age_ms);
+        if step.at < ready_at {
+            return refuse(
+                NamesCode::CommitmentTooYoung,
+                format!("ready at {ready_at}, and it is {}", step.at),
             );
         }
         let mut record = NameRecord {
@@ -820,7 +1034,7 @@ impl State {
             owner: owner.clone(),
             epoch: 1,
             version: 0,
-            target: target.copied(),
+            target,
             admins: Vec::new(),
             recovery: None,
             pending_transfer: None,
@@ -829,17 +1043,18 @@ impl State {
             mode: Mode::TopLevel,
             manager: None,
             created_at: step.at,
+            history_hash: HistoryHash::from_bytes([0; 32]),
             history: Vec::new(),
         };
         let change = Change::Registered {
             owner: owner.clone(),
-            target: target.copied(),
+            target,
         };
         step.change(&mut record, change)?;
         Ok(Plan {
             keep: vec![record],
-            remove: None,
-            registered: true,
+            reveal: Some(reveal),
+            ..Plan::default()
         })
     }
 
@@ -868,8 +1083,8 @@ impl State {
         Ok(())
     }
 
-    /// The delegated names below a name that has a new owner, changed so that
-    /// they follow it.
+    /// The delegated names below a name that has a new owner or other keys,
+    /// changed so that they follow it.
     ///
     /// Their epoch and version rise, so that nothing the old owner or manager
     /// signed for them is valid any more, even if the old owner gets the name
@@ -878,6 +1093,7 @@ impl State {
         &self,
         above: &NameRecord,
         step: &Step<'_>,
+        keep_managers: bool,
     ) -> Result<Vec<NameRecord>, NamesError> {
         let mut changed: Vec<NameRecord> = Vec::new();
         for kept in self.records.values() {
@@ -887,10 +1103,15 @@ impl State {
             let mut below = kept.record.clone();
             let previous = mem::replace(&mut below.owner, above.owner.clone());
             below.epoch = raised(below.epoch)?;
+            let manager_removed = if keep_managers {
+                None
+            } else {
+                below.manager.take()
+            };
             let change = Change::Followed {
                 previous,
                 owner: above.owner.clone(),
-                manager_removed: below.manager.take(),
+                manager_removed,
             };
             step.change(&mut below, change)?;
             changed.push(below);
@@ -948,13 +1169,13 @@ impl State {
         }
         let id = child.id(&self.rules.ledger);
         // A name that was there before goes on with its counters.
-        let (epoch, version, history) = match self.removed.get(&id) {
-            Some(old) => (
-                raised(old.record.epoch)?,
-                old.record.version,
-                old.record.history.clone(),
-            ),
-            None => (1, 0, Vec::new()),
+        let (epoch, version) = match self.removed.get(&id) {
+            Some(old) => (raised(old.record.epoch)?, old.record.version),
+            None => (1, 0),
+        };
+        let (history_hash, history) = match self.removed.get(&id) {
+            Some(old) => (old.record.history_hash, old.record.history.clone()),
+            None => (HistoryHash::from_bytes([0; 32]), Vec::new()),
         };
         let (mode, owner, manager) = match mode {
             SubnameMode::Delegated { manager } => (Mode::Delegated, above.owner.clone(), *manager),
@@ -975,6 +1196,7 @@ impl State {
             mode,
             manager,
             created_at: step.at,
+            history_hash,
             history,
         };
         let change = Change::Created {

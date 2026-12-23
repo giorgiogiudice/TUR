@@ -266,6 +266,8 @@ pub struct Witness {
     votes: VoteRecord,
     /// The highest epoch so far.
     epoch: u64,
+    /// The time of the last event.
+    now_ms: u64,
     /// The first proposal of each epoch.
     first: BTreeMap<u64, BlockId>,
     said: BTreeMap<(u64, NodeId), Said>,
@@ -307,6 +309,7 @@ impl Witness {
             chain,
             votes: saved.votes,
             epoch: 0,
+            now_ms: 0,
             first: BTreeMap::new(),
             said: BTreeMap::new(),
             seen: BTreeMap::new(),
@@ -344,6 +347,7 @@ impl Witness {
             return Vec::new();
         }
         let mut out = Outbox::default();
+        self.now_ms = now_ms;
         let epoch = self.chain.genesis().epoch_at(now_ms);
         let begins = epoch > self.epoch;
         if begins {
@@ -359,9 +363,11 @@ impl Witness {
             Event::Submitted(operation) => {
                 let id = operation.id();
                 match self.admit(operation.clone()) {
-                    Ok(()) => {
+                    Ok(new) => {
                         out.notices.push(Notice::Accepted(id));
-                        out.broadcast(Message::Submit { operation });
+                        if new {
+                            out.broadcast(Message::Submit { operation });
+                        }
                     }
                     Err(error) => out.notices.push(Notice::Refused {
                         operation: id,
@@ -491,7 +497,7 @@ impl Witness {
         let head = Head {
             v: 1,
             ledger: self.chain.genesis().ledger(),
-            epoch: self.epoch,
+            at: self.now_ms,
             final_height: self.chain.final_height(),
             final_block: self.chain.final_id(),
             tip_height,
@@ -509,12 +515,14 @@ impl Witness {
             Message::Submit { operation } => {
                 let id = operation.id();
                 let result = self.admit(operation.clone());
-                if is_witness {
-                    // It was passed on to all of us.
-                    return;
+                // Everybody passes it on once, also what comes from a witness.
+                // If one kept it, or gave it to one other only, it would
+                // depend on that one when it gets into a block.
+                if result == Ok(true) {
+                    self.pass_on(from, Message::Submit { operation }, out);
                 }
-                if result.is_ok() {
-                    out.broadcast(Message::Submit { operation });
+                if is_witness {
+                    return;
                 }
                 let refused = result.err().map(|error| error.code);
                 out.send(
@@ -727,11 +735,17 @@ impl Witness {
 
     // ----- Operations ---------------------------------------------------
 
-    /// Lets an operation wait for a block if it is valid now.
-    fn admit(&mut self, signed: SignedOperation) -> Result<(), NamesError> {
+    /// Lets an operation wait for a block if it is valid now. Returns whether
+    /// it is new. One that waits already is not verified again: with other
+    /// signatures it is still the same operation.
+    ///
+    /// It waits until it is in a **final** block, or cannot be valid after one
+    /// any more. A block that has it and is not final does not end that,
+    /// because such a block can be given up.
+    fn admit(&mut self, signed: SignedOperation) -> Result<bool, NamesError> {
         let id = signed.id();
         if self.waiting.contains_key(&id) {
-            return Ok(());
+            return Ok(false);
         }
         let verified = signed.verify()?;
         let at = self.time();
@@ -748,11 +762,12 @@ impl Witness {
                 .check(&verified, at)
                 .map_err(|_| error)?;
         }
-        let name: &Name = &verified.operation().name;
+        // An announcement states no name.
+        let name: Option<&Name> = verified.operation().name.as_ref();
         let same = self
             .waiting
             .values()
-            .filter(|other| other.verified.operation().name == *name)
+            .filter(|other| name.is_some() && other.verified.operation().name.as_ref() == name)
             .count();
         if self.waiting.len() >= MAX_PENDING || same >= MAX_PENDING_PER_NAME {
             return Err(NamesError::new(
@@ -770,7 +785,7 @@ impl Witness {
                 verified,
             },
         );
-        Ok(())
+        Ok(true)
     }
 
     /// The operations for the next block after a state, first come first

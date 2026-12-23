@@ -24,6 +24,7 @@
 //! * [`wire`]: the messages.
 //! * [`snapshot`]: a verified state in a file.
 //! * [`codes`]: the `TUR-NAMES-*` error-code registry.
+//! * [`words`]: words for fingerprints.
 //! * [`cli`]: the `tur-names` command line, which works offline.
 //!
 //! # What it cannot do
@@ -33,7 +34,8 @@
 //! * If a third of them stops, nothing new becomes final. If a third or more
 //!   is dishonest, two final histories are possible. A computer that sees
 //!   both stops and has the proof.
-//! * Two thirds of them can keep an operation out for as long as they like.
+//! * More than a third of them, two of four, can keep an operation out for as
+//!   long as they like, and nothing shows who they are.
 //! * A name can look like a real name of the DNS and has nothing to do with it.
 //!
 //! The README of the component has the whole list.
@@ -120,6 +122,7 @@ pub mod snapshot;
 pub mod state;
 pub mod wire;
 pub mod witness;
+pub mod words;
 
 #[cfg(test)]
 mod testing;
@@ -127,9 +130,11 @@ mod testing;
 pub use block::Genesis;
 pub use codes::{CodeEntry, NamesCode, NamesError, Severity};
 pub use follower::Follower;
-pub use ids::{BlockId, LedgerId, NameId, NoteHash, OpId, StateHash};
+pub use ids::{
+    BlockId, Commitment, HistoryHash, LedgerId, NameId, NoteHash, OpId, Salt, StateHash,
+};
 pub use name::Name;
-pub use op::{Action, Operation, SignedOperation};
+pub use op::{Action, Operation, Pin, SignedOperation, Target};
 pub use owner::{OwnerKey, OwnerSecret, OwnerSpec};
 pub use state::State;
 pub use witness::Witness;

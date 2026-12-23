@@ -5,15 +5,18 @@
 //! Every operation that was applied to a name leaves a [`HistoryEntry`] with
 //! its time, height, identifier and signers. The history is never cut.
 //!
+//! The ledger agrees on one hash of the history, [`NameRecord::history_hash`].
+//! The list of the entries is what a computer collects while it applies the
+//! blocks, and it can be checked against that hash.
+//!
 //! [`NameRecord::digest`] is the hash of a record. The state hash is made of
 //! these ([`crate::state`]).
 
 use serde::{Deserialize, Serialize};
-use tur_network::SiteId;
 
-use crate::ids::{Hasher, NameId, NoteHash, OpId};
+use crate::ids::{Hasher, HistoryHash, NameId, NoteHash, OpId};
 use crate::name::Name;
-use crate::op::{Permission, Recovery, SubnameMode};
+use crate::op::{Permission, Recovery, SubnameMode, Target, target_text};
 use crate::owner::{OwnerKey, OwnerSpec};
 
 string_enum! {
@@ -81,14 +84,14 @@ pub enum Change {
         /// The owner.
         owner: OwnerSpec,
         /// The target.
-        target: Option<SiteId>,
+        target: Option<Target>,
     },
     /// The target changed.
     TargetSet {
         /// The old one.
-        before: Option<SiteId>,
+        before: Option<Target>,
         /// The new one.
-        after: Option<SiteId>,
+        after: Option<Target>,
     },
     /// An administrator was appointed.
     AdminSet {
@@ -129,7 +132,7 @@ pub enum Change {
     /// The recipient accepted, and the name changed hands.
     Transferred {
         /// The offer with all its settings.
-        transfer: Transfer,
+        transfer: Box<Transfer>,
         /// Who owned the name before.
         previous: OwnerSpec,
         /// The administrators that lost their appointment.
@@ -137,9 +140,9 @@ pub enum Change {
         /// The recovery that was removed.
         recovery_removed: Option<Recovery>,
         /// The target before.
-        target_before: Option<SiteId>,
+        target_before: Option<Target>,
         /// The target after.
-        target_after: Option<SiteId>,
+        target_after: Option<Target>,
     },
     /// A recovery was started.
     RecoveryStarted {
@@ -200,7 +203,15 @@ pub enum Change {
         /// Its owner.
         owner: OwnerSpec,
     },
-    /// The name above changed hands, and this delegated name with it.
+    /// The owner took other keys.
+    Rotated {
+        /// The old keys.
+        previous: OwnerSpec,
+        /// The new keys.
+        owner: OwnerSpec,
+    },
+    /// The name above got another owner or other keys, and this delegated name
+    /// with it.
     Followed {
         /// Who owned it before.
         previous: OwnerSpec,
@@ -241,12 +252,13 @@ pub struct NameRecord {
     pub name: Name,
     /// The owner. For a delegated name, always the owner of the name above.
     pub owner: OwnerSpec,
-    /// The ownership epoch: how many owners there have been.
+    /// The ownership epoch. Every transfer, recovery and change of the owner's
+    /// keys raises it, and what was signed before is void.
     pub epoch: u64,
     /// The version: raised by every operation on the record.
     pub version: u64,
-    /// The site the name shows.
-    pub target: Option<SiteId>,
+    /// What the name shows.
+    pub target: Option<Target>,
     /// The administrators, in the order of their keys.
     pub admins: Vec<Admin>,
     /// Who can recover the name.
@@ -263,8 +275,21 @@ pub struct NameRecord {
     pub manager: Option<OwnerKey>,
     /// When it was created, in Unix milliseconds.
     pub created_at: u64,
+    /// The hash of the whole history.
+    pub history_hash: HistoryHash,
     /// What happened to it, oldest first.
     pub history: Vec<HistoryEntry>,
+}
+
+impl HistoryEntry {
+    /// The hash of a history that ends with this entry. The hash of a history
+    /// without entries is 32 zero bytes.
+    pub fn after(&self, previous: &HistoryHash) -> HistoryHash {
+        let mut hasher = Hasher::new("tur-names/history/1");
+        hasher.fixed(previous.as_bytes());
+        put_entry(&mut hasher, self);
+        HistoryHash::from_bytes(hasher.finish())
+    }
 }
 
 impl NameRecord {
@@ -280,18 +305,19 @@ impl NameRecord {
         self.admins.iter().find(|admin| admin.key == *key)
     }
 
-    /// The hash of everything in the record, its history included.
+    /// The hash of everything in the record. Of the history it covers the
+    /// hash and not the list.
     ///
-    /// It covers the fields in the order of this type, in the encoding of
+    /// The fields are in the order of this type, in the encoding of
     /// [`crate::ids`].
     pub fn digest(&self) -> [u8; 32] {
         let mut hasher = Hasher::new("tur-names/record/1");
         hasher.fixed(self.id.as_bytes());
         hasher.text(self.name.as_str());
-        put_owner(&mut hasher, &self.owner);
+        self.owner.put(&mut hasher);
         hasher.number(self.epoch);
         hasher.number(self.version);
-        put_site(&mut hasher, self.target.as_ref());
+        put_target(&mut hasher, self.target.as_ref());
         put_admins(&mut hasher, &self.admins);
         put_recovery(&mut hasher, self.recovery.as_ref());
         match &self.pending_transfer {
@@ -310,26 +336,48 @@ impl NameRecord {
         }
         hasher.optional(self.parent.as_ref().map(NameId::as_bytes));
         put_mode(&mut hasher, self.mode);
-        hasher.optional(self.manager.as_ref().map(OwnerKey::as_bytes));
+        put_key(&mut hasher, self.manager.as_ref());
         hasher.number(self.created_at);
-        hasher.length(self.history.len());
-        for entry in &self.history {
-            put_entry(&mut hasher, entry);
-        }
+        hasher.fixed(self.history_hash.as_bytes());
         hasher.finish()
     }
-}
 
-fn put_owner(hasher: &mut Hasher, owner: &OwnerSpec) {
-    hasher.length(owner.keys().len());
-    for key in owner.keys() {
-        hasher.fixed(key.as_bytes());
+    /// Adds an entry to the history and to its hash.
+    pub(crate) fn write(&mut self, entry: HistoryEntry) {
+        self.history_hash = entry.after(&self.history_hash);
+        self.history.push(entry);
     }
-    hasher.tag(owner.threshold());
+
+    /// Whether [`NameRecord::history`] is the whole history that
+    /// [`NameRecord::history_hash`] stands for.
+    pub fn history_is_whole(&self) -> bool {
+        let start = HistoryHash::from_bytes([0; 32]);
+        let end = self
+            .history
+            .iter()
+            .fold(start, |hash, entry| entry.after(&hash));
+        end == self.history_hash
+    }
 }
 
-fn put_site(hasher: &mut Hasher, site: Option<&SiteId>) {
-    hasher.optional(site.map(SiteId::as_bytes));
+fn put_target(hasher: &mut Hasher, target: Option<&Target>) {
+    match target {
+        Some(target) => {
+            hasher.tag(1);
+            target.put(hasher);
+        }
+        None => hasher.tag(0),
+    }
+}
+
+fn put_key(hasher: &mut Hasher, key: Option<&OwnerKey>) {
+    match key {
+        Some(key) => {
+            hasher.tag(1);
+            key.put(hasher);
+        }
+        None => hasher.tag(0),
+    }
 }
 
 fn put_mode(hasher: &mut Hasher, mode: Mode) {
@@ -341,7 +389,7 @@ fn put_mode(hasher: &mut Hasher, mode: Mode) {
 }
 
 fn put_admin(hasher: &mut Hasher, admin: &Admin) {
-    hasher.fixed(admin.key.as_bytes());
+    admin.key.put(hasher);
     hasher.length(admin.permissions.len());
     for permission in &admin.permissions {
         hasher.tag(match permission {
@@ -363,7 +411,7 @@ fn put_recovery(hasher: &mut Hasher, recovery: Option<&Recovery>) {
     match recovery {
         Some(recovery) => {
             hasher.tag(1);
-            put_owner(hasher, &recovery.by);
+            recovery.by.put(hasher);
             hasher.number(recovery.delay_ms);
         }
         None => hasher.tag(0),
@@ -372,7 +420,7 @@ fn put_recovery(hasher: &mut Hasher, recovery: Option<&Recovery>) {
 
 fn put_transfer(hasher: &mut Hasher, transfer: &Transfer) {
     hasher.fixed(transfer.id.as_bytes());
-    put_owner(hasher, &transfer.to);
+    transfer.to.put(hasher);
     hasher.tag(u8::from(transfer.keep_target));
     hasher.number(transfer.expires_at);
     hasher.optional(transfer.note_hash.as_ref().map(NoteHash::as_bytes));
@@ -381,7 +429,7 @@ fn put_transfer(hasher: &mut Hasher, transfer: &Transfer) {
 
 fn put_pending_recovery(hasher: &mut Hasher, recovery: &PendingRecovery) {
     hasher.fixed(recovery.id.as_bytes());
-    put_owner(hasher, &recovery.new_owner);
+    recovery.new_owner.put(hasher);
     hasher.number(recovery.ready_at);
     hasher.number(recovery.started_at);
 }
@@ -392,7 +440,7 @@ fn put_entry(hasher: &mut Hasher, entry: &HistoryEntry) {
     hasher.fixed(entry.operation.as_bytes());
     hasher.length(entry.signers.len());
     for signer in &entry.signers {
-        hasher.fixed(signer.as_bytes());
+        signer.put(hasher);
     }
     hasher.number(entry.epoch);
     hasher.number(entry.version);
@@ -404,13 +452,13 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
     match change {
         Change::Registered { owner, target } => {
             hasher.tag(0);
-            put_owner(hasher, owner);
-            put_site(hasher, target.as_ref());
+            owner.put(hasher);
+            put_target(hasher, target.as_ref());
         }
         Change::TargetSet { before, after } => {
             hasher.tag(1);
-            put_site(hasher, before.as_ref());
-            put_site(hasher, after.as_ref());
+            put_target(hasher, before.as_ref());
+            put_target(hasher, after.as_ref());
         }
         Change::AdminSet { admin } => {
             hasher.tag(2);
@@ -418,7 +466,7 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
         }
         Change::AdminRemoved { key } => {
             hasher.tag(3);
-            hasher.fixed(key.as_bytes());
+            key.put(hasher);
         }
         Change::RecoverySet { recovery } => {
             hasher.tag(4);
@@ -450,11 +498,11 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
         } => {
             hasher.tag(9);
             put_transfer(hasher, transfer);
-            put_owner(hasher, previous);
+            previous.put(hasher);
             put_admins(hasher, admins_removed);
             put_recovery(hasher, recovery_removed.as_ref());
-            put_site(hasher, target_before.as_ref());
-            put_site(hasher, target_after.as_ref());
+            put_target(hasher, target_before.as_ref());
+            put_target(hasher, target_after.as_ref());
         }
         Change::RecoveryStarted { recovery } => {
             hasher.tag(10);
@@ -472,7 +520,7 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
         } => {
             hasher.tag(12);
             put_pending_recovery(hasher, recovery);
-            put_owner(hasher, previous);
+            previous.put(hasher);
             put_admins(hasher, admins_removed);
             hasher.optional(transfer_removed.as_ref().map(OpId::as_bytes));
         }
@@ -482,11 +530,11 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
             match mode {
                 SubnameMode::Delegated { manager } => {
                     hasher.tag(1);
-                    hasher.optional(manager.as_ref().map(OwnerKey::as_bytes));
+                    put_key(hasher, manager.as_ref());
                 }
                 SubnameMode::Independent { owner } => {
                     hasher.tag(2);
-                    put_owner(hasher, owner);
+                    owner.put(hasher);
                 }
             }
         }
@@ -505,17 +553,22 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
         } => {
             hasher.tag(16);
             put_mode(hasher, *mode);
-            put_owner(hasher, owner);
-            hasher.optional(manager.as_ref().map(OwnerKey::as_bytes));
+            owner.put(hasher);
+            put_key(hasher, manager.as_ref());
         }
         Change::ManagerSet { manager } => {
             hasher.tag(17);
-            hasher.optional(manager.as_ref().map(OwnerKey::as_bytes));
+            put_key(hasher, manager.as_ref());
         }
         Change::Removed => hasher.tag(18),
         Change::Released { owner } => {
             hasher.tag(19);
-            put_owner(hasher, owner);
+            owner.put(hasher);
+        }
+        Change::Rotated { previous, owner } => {
+            hasher.tag(21);
+            previous.put(hasher);
+            owner.put(hasher);
         }
         Change::Followed {
             previous,
@@ -523,15 +576,11 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
             manager_removed,
         } => {
             hasher.tag(20);
-            put_owner(hasher, previous);
-            put_owner(hasher, owner);
-            hasher.optional(manager_removed.as_ref().map(OwnerKey::as_bytes));
+            previous.put(hasher);
+            owner.put(hasher);
+            put_key(hasher, manager_removed.as_ref());
         }
     }
-}
-
-fn site_text(site: Option<&SiteId>) -> String {
-    site.map_or_else(|| "no site".to_owned(), SiteId::to_string)
 }
 
 impl Change {
@@ -541,12 +590,12 @@ impl Change {
             Change::Registered { owner, target } => format!(
                 "registered by {}, showing {}",
                 owner.describe(),
-                site_text(target.as_ref())
+                target_text(target.as_ref())
             ),
             Change::TargetSet { before, after } => format!(
                 "target changed from {} to {}",
-                site_text(before.as_ref()),
-                site_text(after.as_ref())
+                target_text(before.as_ref()),
+                target_text(after.as_ref())
             ),
             Change::AdminSet { admin } => format!("administrator {} appointed", admin.key),
             Change::AdminRemoved { key } => format!("administrator {key} dismissed"),
@@ -572,7 +621,7 @@ impl Change {
                 transfer.to.describe(),
                 transfer.id,
                 admins_removed.len(),
-                site_text(target_after.as_ref())
+                target_text(target_after.as_ref())
             ),
             Change::RecoveryStarted { recovery } => format!(
                 "recovery started for {}, ready at {}",
@@ -600,6 +649,9 @@ impl Change {
             Change::Removed => "removed by the name above".to_owned(),
             Change::Released { owner } => {
                 format!("released, now independent and owned by {}", owner.describe())
+            }
+            Change::Rotated { owner, .. } => {
+                format!("the owner took new keys: {}", owner.describe())
             }
             Change::Followed { owner, .. } => format!(
                 "went along with the name above to {}",

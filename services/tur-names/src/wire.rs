@@ -156,7 +156,7 @@ mod tests {
         let head = Head {
             v: 1,
             ledger,
-            epoch: 5,
+            at: 5000,
             final_height: 0,
             final_block: ledger.genesis_block(),
             tip_height: 0,

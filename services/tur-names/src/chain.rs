@@ -158,6 +158,8 @@ pub struct Chain {
     early_votes: BTreeMap<(NodeId, u64, BlockId), SignedVote>,
     side: BTreeMap<BlockId, Side>,
     conflict: Option<Conflict>,
+    /// The last epoch that is not in the future.
+    horizon: u64,
 }
 
 fn halted() -> NamesError {
@@ -193,7 +195,18 @@ impl Chain {
             early_votes: BTreeMap::new(),
             side: BTreeMap::new(),
             conflict: None,
+            horizon: u64::MAX,
         }
+    }
+
+    /// Sets the last epoch a notarized block may have. One from a later epoch
+    /// is refused until its time comes.
+    ///
+    /// The votes prove that a block is notarized, not that its time is right.
+    /// Whoever controls enough witnesses could run through years of deadlines
+    /// in a second.
+    pub fn set_horizon(&mut self, epoch: u64) {
+        self.horizon = epoch;
     }
 
     /// The chain from what was stored: the final blocks, oldest first, and
@@ -453,7 +466,8 @@ impl Chain {
     ///
     /// # Errors
     ///
-    /// Those of [`CertifiedBlock::open`] and [`Chain::add_block`].
+    /// Those of [`CertifiedBlock::open`] and [`Chain::add_block`], and
+    /// [`NamesCode::BlockFuture`] beyond [`Chain::set_horizon`].
     pub fn add_certified(&mut self, certified: &CertifiedBlock) -> Result<bool, NamesError> {
         if self.conflict.is_some() {
             return Err(halted());
@@ -466,10 +480,19 @@ impl Chain {
             return Ok(false);
         }
         let (block, votes) = certified.open(&self.genesis)?;
+        let epoch = block.block().epoch;
+        if epoch > self.horizon {
+            return Err(NamesError::new(
+                NamesCode::BlockFuture,
+                format!("for epoch {epoch}, and {} is the last to count", self.horizon),
+            ));
+        }
         let parent = block.block().parent;
         let height = block.block().height;
-        let beside = self.side.contains_key(&parent)
-            || (height > 0 && height <= self.root.height && self.final_at(height - 1) == Some(parent));
+        let on_final = height > 0
+            && height <= self.root.height
+            && self.final_at(height - 1) == Some(parent);
+        let beside = on_final || self.side.contains_key(&parent);
         if beside {
             self.add_side(&block, certified.clone())?;
             return Ok(true);
@@ -798,8 +821,8 @@ impl Chain {
                 .filter(|(id, _)| *id == middle.parent)
                 .map(|(_, epoch)| epoch)
         });
-        let consecutive =
-            before.is_some_and(|first| first + 1 == middle.epoch) && middle.epoch + 1 == block.epoch;
+        let consecutive = before.is_some_and(|first| first + 1 == middle.epoch)
+            && middle.epoch + 1 == block.epoch;
         if !consecutive {
             return Ok(());
         }

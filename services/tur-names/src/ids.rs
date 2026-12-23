@@ -15,6 +15,7 @@ use std::str::FromStr;
 
 use ring::digest;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tur_network::ContentId;
 use tur_network::encoding::{hex_decode_array, hex_encode};
 
 use crate::codes::{NamesCode, NamesError};
@@ -66,6 +67,11 @@ impl Hasher {
     /// Bytes whose number is always the same.
     pub(crate) fn fixed(&mut self, value: &[u8; 32]) {
         self.context.update(value);
+    }
+
+    /// A hash with its algorithm byte.
+    pub(crate) fn content(&mut self, value: &ContentId) {
+        self.context.update(value.as_bytes());
     }
 
     /// Fixed bytes that may be absent.
@@ -162,7 +168,8 @@ hash_id! {
 }
 
 hash_id! {
-    /// A signed block. For the block of height 0 it is the ledger's
+    /// A block: the hash of its content, which names its proposer. How it is
+    /// signed is not part of it. For the block of height 0 it is the ledger's
     /// identifier.
     BlockId
 }
@@ -170,6 +177,24 @@ hash_id! {
 hash_id! {
     /// The state of every name after a block.
     StateHash
+}
+
+hash_id! {
+    /// The history of a name up to some entry: the hash of this identifier
+    /// before the entry, and of the entry.
+    HistoryHash
+}
+
+hash_id! {
+    /// The announcement of a registration, which hides the name and the owner
+    /// ([`crate::op::commitment`]).
+    Commitment
+}
+
+hash_id! {
+    /// 32 random bytes that make a [`Commitment`] impossible to guess. They
+    /// are a secret until the name is registered.
+    Salt
 }
 
 hash_id! {

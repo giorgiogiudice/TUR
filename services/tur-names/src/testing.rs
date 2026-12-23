@@ -10,10 +10,12 @@ use tur_network::{NodeSecret, SiteId, SiteSecret};
 
 use crate::block::{Block, CertifiedBlock, Genesis, GenesisBody, SignedBlock, SignedVote};
 use crate::chain::Chain;
-use crate::ids::BlockId;
+use crate::ids::{BlockId, Commitment, Salt};
 use crate::name::Name;
-use crate::op::{Action, Operation, SignedOperation, VerifiedOperation};
-use crate::owner::OwnerSecret;
+use crate::op::{
+    Action, Operation, SignedOperation, Target, VerifiedOperation, commitment,
+};
+use crate::owner::{OwnerSecret, OwnerSpec};
 use crate::state::State;
 
 /// The length of an epoch in the tests, in milliseconds.
@@ -64,6 +66,41 @@ pub(crate) fn site(number: u8) -> SiteId {
     SiteSecret::from_seed([number; 32]).site_id()
 }
 
+/// The newest version of the site `number`.
+pub(crate) fn shows(number: u8) -> Target {
+    Target::newest(site(number))
+}
+
+/// The random part of every announcement in the tests.
+pub(crate) const SALT: Salt = Salt::from_bytes([77; 32]);
+
+/// The announcement of a name for an owner of one key.
+pub(crate) fn announce(state: &State, subject: &str, number: u8) -> Action {
+    let owner = OwnerSpec::single(owner(number).key());
+    Action::RegisterCommit {
+        commitment: commitment(&state.ledger(), &name(subject), &owner, &SALT),
+    }
+}
+
+/// The registration of a name for an owner of one key, showing the site with
+/// the same number.
+pub(crate) fn register(number: u8) -> Action {
+    Action::Register {
+        owner: OwnerSpec::single(owner(number).key()),
+        target: Some(shows(number)),
+        salt: SALT,
+    }
+}
+
+/// An operation that is valid on every ledger that does not have it: the
+/// announcement of something, by a key of its own.
+pub(crate) fn note(state: &State, number: u8) -> SignedOperation {
+    let action = Action::RegisterCommit {
+        commitment: Commitment::from_bytes([number; 32]),
+    };
+    sign(state, "", action, &[&owner(number)])
+}
+
 /// The key of witness `number`.
 pub(crate) fn witness(number: u8) -> NodeSecret {
     NodeSecret::from_seed([200 + number; 32])
@@ -78,27 +115,37 @@ pub(crate) fn name(text: &str) -> Name {
 pub(crate) fn genesis(witnesses: u8) -> Arc<Genesis> {
     let body = GenesisBody {
         note: "unit test".to_owned(),
-        witnesses: (0..witnesses).map(|number| witness(number).node_id()).collect(),
+        witnesses: (0..witnesses)
+            .map(|number| witness(number).node_id())
+            .collect(),
         epoch_ms: EPOCH_MS,
         open_suffixes: vec!["ai".to_owned(), "tur".to_owned()],
         max_ops: 16,
         max_registrations_per_key_per_day: 5,
         min_recovery_delay_ms: DAY_MS,
+        min_commit_age_ms: EPOCH_MS,
+        max_commit_age_ms: DAY_MS,
     };
     Arc::new(Genesis::create(body).expect("a genesis document"))
 }
 
-/// Signs an operation for the state a name has now.
+/// Signs an operation for the state a name has now. An announcement states no
+/// name, and an answer to an offer no version.
 pub(crate) fn sign(
     state: &State,
     subject: &str,
     action: Action,
     signers: &[&OwnerSecret],
 ) -> SignedOperation {
-    let subject = name(subject);
-    let (epoch, version) = state
-        .record(&subject)
+    let subject = match &action {
+        Action::RegisterCommit { .. } => None,
+        _ => Some(name(subject)),
+    };
+    let (epoch, version) = subject
+        .as_ref()
+        .and_then(|subject| state.record(subject))
         .map_or((0, 0), |record| (record.epoch, record.version));
+    let version = if action.answers_offer() { 0 } else { version };
     let operation = Operation {
         ledger: state.ledger(),
         name: subject,

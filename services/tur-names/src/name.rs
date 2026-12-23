@@ -44,6 +44,14 @@ pub fn is_label(text: &str) -> bool {
         && text.bytes().all(known)
         && !text.starts_with('-')
         && !text.ends_with('-')
+        // `xn--` and all others of this form are reserved (RFC 5890).
+        // Programs show them as the letters they stand for.
+        && text.get(2..4) != Some("--")
+}
+
+/// Whether a text can be an open suffix: one label or several.
+pub fn is_suffix(text: &str) -> bool {
+    text.len() < MAX_NAME && text.split('.').all(is_label)
 }
 
 impl Name {
@@ -147,7 +155,7 @@ mod tests {
     fn ordinary_names_are_accepted() {
         let label = "a".repeat(63);
         let long = format!("{label}.tur");
-        for text in ["a.b", "mycompany.ai", "0.1", "a-b.c-d.e", "a--b.tur", long.as_str()] {
+        for text in ["a.b", "mycompany.ai", "0.1", "a-b.c-d.e", "a--b.tur", "abc--d.tur", long.as_str()] {
             assert_eq!(name(text).as_str(), text);
         }
         // Three labels of 63 and one of 61, with the dots, are 253.
@@ -174,6 +182,9 @@ mod tests {
             "a.b-",
             "A.tur",
             "a.TUR",
+            "xn--mnchen-3ya.tur",
+            "ab--c.tur",
+            "a.xn--p1ai",
             "a b.tur",
             "a_b.tur",
             " a.tur",
@@ -187,6 +198,16 @@ mod tests {
         ] {
             let error = Name::parse(text).expect_err("not a name");
             assert_eq!(error.code, NamesCode::NameInvalid, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_suffix_has_one_label_or_more() {
+        for text in ["tur", "tur.alt", "a.b.c"] {
+            assert!(is_suffix(text), "{text}");
+        }
+        for text in ["", ".", ".alt", "alt.", "a..b", "Tur", "xn--p1ai"] {
+            assert!(!is_suffix(text), "{text}");
         }
     }
 

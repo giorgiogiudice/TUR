@@ -15,9 +15,16 @@
 //! differ, a vote is never taken for a block. Operations are signed under
 //! another prefix ([`crate::op`]).
 //!
-//! The identifier of a block is the hash of what was signed, the signer and
-//! the signature. So a leader that signs the same content in two ways has made
-//! two blocks.
+//! The identifier of a block is SHA-256 over
+//!
+//! ```text
+//! "tur-names/1" 00 "block" 00 <payload>
+//! ```
+//!
+//! The signature is not part of it, so nobody can make a second identifier
+//! for the same block with another form of the signature. The payload names
+//! the proposer, the epoch and the parent, so two different blocks of one
+//! leader for one epoch have two identifiers.
 
 use serde::{Deserialize, Serialize};
 use tur_network::envelope::Envelope;
@@ -26,7 +33,7 @@ use tur_network::identity::{NodeId, NodeSecret};
 use crate::SCHEMA_VERSION;
 use crate::codes::{NamesCode, NamesError};
 use crate::ids::{BlockId, LedgerId, StateHash, sha_256};
-use crate::name::is_label;
+use crate::name::is_suffix;
 use crate::op::{SignedOperation, VerifiedOperation};
 
 /// The `kind` of a genesis document.
@@ -55,14 +62,22 @@ pub struct GenesisBody {
     pub witnesses: Vec<NodeId>,
     /// The length of an epoch, in milliseconds.
     pub epoch_ms: u64,
-    /// The labels under which anybody may register a name.
+    /// Under what anybody may register a name: one label or several. A real
+    /// ledger should only have suffixes that end with `.alt`, which are never
+    /// names of the internet (RFC 9476).
     pub open_suffixes: Vec<String>,
     /// The most operations in one block.
     pub max_ops: u32,
-    /// How many names one key can register in one day.
+    /// How many names one key can announce in one day.
     pub max_registrations_per_key_per_day: u32,
     /// The shortest delay of a recovery, in milliseconds.
     pub min_recovery_delay_ms: u64,
+    /// The shortest time between the announcement of a name and its
+    /// registration, in milliseconds. It should be many epochs, so that the
+    /// announcement is final before anybody sees the name.
+    pub min_commit_age_ms: u64,
+    /// The longest time between them, in milliseconds.
+    pub max_commit_age_ms: u64,
 }
 
 /// The document as it is written.
@@ -78,6 +93,8 @@ struct GenesisDocument {
     max_ops: u32,
     max_registrations_per_key_per_day: u32,
     min_recovery_delay_ms: u64,
+    min_commit_age_ms: u64,
+    max_commit_age_ms: u64,
 }
 
 /// A genesis document: the witnesses and the rules of one ledger, which never
@@ -114,10 +131,16 @@ impl GenesisBody {
         if !(100..=600_000).contains(&self.epoch_ms) {
             return Err(genesis_invalid("an epoch has 100 to 600000 milliseconds"));
         }
-        // One label only. Otherwise a suffix could be a name under another
-        // suffix, and two rules would say who owns what is below it.
-        if self.open_suffixes.is_empty() || !self.open_suffixes.iter().all(|one| is_label(one)) {
-            return Err(genesis_invalid("an open suffix is one label"));
+        if self.open_suffixes.is_empty() || !self.open_suffixes.iter().all(|one| is_suffix(one)) {
+            return Err(genesis_invalid("an open suffix is one label or several"));
+        }
+        // A suffix below another one could be registered as a name, or be
+        // below one, and two rules would say who owns what is below it.
+        for one in &self.open_suffixes {
+            let above = |other: &String| one.ends_with(&format!(".{other}"));
+            if self.open_suffixes.iter().any(above) {
+                return Err(genesis_invalid("an open suffix is below another one"));
+            }
         }
         if !all_different(&self.open_suffixes) {
             return Err(genesis_invalid("a suffix is there twice"));
@@ -130,6 +153,14 @@ impl GenesisBody {
         }
         if self.min_recovery_delay_ms == 0 {
             return Err(genesis_invalid("a recovery without delay is a takeover"));
+        }
+        if self.min_commit_age_ms < self.epoch_ms {
+            return Err(genesis_invalid(
+                "a name has to be announced at least an epoch before",
+            ));
+        }
+        if self.max_commit_age_ms <= self.min_commit_age_ms {
+            return Err(genesis_invalid("no announcement would ever count"));
         }
         Ok(())
     }
@@ -152,6 +183,8 @@ impl Genesis {
             max_ops: body.max_ops,
             max_registrations_per_key_per_day: body.max_registrations_per_key_per_day,
             min_recovery_delay_ms: body.min_recovery_delay_ms,
+            min_commit_age_ms: body.min_commit_age_ms,
+            max_commit_age_ms: body.max_commit_age_ms,
         };
         let mut text = serde_json::to_string_pretty(&document)
             .map_err(|_| genesis_invalid("it cannot be written as JSON"))?;
@@ -186,6 +219,8 @@ impl Genesis {
             max_ops: document.max_ops,
             max_registrations_per_key_per_day: document.max_registrations_per_key_per_day,
             min_recovery_delay_ms: document.min_recovery_delay_ms,
+            min_commit_age_ms: document.min_commit_age_ms,
+            max_commit_age_ms: document.max_commit_age_ms,
         };
         body.check()?;
         Ok(Genesis {
@@ -284,6 +319,16 @@ pub struct Block {
 #[serde(transparent)]
 pub struct SignedBlock(Envelope);
 
+/// The text that was signed.
+///
+/// The container does not hand it out by itself, so it is read from the
+/// container's JSON, where it always is.
+fn payload(envelope: &Envelope) -> String {
+    let json = serde_json::to_value(envelope).unwrap_or_default();
+    let text = json.get("payload").and_then(serde_json::Value::as_str);
+    text.unwrap_or_default().to_owned()
+}
+
 impl SignedBlock {
     /// The kind of envelope.
     pub const KIND: &'static str = "names-block";
@@ -301,11 +346,8 @@ impl SignedBlock {
 
     /// The identifier of the block.
     pub fn id(&self) -> BlockId {
-        let id = self.0.id();
-        let mut hash = [0u8; 32];
-        // The first byte names the hash algorithm, of which there is one.
-        hash.copy_from_slice(&id.as_bytes()[1..]);
-        BlockId::from_bytes(hash)
+        let payload = payload(&self.0);
+        BlockId::from_bytes(sha_256(&[b"tur-names/1\0block\0", payload.as_bytes()]))
     }
 }
 
@@ -449,7 +491,8 @@ impl SignedVote {
             .map_err(|error| NamesError::from_network(NamesCode::VoteInvalid, &error))
     }
 
-    /// The hash of exactly this signed vote, to recognise it by.
+    /// The hash of exactly this signed vote, its signature included, to
+    /// recognise a copy that was verified before. It is no identifier.
     pub(crate) fn digest(&self) -> [u8; 32] {
         let id = self.0.id();
         let mut hash = [0u8; 32];
@@ -505,8 +548,8 @@ pub struct Head {
     pub v: u32,
     /// The ledger.
     pub ledger: LedgerId,
-    /// The epoch in which the witness says so, by its clock.
-    pub epoch: u64,
+    /// When the witness says so, by its clock, in Unix milliseconds.
+    pub at: u64,
     /// The height of its last final block.
     pub final_height: u64,
     /// Its last final block.
@@ -649,18 +692,21 @@ mod tests {
     #[test]
     fn values_outside_the_limits_are_refused() {
         let good = genesis(4).body().clone();
-        let changes: [fn(&mut GenesisBody); 11] = [
+        let changes: [fn(&mut GenesisBody); 14] = [
             |body| body.witnesses.clear(),
             |body| body.witnesses = vec![body.witnesses[0]; 2],
             |body| body.epoch_ms = 99,
             |body| body.epoch_ms = 600_001,
             |body| body.open_suffixes.clear(),
-            |body| body.open_suffixes = vec!["a.b".to_owned()],
+            |body| body.open_suffixes = vec!["a..b".to_owned()],
+            |body| body.open_suffixes = vec!["alt".to_owned(), "tur.alt".to_owned()],
             |body| body.open_suffixes = vec!["ai".to_owned(), "ai".to_owned()],
             |body| body.max_ops = 0,
             |body| body.max_ops = 65,
             |body| body.max_registrations_per_key_per_day = 0,
             |body| body.min_recovery_delay_ms = 0,
+            |body| body.min_commit_age_ms = body.epoch_ms - 1,
+            |body| body.max_commit_age_ms = body.min_commit_age_ms,
         ];
         assert!(Genesis::create(good.clone()).is_ok());
         for (number, change) in changes.iter().enumerate() {
@@ -735,6 +781,23 @@ mod tests {
         let mut wrong = good;
         wrong.height = 0;
         assert_eq!(code(&secret, &wrong), NamesCode::BlockMalformed);
+    }
+
+    #[test]
+    fn the_identifier_of_a_block_does_not_depend_on_the_signature() {
+        let genesis = genesis(4);
+        let content = block(&genesis, 5);
+        let one = SignedBlock::sign(&witness(0), &content).expect("signed");
+        let other = SignedBlock::sign(&witness(1), &content).expect("signed");
+        assert_ne!(one, other);
+        assert_eq!(one.id(), other.id());
+        let mut changed = content;
+        changed.height = 2;
+        let changed = SignedBlock::sign(&witness(0), &changed).expect("signed");
+        assert_ne!(changed.id(), one.id());
+        // The hash of nothing would be the same for every block.
+        let nothing = sha_256(&[b"tur-names/1\0block\0"]);
+        assert_ne!(*one.id().as_bytes(), nothing);
     }
 
     #[test]

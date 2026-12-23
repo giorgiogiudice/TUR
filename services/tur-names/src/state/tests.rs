@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 
 use super::*;
-use crate::op::{Recovery, SignedOperation};
+use crate::op::{Pin, Recovery, SignedOperation};
 use crate::owner::OwnerSecret;
-use crate::testing::{DAY_MS as DAY, genesis, name, owner, signed, site};
+use crate::testing::{
+    DAY_MS as DAY, SALT, announce, genesis, name, owner, register, shows, signed, site,
+};
+use tur_network::ContentId;
 
 const NAME: &str = "example.tur";
 const CHILD: &str = "www.example.tur";
@@ -27,8 +30,22 @@ impl Ledger {
     /// With `example.tur` of owner 1, showing site 1.
     fn with_name() -> Ledger {
         let mut ledger = Ledger::new();
-        ledger.ok(NAME, register(1), &[&owner(1)]);
+        ledger.registered(NAME, 1);
         ledger
+    }
+
+    /// Announces a name as long ago as the rules want at least.
+    fn announced(&mut self, subject: &str, number: u8) {
+        let action = announce(&self.state, subject, number);
+        let operation = signed(&self.state, subject, action, &[&owner(number)]);
+        self.state
+            .apply(&operation, self.at - 1000, self.height)
+            .expect("announced");
+    }
+
+    fn registered(&mut self, subject: &str, number: u8) {
+        self.announced(subject, number);
+        self.ok(subject, register(number), &[&owner(number)]);
     }
 
     fn try_apply(
@@ -81,16 +98,14 @@ fn single(number: u8) -> OwnerSpec {
     OwnerSpec::single(owner(number).key())
 }
 
-fn register(number: u8) -> Action {
-    Action::Register {
-        owner: single(number),
-        target: Some(site(number)),
-    }
+/// A state with these records and nothing else.
+fn restore(records: Vec<NameRecord>) -> Result<State, NamesError> {
+    State::restore(&genesis(4), records, Vec::new(), Vec::new(), Vec::new())
 }
 
 fn target(number: u8) -> Action {
     Action::SetTarget {
-        target: Some(site(number)),
+        target: Some(shows(number)),
     }
 }
 
@@ -157,7 +172,7 @@ fn a_registration_makes_a_record() {
     let record = ledger.record(NAME);
     assert_eq!(record.owner, single(1));
     assert_eq!((record.epoch, record.version), (1, 1));
-    assert_eq!(record.target, Some(site(1)));
+    assert_eq!(record.target, Some(shows(1)));
     assert_eq!(record.mode, Mode::TopLevel);
     assert_eq!(record.created_at, 1000);
     assert_eq!(record.id, name(NAME).id(&ledger.state.ledger()));
@@ -172,12 +187,14 @@ fn only_names_directly_under_an_open_suffix_are_registered() {
         let code = ledger.refused(closed, register(1), &[&owner(1)]);
         assert_eq!(code, NamesCode::SuffixClosed, "{closed}");
     }
-    ledger.ok("example.ai", register(2), &[&owner(2)]);
+    ledger.registered("example.ai", 2);
 }
 
 #[test]
 fn the_first_registration_gets_the_name() {
     let mut ledger = Ledger::new();
+    ledger.announced(NAME, 1);
+    ledger.announced(NAME, 2);
     let first = signed(&ledger.state, NAME, register(1), &[&owner(1)]);
     let second = signed(&ledger.state, NAME, register(2), &[&owner(2)]);
     ledger.apply(&first).expect("the first");
@@ -199,20 +216,27 @@ fn a_registration_is_signed_by_the_owner() {
 }
 
 #[test]
-fn a_key_registers_so_many_names_in_a_day() {
+fn a_key_announces_so_many_names_in_a_day() {
     let mut ledger = Ledger::new();
+    let make = |ledger: &Ledger, text: &str, number: u8| announce(&ledger.state, text, number);
     for number in 0..5 {
-        ledger.ok(&format!("name{number}.tur"), register(1), &[&owner(1)]);
+        let action = make(&ledger, &format!("name{number}.tur"), 1);
+        ledger.ok("", action, &[&owner(1)]);
     }
-    let code = ledger.refused("name5.tur", register(1), &[&owner(1)]);
+    let sixth = make(&ledger, "name5.tur", 1);
+    let code = ledger.refused("", sixth.clone(), &[&owner(1)]);
     assert_eq!(code, NamesCode::RegistrationLimit);
     assert!(code.may_pass());
-    ledger.ok("name5.tur", register(2), &[&owner(2)]);
+    // With another key it does not help to sign as well.
+    let code = ledger.refused("", sixth.clone(), &[&owner(1), &owner(2)]);
+    assert_eq!(code, NamesCode::RegistrationLimit);
+    let other = make(&ledger, "name5.tur", 2);
+    ledger.ok("", other, &[&owner(2)]);
     ledger.at = DAY - 1;
-    let code = ledger.refused("name6.tur", register(1), &[&owner(1)]);
+    let code = ledger.refused("", sixth.clone(), &[&owner(1)]);
     assert_eq!(code, NamesCode::RegistrationLimit);
     ledger.at = DAY;
-    ledger.ok("name6.tur", register(1), &[&owner(1)]);
+    ledger.ok("", sixth, &[&owner(1)]);
     // What does not count any more is not kept.
     assert_eq!(ledger.state.registrations().count(), 1);
 }
@@ -223,13 +247,14 @@ fn nobody_else_uses_up_the_limit_of_a_key() {
     // Owner 2 names owner 1 as the second key and signs alone.
     let both = OwnerSpec::new(vec![owner(1).key(), owner(2).key()], 1).expect("1 of 2");
     for number in 0..5 {
-        let action = Action::Register {
-            owner: both.clone(),
-            target: None,
+        let subject = name(&format!("name{number}.tur"));
+        let action = Action::RegisterCommit {
+            commitment: commitment(&ledger.state.ledger(), &subject, &both, &SALT),
         };
-        ledger.ok(&format!("name{number}.tur"), action, &[&owner(2)]);
+        ledger.ok("", action, &[&owner(2)]);
     }
-    ledger.ok("mine.tur", register(1), &[&owner(1)]);
+    let action = announce(&ledger.state, "mine.tur", 1);
+    ledger.ok("", action, &[&owner(1)]);
 }
 
 #[test]
@@ -238,7 +263,7 @@ fn an_operation_is_for_one_ledger_and_for_a_time() {
     let make = |ledger_id: LedgerId, valid_until: u64| {
         let operation = Operation {
             ledger: ledger_id,
-            name: name(NAME),
+            name: Some(name(NAME)),
             epoch: 1,
             version: 1,
             valid_until,
@@ -294,7 +319,7 @@ fn a_name_that_does_not_exist_cannot_be_changed() {
 fn the_target_is_changed_and_removed() {
     let mut ledger = Ledger::with_name();
     ledger.ok(NAME, target(2), &[&owner(1)]);
-    assert_eq!(ledger.record(NAME).target, Some(site(2)));
+    assert_eq!(ledger.record(NAME).target, Some(shows(2)));
     ledger.ok(NAME, Action::SetTarget { target: None }, &[&owner(1)]);
     assert_eq!(ledger.record(NAME).target, None);
     assert_eq!(ledger.record(NAME).version, 3);
@@ -316,6 +341,20 @@ fn an_administrator_does_what_it_may_and_no_more() {
         recovery(2),
         offer_to(2),
     ] {
+        let code = ledger.refused(NAME, action, &[&owner(2)]);
+        assert_eq!(code, NamesCode::PermissionMissing);
+    }
+    // To give a name away for good is for the owner, whatever is permitted.
+    ledger.ok(NAME, admin(2, &[Permission::Target, Permission::Subnames]), &[&owner(1)]);
+    ledger.ok(NAME, delegate(None), &[&owner(2)]);
+    let child = name("mail.example.tur");
+    let independent = Action::SubnameCreate {
+        child: child.clone(),
+        mode: SubnameMode::Independent { owner: single(2) },
+    };
+    let release = Action::SubnameRelease { child: name(CHILD) };
+    let remove = Action::SubnameRemove { child: name(CHILD) };
+    for action in [independent, release, remove] {
         let code = ledger.refused(NAME, action, &[&owner(2)]);
         assert_eq!(code, NamesCode::PermissionMissing);
     }
@@ -386,7 +425,7 @@ fn a_transfer_needs_both_sides() {
     let record = ledger.record(NAME);
     assert_eq!(record.owner, single(2));
     assert_eq!((record.epoch, record.version), (2, 5));
-    assert_eq!(record.target, Some(site(1)));
+    assert_eq!(record.target, Some(shows(1)));
     assert!(record.admins.is_empty());
     assert_eq!(record.recovery, None);
     assert_eq!(record.pending_transfer, None);
@@ -410,9 +449,9 @@ fn a_transfer_needs_both_sides() {
 #[test]
 fn the_recipient_decides_about_the_target() {
     for (choice, expected) in [
-        (TargetChoice::Keep, Some(site(1))),
+        (TargetChoice::Keep, Some(shows(1))),
         (TargetChoice::Clear, None),
-        (TargetChoice::Set(site(2)), Some(site(2))),
+        (TargetChoice::Set(shows(2)), Some(shows(2))),
     ] {
         let mut ledger = Ledger::with_name();
         let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
@@ -449,7 +488,8 @@ fn an_excluded_target_is_not_kept() {
 fn an_offered_name_does_not_change() {
     let mut ledger = Ledger::with_name();
     ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
-    ledger.ok(NAME, admin(3, &[Permission::Target]), &[&owner(1)]);
+    let both = [Permission::Target, Permission::Subnames];
+    ledger.ok(NAME, admin(3, &both), &[&owner(1)]);
     ledger.ok(NAME, offer_to(2), &[&owner(1)]);
     let child = name(CHILD);
     for (action, signer) in [
@@ -465,6 +505,14 @@ fn an_offered_name_does_not_change() {
         (recovery(4), 1),
         (offer_to(3), 1),
         (delegate(None), 1),
+        (delegate(None), 3),
+        (give_child_to(3), 1),
+        (
+            Action::RotateOwner {
+                new_owner: single(3),
+            },
+            1,
+        ),
         (
             Action::SubnameRemove {
                 child: child.clone(),
@@ -534,8 +582,9 @@ fn an_offer_has_to_make_sense() {
     ledger.at = 5 * DAY;
     let code = ledger.refused(NAME, offer_to(2), &[&owner(1)]);
     assert_eq!(code, NamesCode::TransferInvalid);
+    // The offer may be on its way.
     let code = ledger.refused(NAME, accept(OpId::from_bytes([1; 32])), &[&owner(2)]);
-    assert_eq!(code, NamesCode::TransferNone);
+    assert_eq!(code, NamesCode::OpAhead);
 }
 
 #[test]
@@ -661,7 +710,7 @@ fn the_owner_replaces_a_manager() {
     let code = ledger.refused(NAME, delegate(Some(5)), &[&owner(5)]);
     assert_eq!(code, NamesCode::ChildExists);
     ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
-    assert_eq!(ledger.record(CHILD).target, Some(site(3)));
+    assert_eq!(ledger.record(CHILD).target, Some(shows(3)));
     let error = ledger.apply(&old).expect_err("signed before");
     assert_eq!(error.code, NamesCode::OpWrongVersion);
     let code = ledger.refused(CHILD, target(4), &[&owner(3)]);
@@ -776,7 +825,14 @@ fn the_hash_depends_on_the_content_and_on_nothing_else() {
             // The same height for the same name, whatever the order.
             ledger.height = u64::from(number);
             let subject = format!("name{number}.tur");
-            ledger.ok(&subject, register(number), &[&owner(number)]);
+            ledger.announced(&subject, number);
+        }
+        for number in order {
+            ledger.height = u64::from(number) + 10;
+            let subject = format!("name{number}.tur");
+            if number < 3 {
+                ledger.ok(&subject, register(number), &[&owner(number)]);
+            }
         }
         ledger.state
     };
@@ -786,30 +842,52 @@ fn the_hash_depends_on_the_content_and_on_nothing_else() {
 
     let records: Vec<NameRecord> = state.records().cloned().collect();
     let counts: Vec<Registrations> = state.registrations().copied().collect();
-    let restored = State::restore(&genesis(4), records.clone(), Vec::new(), counts.clone())
-        .expect("restored");
+    let committed: Vec<Committed> = state.committed().copied().collect();
+    assert_eq!(committed.len(), 1);
+    let again = |records: Vec<NameRecord>, removed: Vec<NameRecord>| {
+        State::restore(
+            &genesis(4),
+            records,
+            removed,
+            counts.clone(),
+            committed.clone(),
+        )
+        .expect("restored")
+    };
+    let restored = again(records.clone(), Vec::new());
     assert_eq!(restored, state);
     assert_eq!(restored.hash(), state.hash());
 
     // Every part of a record counts.
-    let changes: [fn(&mut NameRecord); 7] = [
+    let changes: [fn(&mut NameRecord); 6] = [
         |record| record.epoch += 1,
         |record| record.version += 1,
         |record| record.target = None,
         |record| record.created_at += 1,
         |record| record.mode = Mode::Independent,
-        |record| record.history.clear(),
         |record| record.manager = Some(record.owner.keys()[0]),
     ];
     for (number, change) in changes.iter().enumerate() {
         let mut changed = records.clone();
         change(&mut changed[0]);
-        let other = State::restore(&genesis(4), changed, Vec::new(), counts.clone())
-            .expect("restored");
+        let other = again(changed, Vec::new());
         assert_ne!(other.hash(), state.hash(), "{number}");
     }
     // A removed name is not the same as one that exists.
-    let other = State::restore(&genesis(4), Vec::new(), records, counts).expect("restored");
+    let other = again(Vec::new(), records.clone());
+    assert_ne!(other.hash(), state.hash());
+    // Neither the counts nor the commitments can be left out.
+    let other = State::restore(
+        &genesis(4),
+        records.clone(),
+        Vec::new(),
+        Vec::new(),
+        committed.clone(),
+    )
+    .expect("restored");
+    assert_ne!(other.hash(), state.hash());
+    let other = State::restore(&genesis(4), records, Vec::new(), counts.clone(), Vec::new())
+        .expect("restored");
     assert_ne!(other.hash(), state.hash());
 }
 
@@ -818,12 +896,20 @@ fn a_damaged_state_is_not_restored() {
     let ledger = Ledger::with_name();
     let record = ledger.record(NAME).clone();
     let twice = vec![record.clone(), record.clone()];
-    let error = State::restore(&genesis(4), twice, Vec::new(), Vec::new()).expect_err("twice");
+    let error = restore(twice).expect_err("twice");
+    assert_eq!(error.code, NamesCode::StateInvalid);
+    // A history that lacks something does not go with its hash.
+    let mut cut = record.clone();
+    cut.history.clear();
+    let error = restore(vec![cut]).expect_err("cut");
+    assert_eq!(error.code, NamesCode::StateInvalid);
+    let mut changed = record.clone();
+    changed.history[0].at += 1;
+    let error = restore(vec![changed]).expect_err("changed");
     assert_eq!(error.code, NamesCode::StateInvalid);
     let mut renamed = record;
     renamed.name = name("other.tur");
-    let error =
-        State::restore(&genesis(4), vec![renamed], Vec::new(), Vec::new()).expect_err("renamed");
+    let error = restore(vec![renamed]).expect_err("renamed");
     assert_eq!(error.code, NamesCode::StateInvalid);
 }
 
@@ -832,9 +918,233 @@ fn a_counter_at_its_end_is_an_error_and_no_panic() {
     let ledger = Ledger::with_name();
     let mut record = ledger.record(NAME).clone();
     record.version = u64::MAX;
-    let state =
-        State::restore(&genesis(4), vec![record], Vec::new(), Vec::new()).expect("restored");
+    let state = restore(vec![record]).expect("restored");
     let operation = signed(&state, NAME, target(2), &[&owner(1)]);
     let error = state.check(&operation, 1000).expect_err("the last version");
     assert_eq!(error.code, NamesCode::CounterExhausted);
+}
+
+#[test]
+fn a_name_is_announced_long_enough_before() {
+    let mut ledger = Ledger::new();
+    ledger.at = 5000;
+    let code = ledger.refused(NAME, register(1), &[&owner(1)]);
+    assert_eq!(code, NamesCode::CommitmentMissing);
+    assert!(code.may_pass(), "the announcement may be on its way");
+    let action = announce(&ledger.state, NAME, 1);
+    ledger.ok("", action.clone(), &[&owner(1)]);
+    ledger.at = 5999;
+    let code = ledger.refused(NAME, register(1), &[&owner(1)]);
+    assert_eq!(code, NamesCode::CommitmentTooYoung);
+    assert!(code.may_pass());
+    // To repeat it, whoever does it, does not make it younger.
+    for number in [1, 2] {
+        let code = ledger.refused("", action.clone(), &[&owner(number)]);
+        assert_eq!(code, NamesCode::CommitmentExists);
+    }
+    ledger.at = 6000;
+    ledger.ok(NAME, register(1), &[&owner(1)]);
+    // It is used up.
+    assert_eq!(ledger.state.committed().count(), 0);
+}
+
+#[test]
+fn an_announcement_gets_too_old() {
+    let mut ledger = Ledger::new();
+    ledger.at = 5000;
+    let action = announce(&ledger.state, NAME, 1);
+    ledger.ok("", action.clone(), &[&owner(1)]);
+    ledger.at = 5000 + DAY;
+    let registration = signed(&ledger.state, NAME, register(1), &[&owner(1)]);
+    assert_eq!(ledger.state.judge(&registration, ledger.at), Verdict::Valid);
+    ledger.at += 1;
+    let error = ledger.apply(&registration).expect_err("a day and more");
+    assert_eq!(error.code, NamesCode::CommitmentMissing);
+    // It can be made again, and the old one is gone.
+    ledger.ok("", action, &[&owner(1)]);
+    assert_eq!(ledger.state.committed().count(), 1);
+    ledger.at += 1000;
+    ledger.apply(&registration).expect("announced again");
+}
+
+#[test]
+fn whoever_sees_a_registration_cannot_take_the_name() {
+    let mut ledger = Ledger::new();
+    ledger.at = 5000;
+    let action = announce(&ledger.state, NAME, 1);
+    // Mallory (2) copies the announcement without knowing what it hides, and
+    // is even first. It still counts for owner 1 only.
+    ledger.ok("", action, &[&owner(2)]);
+    ledger.at = 6000;
+    let alice = signed(&ledger.state, NAME, register(1), &[&owner(1)]);
+    // Now everybody can read the name and the salt in it.
+    let code = ledger.refused(NAME, register(2), &[&owner(2)]);
+    assert_eq!(code, NamesCode::CommitmentMissing);
+    let late = announce(&ledger.state, NAME, 2);
+    ledger.ok("", late, &[&owner(2)]);
+    let code = ledger.refused(NAME, register(2), &[&owner(2)]);
+    assert_eq!(code, NamesCode::CommitmentTooYoung);
+    ledger.apply(&alice).expect("the one who announced it");
+    ledger.at = 7000;
+    let code = ledger.refused(NAME, register(2), &[&owner(2)]);
+    assert_eq!(code, NamesCode::NameTaken);
+    assert_eq!(ledger.record(NAME).owner, single(1));
+}
+
+#[test]
+fn an_announcement_does_not_say_its_name() {
+    let mut ledger = Ledger::new();
+    let action = announce(&ledger.state, NAME, 1);
+    let make = |name: Option<Name>, version: u64, action: Action| {
+        let operation = Operation {
+            ledger: ledger.state.ledger(),
+            name,
+            epoch: 0,
+            version,
+            valid_until: DAY,
+            action,
+        };
+        SignedOperation::sign(&operation, &[&owner(1)])
+            .and_then(|signed| signed.verify())
+            .expect("signed")
+    };
+    let wrong = [
+        make(Some(name(NAME)), 0, action.clone()),
+        make(None, 1, action.clone()),
+        make(None, 0, register(1)),
+        make(None, 0, target(1)),
+    ];
+    let right = make(None, 0, action);
+    for operation in &wrong {
+        let error = ledger.apply(operation).expect_err("malformed");
+        assert_eq!(error.code, NamesCode::OpMalformed);
+    }
+    ledger.apply(&right).expect("an announcement");
+}
+
+#[test]
+fn an_owner_takes_other_keys_and_keeps_everything() {
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, admin(5, &[Permission::Target]), &[&owner(1)]);
+    ledger.ok(NAME, recovery(6), &[&owner(1)]);
+    ledger.ok(NAME, delegate(Some(3)), &[&owner(1)]);
+    let old = signed(&ledger.state, NAME, target(3), &[&owner(1)]);
+    let rotate = |number: u8| Action::RotateOwner {
+        new_owner: single(number),
+    };
+    for (wrong, expected) in [
+        (2, NamesCode::NotAuthorised),
+        (5, NamesCode::PermissionMissing),
+        (6, NamesCode::NotAuthorised),
+    ] {
+        assert_eq!(ledger.refused(NAME, rotate(2), &[&owner(wrong)]), expected);
+    }
+    let code = ledger.refused(NAME, rotate(1), &[&owner(1)]);
+    assert_eq!(code, NamesCode::OwnerSpecInvalid);
+    ledger.ok(NAME, rotate(2), &[&owner(1)]);
+
+    let record = ledger.record(NAME);
+    assert_eq!((record.owner.clone(), record.epoch), (single(2), 2));
+    assert_eq!(record.admins.len(), 1);
+    assert!(record.recovery.is_some());
+    let expected = Change::Rotated {
+        previous: single(1),
+        owner: single(2),
+    };
+    assert_eq!(record.history.last().map(|last| &last.change), Some(&expected));
+    let child = ledger.record(CHILD);
+    assert_eq!((child.owner.clone(), child.epoch), (single(2), 2));
+    assert_eq!(child.manager, Some(owner(3).key()));
+    let error = ledger.apply(&old).expect_err("with the old key");
+    assert_eq!(error.code, NamesCode::OpWrongEpoch);
+    ledger.ok(NAME, target(5), &[&owner(5)]);
+    ledger.ok(CHILD, target(3), &[&owner(3)]);
+
+    // Not while somebody else may be about to get the name.
+    ledger.ok(NAME, recover_for(7), &[&owner(6)]);
+    let code = ledger.refused(NAME, rotate(1), &[&owner(2)]);
+    assert_eq!(code, NamesCode::RecoveryPending);
+}
+
+#[test]
+fn a_signed_acceptance_survives_other_changes_of_the_version() {
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, recovery(3), &[&owner(1)]);
+    let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+    let accepted = signed(&ledger.state, NAME, accept(transfer), &[&owner(2)]);
+    ledger.ok(NAME, recover_for(4), &[&owner(3)]);
+    assert!(matches!(
+        ledger.state.judge(&accepted, ledger.at),
+        Verdict::NotYet(_)
+    ));
+    ledger.ok(NAME, Action::RecoveryCancel, &[&owner(1)]);
+    ledger.apply(&accepted).expect("the offer is the same");
+    assert_eq!(ledger.record(NAME).owner, single(2));
+}
+
+#[test]
+fn an_answer_is_for_one_offer_and_states_no_version() {
+    let mut ledger = Ledger::with_name();
+    let first = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+    let accepted = signed(&ledger.state, NAME, accept(first), &[&owner(2)]);
+    ledger.ok(NAME, Action::TransferCancel { transfer: first }, &[&owner(1)]);
+    // The same offer once more is another offer.
+    ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+    let error = ledger.apply(&accepted).expect_err("for the first offer");
+    assert_eq!(error.code, NamesCode::TransferNone);
+
+    let operation = Operation {
+        version: 4,
+        ..accepted.operation().clone()
+    };
+    let numbered = SignedOperation::sign(&operation, &[&owner(2)])
+        .and_then(|signed| signed.verify())
+        .expect("signed");
+    let error = ledger.apply(&numbered).expect_err("with a version");
+    assert_eq!(error.code, NamesCode::OpMalformed);
+}
+
+#[test]
+fn a_kept_target_can_be_pinned() {
+    let pin = Pin {
+        seq: 7,
+        record_id: ContentId::of(b"record 7"),
+    };
+    let mut ledger = Ledger::with_name();
+    let transfer = ledger.ok(NAME, offer_to(2), &[&owner(1)]);
+    let pinned = Action::TransferAccept {
+        transfer,
+        target: TargetChoice::KeepPinned(pin),
+    };
+    ledger.ok(NAME, pinned, &[&owner(2)]);
+    let expected = Target {
+        site: site(1),
+        pin: Some(pin),
+    };
+    assert_eq!(ledger.record(NAME).target, Some(expected));
+
+    // Where nothing is shown, nothing is pinned.
+    ledger.ok(NAME, Action::SetTarget { target: None }, &[&owner(2)]);
+    let transfer = ledger.ok(NAME, offer_to(1), &[&owner(2)]);
+    let pinned = Action::TransferAccept {
+        transfer,
+        target: TargetChoice::KeepPinned(pin),
+    };
+    let code = ledger.refused(NAME, pinned, &[&owner(1)]);
+    assert_eq!(code, NamesCode::TransferInvalid);
+}
+
+#[test]
+fn the_hash_of_a_history_follows_from_its_entries() {
+    let mut ledger = Ledger::with_name();
+    let first = ledger.record(NAME).history_hash;
+    ledger.ok(NAME, target(2), &[&owner(1)]);
+    let record = ledger.record(NAME);
+    assert!(record.history_is_whole());
+    assert_eq!(record.history[1].after(&first), record.history_hash);
+    assert_ne!(first, record.history_hash);
+    // The digest needs the hash and not the list.
+    let mut light = record.clone();
+    light.history.clear();
+    assert_eq!(light.digest(), record.digest());
 }

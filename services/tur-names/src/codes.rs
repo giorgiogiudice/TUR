@@ -51,6 +51,12 @@ string_enum! {
         NameTaken => "TUR-NAMES-NAME-003",
         /// The name is not registered.
         NameUnknown => "TUR-NAMES-NAME-004",
+        /// No commitment for this registration.
+        CommitmentMissing => "TUR-NAMES-NAME-005",
+        /// The commitment is too recent.
+        CommitmentTooYoung => "TUR-NAMES-NAME-006",
+        /// The commitment is recorded already.
+        CommitmentExists => "TUR-NAMES-NAME-007",
         /// Something is not a signed operation.
         OpMalformed => "TUR-NAMES-OP-001",
         /// The operation is for another ledger.
@@ -202,8 +208,9 @@ impl NamesCode {
                 detection: "A text has a character, a length or a form that no name has.",
                 user_message: "This is not a valid name.",
                 technical_explanation: "A name is two or more parts of a-z, 0-9 and hyphens, \
-                                        joined by dots. Upper case and letters of other scripts \
-                                        are not part of this version.",
+                                        joined by dots. Upper case, letters of other scripts and \
+                                        parts like xn--, which stand for such letters, are not \
+                                        part of this version.",
                 recovery_action: "Check the spelling of the name.",
             },
             NamesCode::SuffixClosed => CodeEntry {
@@ -241,6 +248,40 @@ impl NamesCode {
                 recovery_action: "Check the spelling. If the name was registered a moment ago, try \
                                   again shortly.",
             },
+            NamesCode::CommitmentMissing => CodeEntry {
+                code: self,
+                title: "Registration was not announced",
+                severity: Severity::Notice,
+                detection: "A registration comes without a commitment to this name, owner and \
+                            salt, or the commitment is too old.",
+                user_message: "The name was not reserved for this owner before, or too long ago.",
+                technical_explanation: "A name is first announced as a hash that does not show it. \
+                                        Otherwise whoever passes a registration on could take the \
+                                        name first.",
+                recovery_action: "Record a commitment, wait for the time the ledger asks for, and \
+                                  register then.",
+            },
+            NamesCode::CommitmentTooYoung => CodeEntry {
+                code: self,
+                title: "Too early to register",
+                severity: Severity::Notice,
+                detection: "A registration comes before its commitment has the age the genesis \
+                            document asks for.",
+                user_message: "The announcement of this name is too recent. Wait a little.",
+                technical_explanation: "The commitment has to be settled before anybody sees the \
+                                        name.",
+                recovery_action: "Send the registration again when the time is over.",
+            },
+            NamesCode::CommitmentExists => CodeEntry {
+                code: self,
+                title: "Announced already",
+                severity: Severity::Notice,
+                detection: "The same commitment is recorded and still counts.",
+                user_message: "This announcement is recorded already, so nothing more is needed.",
+                technical_explanation: "The first record of a commitment stays. It counts for the \
+                                        owner it was made for, whoever sent it.",
+                recovery_action: "Register the name when the time is over.",
+            },
             NamesCode::OpMalformed => CodeEntry {
                 code: self,
                 title: "Operation not readable",
@@ -269,9 +310,9 @@ impl NamesCode {
                 detection: "The ownership epoch an operation was made for is over.",
                 user_message: "This change was signed before the name changed hands and has no \
                                effect any more.",
-                technical_explanation: "Every transfer and every recovery raises the ownership \
-                                        epoch of a name, and an operation is valid for one epoch \
-                                        only.",
+                technical_explanation: "Every transfer, recovery and change of the owner's keys \
+                                        raises the ownership epoch of a name, and an operation is \
+                                        valid for one epoch only.",
                 recovery_action: "Look at the name again. If you are its owner, sign the change \
                                   anew.",
             },
@@ -345,11 +386,15 @@ impl NamesCode {
                 code: self,
                 title: "Not an owner key",
                 severity: Severity::Error,
-                detection: "A text is not the letter o and 52 characters of a-z and 2-7.",
+                detection: "A text is not the letter o and 64 characters of a-z and 2-7, its \
+                            checksum is wrong, or it is for a signature scheme this version does \
+                            not know.",
                 user_message: "This is not the key of an owner of names.",
-                technical_explanation: "Owner keys, computers and sites have identifiers of \
-                                        different forms, so that one is not taken for another.",
-                recovery_action: "Ask for the owner key. It begins with the letter o.",
+                technical_explanation: "The checksum finds a mistyped or incomplete key. Computers \
+                                        and sites have identifiers of other forms, so that one is \
+                                        not taken for another.",
+                recovery_action: "Compare the key with the original, or ask for it again. It \
+                                  begins with the letter o.",
             },
             NamesCode::OwnerSpecInvalid => CodeEntry {
                 code: self,
@@ -425,16 +470,17 @@ impl NamesCode {
                             that only the owner may do.",
                 user_message: "This administrator may not make this change.",
                 technical_explanation: "Administrators can be allowed to change the target and to \
-                                        create names below. Everything else is for the owner.",
+                                        create delegated names below. Everything else is for the \
+                                        owner.",
                 recovery_action: "Ask the owner of the name to make the change or to allow it.",
             },
             NamesCode::RegistrationLimit => CodeEntry {
                 code: self,
                 title: "Too many registrations today",
                 severity: Severity::Notice,
-                detection: "A key that signed a registration has reached the number of \
-                            registrations allowed in one day.",
-                user_message: "No more names can be registered with this key today.",
+                detection: "A key that signed a commitment has reached the number of them allowed \
+                            in one day.",
+                user_message: "No more names can be announced with this key today.",
                 technical_explanation: "Days are counted in the time of the ledger, in UTC. The \
                                         limit is a placeholder: whoever makes many keys gets \
                                         around it.",
@@ -516,9 +562,9 @@ impl NamesCode {
                 code: self,
                 title: "Transfer not valid",
                 severity: Severity::Error,
-                detection: "The recipient is the owner, or the last moment for accepting is over \
-                            already.",
-                user_message: "The transfer was not started.",
+                detection: "The recipient is the owner, the last moment for accepting is over \
+                            already, or a target is to be pinned and there is none.",
+                user_message: "The transfer cannot be done like this.",
                 technical_explanation: "A transfer needs another recipient and a time in the \
                                         future.",
                 recovery_action: "Check the recipient and the time.",
@@ -791,11 +837,13 @@ impl NamesCode {
                 code: self,
                 title: "Block from the future",
                 severity: Severity::Warning,
-                detection: "The epoch of a block or vote is more than one after the current one.",
+                detection: "The epoch of a block, a vote or a statement is later than the clock of \
+                            this computer allows.",
                 user_message: "A witness and this computer have clocks that differ.",
                 technical_explanation: "Witnesses need clocks that agree to much less than an \
                                         epoch.",
-                recovery_action: "Check the clock of this computer.",
+                recovery_action: "Check the clock of this computer. What is from the future counts \
+                                  when its time comes.",
             },
             NamesCode::VoteInvalid => CodeEntry {
                 code: self,
@@ -891,10 +939,15 @@ impl NamesCode {
             self,
             NamesCode::NameUnknown
                 | NamesCode::OpAhead
+                | NamesCode::CommitmentMissing
+                | NamesCode::CommitmentTooYoung
                 | NamesCode::RegistrationLimit
                 | NamesCode::RecoveryTooEarly
                 // The transfer may run out of time, which changes no version.
                 | NamesCode::TransferPending
+                // The recovery may be cancelled, and an answer to a transfer
+                // does not depend on the version.
+                | NamesCode::TransferDuringRecovery
         )
     }
 }
