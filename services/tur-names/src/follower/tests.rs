@@ -3,8 +3,8 @@
 use super::*;
 use crate::block::CertifiedBlock;
 use crate::testing::{
-    EPOCH_MS, announce, block_after, certify, genesis, name, note, owner, register, shows, sign,
-    witness,
+    DAY_MS, EPOCH_MS, announce, block_after, certify, genesis, name, note, owner, register, shows,
+    sign, sign_at, witness,
 };
 
 const START: u64 = 100;
@@ -273,7 +273,8 @@ fn an_operation_that_lost_is_refused_for_good() {
     let mut follower = fresh();
     let mine = {
         let state = follower.chain().final_state();
-        sign(state, "example.tur", register(2), &[&owner(2)])
+        let last = START * EPOCH_MS + DAY_MS;
+        sign_at(state, 0, "example.tur", register(2), last, &[&owner(2)])
     };
     let id = mine.id();
     follower.handle(Event::Submit(mine), START * EPOCH_MS);
@@ -377,4 +378,25 @@ fn a_registration_is_kept_back_until_its_announcement_is_old_enough() {
     let actions = follower.handle(Event::Tick, (START + 10) * EPOCH_MS);
     assert!(shows_name(&actions));
     assert!(!follower.tracked()[&mine.id()].is_held());
+}
+
+#[test]
+fn a_name_expires_although_no_block_comes() {
+    let mut follower = fresh();
+    give(&mut follower, 0, blocks(named()));
+    let subject = name("example.tur");
+    assert_eq!(follower.resolve(&subject).value, Some(shows(1)));
+    assert!(follower.renewable_by(&owner(1).key()).value.is_empty());
+    let registered = 52 * EPOCH_MS;
+    for (days, life, shown) in [
+        (30, Life::Active, Some(shows(1))),
+        (36, Life::Grace, None),
+        (37, Life::Free, None),
+    ] {
+        follower.handle(Event::Tick, registered + days * DAY_MS);
+        assert_eq!(follower.life(&subject).value, Some(life));
+        assert_eq!(follower.resolve(&subject).value, shown);
+        let renewable = follower.renewable_by(&owner(1).key()).value.len();
+        assert_eq!(renewable, usize::from(life != Life::Free));
+    }
 }

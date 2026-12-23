@@ -31,6 +31,19 @@ string_enum! {
     }
 }
 
+string_enum! {
+    /// Whether the lifetime of a name is over.
+    pub enum Life {
+        /// The name counts.
+        Active => "active",
+        /// Its lifetime is over. It shows nothing, and only its owner can renew
+        /// it.
+        Grace => "grace",
+        /// The grace period is over as well. Anybody can register it.
+        Free => "free",
+    }
+}
+
 /// Somebody who may do some things with a name until a certain time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,7 +92,8 @@ pub struct PendingRecovery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Change {
-    /// The name was registered.
+    /// The name was registered, for the first time or again after its lifetime
+    /// and the grace period. Nothing of an earlier owner is left then.
     Registered {
         /// The owner.
         owner: OwnerSpec,
@@ -92,6 +106,11 @@ pub enum Change {
         before: Option<Target>,
         /// The new one.
         after: Option<Target>,
+    },
+    /// The owner keeps the name for longer.
+    Renewed {
+        /// The last moment of its lifetime now.
+        expires_at: u64,
     },
     /// An administrator was appointed.
     AdminSet {
@@ -202,7 +221,8 @@ pub enum Change {
         /// The new one.
         manager: Option<OwnerKey>,
     },
-    /// This name was removed by the one above it.
+    /// This name was removed by the one above it, or because that has expired
+    /// and was registered or created again.
     Removed,
     /// This name became independent.
     Released {
@@ -279,8 +299,12 @@ pub struct NameRecord {
     pub mode: Mode,
     /// The key that may change the target of a delegated name.
     pub manager: Option<OwnerKey>,
-    /// When it was created, in Unix milliseconds.
+    /// When it was created, in Unix milliseconds. After its lifetime and the
+    /// grace period a name can be registered again, and this is new then.
     pub created_at: u64,
+    /// The last moment of its lifetime, in Unix milliseconds. `None` for a
+    /// delegated name, which lives as long as the name above.
+    pub expires_at: Option<u64>,
     /// The hash of the whole history.
     pub history_hash: HistoryHash,
     /// What happened to it, oldest first.
@@ -344,6 +368,13 @@ impl NameRecord {
         put_mode(&mut hasher, self.mode);
         put_key(&mut hasher, self.manager.as_ref());
         hasher.number(self.created_at);
+        match self.expires_at {
+            Some(time) => {
+                hasher.tag(1);
+                hasher.number(time);
+            }
+            None => hasher.tag(0),
+        }
         hasher.fixed(self.history_hash.as_bytes());
         hasher.finish()
     }
@@ -465,6 +496,10 @@ fn put_change(hasher: &mut Hasher, change: &Change) {
             hasher.tag(1);
             put_target(hasher, before.as_ref());
             put_target(hasher, after.as_ref());
+        }
+        Change::Renewed { expires_at } => {
+            hasher.tag(23);
+            hasher.number(*expires_at);
         }
         Change::AdminSet { admin } => {
             hasher.tag(2);
@@ -607,6 +642,7 @@ impl Change {
                 target_text(before.as_ref()),
                 target_text(after.as_ref())
             ),
+            Change::Renewed { expires_at } => format!("renewed until {expires_at}"),
             Change::AdminSet { admin } => format!("administrator {} appointed", admin.key),
             Change::AdminRemoved { key } => format!("administrator {key} dismissed"),
             Change::RecoverySet { recovery: None } => "recovery removed".to_owned(),
@@ -659,7 +695,7 @@ impl Change {
                 || "manager removed".to_owned(),
                 |key| format!("manager set to {key}"),
             ),
-            Change::Removed => "removed by the name above".to_owned(),
+            Change::Removed => "removed with or by the name above".to_owned(),
             Change::Released { owner } => {
                 format!(
                     "released, now independent and owned by {}",

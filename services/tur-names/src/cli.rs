@@ -51,9 +51,9 @@ use crate::op::{
 };
 use crate::owner::{OwnerKey, OwnerSpec, load_owner_key, write_new_owner_key};
 use crate::parties::{Party, parties};
-use crate::record::{HistoryEntry, NameRecord};
+use crate::record::{HistoryEntry, Life, NameRecord};
 use crate::snapshot::{ReadSnapshot, Snapshot};
-use crate::state::Below;
+use crate::state::{Below, DAY_MS};
 
 /// One second in milliseconds.
 const SECOND_MS: u64 = 1000;
@@ -164,6 +164,12 @@ pub struct GenesisArgs {
     /// The longest time between announcing and registering a name, in hours
     #[arg(long, value_name = "HOURS", default_value_t = 24)]
     pub max_commit_hours: u64,
+    /// For how long a name is registered, in days. A renewal adds as much
+    #[arg(long, value_name = "DAYS", default_value_t = 365)]
+    pub lifetime_days: u64,
+    /// For how long after that only the owner can have a name again, in days
+    #[arg(long, value_name = "DAYS", default_value_t = 30)]
+    pub grace_days: u64,
     /// Words for people, and to tell this ledger from others
     #[arg(long, value_name = "TEXT", default_value = "")]
     pub note: String,
@@ -412,6 +418,13 @@ pub enum OpCommand {
         #[command(flatten)]
         common: Common,
     },
+    /// Keep a name for one lifetime more, in the last third of its lifetime or
+    /// in the grace period
+    Renew {
+        /// What every operation has.
+        #[command(flatten)]
+        common: Common,
+    },
     /// Finish a recovery when its delay is over
     RecoveryFinish {
         /// What every operation has.
@@ -564,6 +577,8 @@ struct GenesisReport<'a> {
     min_recovery_delay_ms: u64,
     min_commit_age_ms: u64,
     max_commit_age_ms: u64,
+    name_lifetime_ms: u64,
+    grace_ms: u64,
     warnings: Vec<String>,
 }
 
@@ -896,6 +911,8 @@ fn genesis_new(args: &GenesisArgs, json: bool, out: &mut dyn Write) -> Result<()
         min_recovery_delay_ms: args.min_recovery_hours.saturating_mul(HOUR_MS),
         min_commit_age_ms: args.min_commit_seconds.saturating_mul(SECOND_MS),
         max_commit_age_ms: args.max_commit_hours.saturating_mul(HOUR_MS),
+        name_lifetime_ms: args.lifetime_days.saturating_mul(DAY_MS),
+        grace_ms: args.grace_days.saturating_mul(DAY_MS),
     })?;
     write_new(&args.out, genesis.text())?;
     print_genesis(&genesis, json, out)
@@ -937,6 +954,8 @@ fn print_genesis(genesis: &Genesis, json: bool, out: &mut dyn Write) -> Result<(
             min_recovery_delay_ms: body.min_recovery_delay_ms,
             min_commit_age_ms: body.min_commit_age_ms,
             max_commit_age_ms: body.max_commit_age_ms,
+            name_lifetime_ms: body.name_lifetime_ms,
+            grace_ms: body.grace_ms,
             warnings: genesis_warnings(genesis),
         };
         return print_json(&report, out);
@@ -954,6 +973,10 @@ fn print_genesis(genesis: &Genesis, json: bool, out: &mut dyn Write) -> Result<(
         format!(
             "From announcing a name to registering it: {} to {} milliseconds",
             body.min_commit_age_ms, body.max_commit_age_ms
+        ),
+        format!(
+            "Lifetime of a name: {} milliseconds, and {} more for its owner to renew it",
+            body.name_lifetime_ms, body.grace_ms
         ),
         format!(
             "Delay of a recovery: at least {} milliseconds",
@@ -1350,6 +1373,9 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             let action = Action::RecoveryStart { new_owner };
             (common, place(common, Bound::Version)?, action)
         }
+        OpCommand::Renew { common } => {
+            (common, place(common, Bound::Version)?, Action::Renew)
+        }
         OpCommand::RecoveryCancel { common } => (
             common,
             place(common, Bound::Version)?,
@@ -1434,6 +1460,14 @@ fn state_show(
         format!("Version: {}", record.version),
         format!("Shows: {}", target_text(record.target.as_ref())),
     ];
+    let now = now_ms()?.max(snapshot.at);
+    match (record.expires_at, snapshot.state.life(&name, now)) {
+        (None, _) => lines.push("It lives as long as the name above".to_owned()),
+        (Some(end), Some(Life::Active)) => lines.push(format!("Registered until: {end}")),
+        (Some(end), _) => lines.push(format!(
+            "EXPIRED at {end}. It shows nothing until its owner renews it"
+        )),
+    }
     for admin in &record.admins {
         let words: Vec<&str> = admin.permissions.iter().map(|one| one.as_str()).collect();
         lines.push(format!(

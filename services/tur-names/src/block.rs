@@ -78,6 +78,12 @@ pub struct GenesisBody {
     pub min_commit_age_ms: u64,
     /// The longest time between them, in milliseconds.
     pub max_commit_age_ms: u64,
+    /// For how long a name is registered, and what a renewal adds, in
+    /// milliseconds.
+    pub name_lifetime_ms: u64,
+    /// For how long after that only the owner can have the name again, in
+    /// milliseconds. Shorter than the lifetime.
+    pub grace_ms: u64,
 }
 
 /// The document as it is written.
@@ -95,6 +101,8 @@ struct GenesisDocument {
     min_recovery_delay_ms: u64,
     min_commit_age_ms: u64,
     max_commit_age_ms: u64,
+    name_lifetime_ms: u64,
+    grace_ms: u64,
 }
 
 /// A genesis document: the witnesses and the rules of one ledger, which never
@@ -162,6 +170,11 @@ impl GenesisBody {
         if self.max_commit_age_ms <= self.min_commit_age_ms {
             return Err(genesis_invalid("no announcement would ever count"));
         }
+        if self.grace_ms == 0 || self.name_lifetime_ms <= self.grace_ms {
+            return Err(genesis_invalid(
+                "a name lives longer than its grace period, and that is not zero",
+            ));
+        }
         Ok(())
     }
 }
@@ -185,6 +198,8 @@ impl Genesis {
             min_recovery_delay_ms: body.min_recovery_delay_ms,
             min_commit_age_ms: body.min_commit_age_ms,
             max_commit_age_ms: body.max_commit_age_ms,
+            name_lifetime_ms: body.name_lifetime_ms,
+            grace_ms: body.grace_ms,
         };
         let mut text = serde_json::to_string_pretty(&document)
             .map_err(|_| genesis_invalid("it cannot be written as JSON"))?;
@@ -221,6 +236,8 @@ impl Genesis {
             min_recovery_delay_ms: document.min_recovery_delay_ms,
             min_commit_age_ms: document.min_commit_age_ms,
             max_commit_age_ms: document.max_commit_age_ms,
+            name_lifetime_ms: document.name_lifetime_ms,
+            grace_ms: document.grace_ms,
         };
         body.check()?;
         Ok(Genesis {
@@ -688,7 +705,7 @@ mod tests {
     #[test]
     fn values_outside_the_limits_are_refused() {
         let good = genesis(4).body().clone();
-        let changes: [fn(&mut GenesisBody); 14] = [
+        let changes: [fn(&mut GenesisBody); 16] = [
             |body| body.witnesses.clear(),
             |body| body.witnesses = vec![body.witnesses[0]; 2],
             |body| body.epoch_ms = 99,
@@ -703,6 +720,8 @@ mod tests {
             |body| body.min_recovery_delay_ms = 0,
             |body| body.min_commit_age_ms = body.epoch_ms - 1,
             |body| body.max_commit_age_ms = body.min_commit_age_ms,
+            |body| body.grace_ms = 0,
+            |body| body.name_lifetime_ms = body.grace_ms,
         ];
         assert!(Genesis::create(good.clone()).is_ok());
         for (number, change) in changes.iter().enumerate() {

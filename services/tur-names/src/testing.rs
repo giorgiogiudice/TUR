@@ -123,6 +123,8 @@ pub(crate) fn genesis(witnesses: u8) -> Arc<Genesis> {
         min_recovery_delay_ms: DAY_MS,
         min_commit_age_ms: EPOCH_MS,
         max_commit_age_ms: DAY_MS,
+        name_lifetime_ms: 30 * DAY_MS,
+        grace_ms: 6 * DAY_MS,
     };
     Arc::new(Genesis::create(body).expect("a genesis document"))
 }

@@ -214,6 +214,9 @@ pub enum Action {
         #[serde(deserialize_with = "Option::deserialize")]
         target: Option<Target>,
     },
+    /// Keep the name for one lifetime more. The owner, in the last third of the
+    /// lifetime or in the grace period after it.
+    Renew,
     /// Appoint an administrator, or change an appointment. The owner.
     SetAdmin {
         /// The administrator.
@@ -548,6 +551,7 @@ impl Action {
             Action::RegisterCommit { .. } => "register-commit",
             Action::Register { .. } => "register",
             Action::SetTarget { .. } => "set-target",
+            Action::Renew => "renew",
             Action::SetAdmin { .. } => "set-admin",
             Action::RemoveAdmin { .. } => "remove-admin",
             Action::SetRecovery { .. } => "set-recovery",
@@ -581,6 +585,7 @@ impl Action {
             Action::SetTarget { target } => {
                 vec![format!("the name shows {}", target_text(target.as_ref()))]
             }
+            Action::Renew => vec!["keep the name for one lifetime more".to_owned()],
             Action::SetAdmin {
                 key,
                 permissions,
@@ -881,6 +886,7 @@ mod tests {
                 new_owner: spec.clone(),
             },
             Action::SetTarget { target: None },
+            Action::Renew,
             Action::SetAdmin {
                 key: owner(2).key(),
                 permissions: Permission::all().to_vec(),

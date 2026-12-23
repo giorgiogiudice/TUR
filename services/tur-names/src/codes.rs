@@ -61,6 +61,10 @@ string_enum! {
         CommitmentUsed => "TUR-NAMES-NAME-008",
         /// The announcement is valid for too long.
         CommitmentLasting => "TUR-NAMES-NAME-009",
+        /// The registration of the name is over.
+        NameExpired => "TUR-NAMES-NAME-010",
+        /// It is too early to renew the name.
+        RenewalTooEarly => "TUR-NAMES-NAME-011",
         /// Something is not a signed operation.
         OpMalformed => "TUR-NAMES-OP-001",
         /// The operation is for another ledger.
@@ -312,6 +316,32 @@ impl NamesCode {
                 technical_explanation: "The ledger has to remember a commitment operation until \
                                         its last valid moment, so that moment has to be near.",
                 recovery_action: "Sign the announcement again with an earlier last moment.",
+            },
+            NamesCode::NameExpired => CodeEntry {
+                code: self,
+                title: "Name has expired",
+                severity: Severity::Warning,
+                detection: "An operation other than a renewal or a recovery came for a name whose \
+                            lifetime is over.",
+                user_message: "The registration of this name is over. It shows nothing until its \
+                               owner renews it.",
+                technical_explanation: "After its lifetime a name shows nothing for the grace \
+                                        period of the ledger. Only its owner can renew it then. \
+                                        After the grace period anybody can register it like a new \
+                                        one.",
+                recovery_action: "As the owner, renew the name. If the grace period is over as \
+                                  well, announce and register it again.",
+            },
+            NamesCode::RenewalTooEarly => CodeEntry {
+                code: self,
+                title: "Too early to renew",
+                severity: Severity::Notice,
+                detection: "A renewal came before the last third of the lifetime of a name.",
+                user_message: "The name is registered for long enough and cannot be renewed yet.",
+                technical_explanation: "A renewal adds one lifetime. If it were possible at any \
+                                        time, somebody could keep a name for centuries with one \
+                                        key that is lost one day.",
+                recovery_action: "Renew the name in the last third of its lifetime.",
             },
             NamesCode::OpMalformed => CodeEntry {
                 code: self,
@@ -985,6 +1015,8 @@ impl NamesCode {
             self,
             NamesCode::NameUnknown
                 | NamesCode::OpAhead
+                | NamesCode::RenewalTooEarly
+                | NamesCode::NameExpired
                 | NamesCode::CommitmentLasting
                 | NamesCode::CommitmentMissing
                 | NamesCode::CommitmentTooYoung

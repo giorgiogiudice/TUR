@@ -64,7 +64,7 @@ use crate::ids::{BlockId, OpId};
 use crate::name::Name;
 use crate::op::{Action as Change, SignedOperation, Target, VerifiedOperation};
 use crate::owner::OwnerKey;
-use crate::record::{HistoryEntry, NameRecord};
+use crate::record::{HistoryEntry, Life, NameRecord};
 use crate::snapshot::Snapshot;
 use crate::state::{Below, State, Verdict};
 use crate::wire::Message;
@@ -588,11 +588,35 @@ impl Follower {
         }
     }
 
-    /// What a name shows. `None` if the name is not registered or shows no
-    /// site.
+    /// The time by which lifetimes are judged: the clock of this computer, but
+    /// not before the last final block. A ledger where nothing happens has no
+    /// new blocks, and its names expire nevertheless.
+    fn now(&self) -> u64 {
+        let clock = self.chain.genesis().time_of(self.epoch);
+        clock.max(self.chain.final_time())
+    }
+
+    /// What a name shows. `None` if the name is not registered, shows no site
+    /// or has expired ([`Follower::life`]).
     pub fn resolve(&self, name: &Name) -> Answer<Option<Target>> {
-        let record = self.chain.final_state().record(name);
-        self.answer(record.and_then(|record| record.target))
+        self.answer(self.chain.final_state().resolve(name, self.now()))
+    }
+
+    /// Whether the lifetime of a name is over. `None` if it does not exist.
+    pub fn life(&self, name: &Name) -> Answer<Option<Life>> {
+        self.answer(self.chain.final_state().life(name, self.now()))
+    }
+
+    /// The names of a key that can be renewed now, because their lifetime ends
+    /// soon or is over.
+    pub fn renewable_by(&self, key: &OwnerKey) -> Answer<Vec<&NameRecord>> {
+        let state = self.chain.final_state();
+        let now = self.now();
+        let names = state
+            .records()
+            .filter(|record| record.owner.contains(key) && state.is_renewable(record, now))
+            .collect();
+        self.answer(names)
     }
 
     /// The record of a name.
@@ -616,10 +640,10 @@ impl Follower {
     /// time of the ledger and by this computer's clock.
     pub fn offers_to(&self, key: &OwnerKey, now_ms: u64) -> Answer<Vec<&NameRecord>> {
         let now = now_ms.max(self.chain.final_time());
-        let names = self
-            .chain
-            .final_state()
+        let state = self.chain.final_state();
+        let names = state
             .records()
+            .filter(|record| state.life(&record.name, now) == Some(Life::Active))
             .filter(|record| {
                 record
                     .open_transfer(now)

@@ -41,15 +41,14 @@ are the places to begin.
 - Witness and follower, both without transport, and what they have to store.
 - Names: registration in two steps, targets with an optional fixed version,
   administrators, transfer in two steps, new keys for the same owner, names
-  below names, owners with several keys, and recovery after a delay.
+  below names, owners with several keys, a lifetime with free renewal, and
+  recovery after a delay.
 - Offline commands: keys, genesis documents, signing and co-signing operations,
   and reading a saved state.
 
 ## What is designed and not implemented
 
 - **A network.** No daemon carries this yet; see "How it will be carried".
-- **Expiry and renewal.** Names are for ever. A name whose keys are lost and
-  that has no recovery is lost for ever too.
 - **More rights for recovery keys**: a guard period, a veto, and a recovery the
   owner cannot cancel. Until then recovery does not help against theft (below).
 - **A marketplace**: listings, offers, escrow, and a name against payment in
@@ -58,7 +57,7 @@ are the places to begin.
   everything, hardware keys, a policy against hoarding names, and claiming a
   DNS name by proving control of it.
 
-Expiry and the recovery rights will change the formats when they come. A ledger
+The recovery rights will change the formats when they come. A ledger
 of today will not simply go on.
 
 ## The agreement between witnesses
@@ -126,6 +125,7 @@ counts once, and nothing signed before a transfer counts after it.
 |---|---|---|
 | `register-commit` | anybody | announces a registration without the name |
 | `register` | the new owner | registers the name that was announced |
+| `renew` | owner | keeps the name for one lifetime more, for nothing |
 | `set-target` | owner, administrator with `target`, manager | says which site the name shows |
 | `set-admin`, `remove-admin` | owner | appoints or dismisses an administrator |
 | `set-recovery` | owner | chooses the recovery keys and their delay |
@@ -159,6 +159,16 @@ enough. Other clients have to do the same. An announcement may be valid for at
 most the longest time and one hour after its block; the ledger remembers it
 until then and takes it once, so nobody can use up the daily limit of somebody
 else by sending it again. The shortest time should be many epochs.
+
+**A name has a lifetime**, one year by default. In its last third, and in the
+grace period after it (30 days by default), the owner can renew it. In the grace
+period it shows nothing, and nothing but a renewal and a recovery is possible.
+After that anybody can announce and register it. Its counters and its history go
+on, so no old signature counts, and administrators, recovery and delegated names
+of the old owner are gone. An independent name below another has a lifetime of
+its own, whatever happens to the name above. Followers judge this by their own
+clock, because a ledger where nothing happens has no new blocks;
+`Follower::renewable_by` tells what has to be renewed. Nothing renews by itself.
 
 **A transfer** takes two steps as well. Until the recipient accepts, the owner
 is the owner. While the offer is open, nobody can change the name or a delegated

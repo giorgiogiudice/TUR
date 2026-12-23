@@ -37,9 +37,11 @@ impl Ledger {
     /// Announces a name as long ago as the rules want at least.
     fn announced(&mut self, subject: &str, number: u8) {
         let action = announce(&self.state, subject, number);
-        let operation = signed(&self.state, subject, action, &[&owner(number)]);
+        let at = self.at - 1000;
+        let operation = sign_at(&self.state, at, "", action, at + DAY, &[&owner(number)]);
+        let operation = operation.verify().expect("good signatures");
         self.state
-            .apply(&operation, self.at - 1000, self.height)
+            .apply(&operation, at, self.height)
             .expect("announced");
     }
 
@@ -1412,4 +1414,190 @@ fn a_name_is_listed_with_what_a_transfer_includes_and_what_not() {
     ledger.ok(NAME, accept(transfer), &[&owner(2)]);
     assert_eq!(ledger.record(CHILD).owner, single(2));
     assert_eq!(ledger.record("shop.example.tur").owner, single(5));
+}
+
+/// The first moment at which `example.tur` of [`Ledger::with_name`] has
+/// expired, and the first at which anybody can have it.
+const OVER: u64 = 1000 + 30 * DAY + 1;
+const FREE: u64 = OVER + 6 * DAY;
+
+fn life(ledger: &Ledger, subject: &str) -> Life {
+    let life = ledger.state.life(&name(subject), ledger.at);
+    life.expect("it exists")
+}
+
+fn give(child: &str, number: u8) -> Action {
+    Action::SubnameCreate {
+        child: name(child),
+        mode: SubnameMode::Independent {
+            owner: single(number),
+        },
+    }
+}
+
+#[test]
+fn the_owner_renews_a_name_for_one_lifetime_more() {
+    let mut ledger = Ledger::with_name();
+    assert_eq!(ledger.record(NAME).expires_at, Some(1000 + 30 * DAY));
+    ledger.ok(NAME, admin(5, &[Permission::Target]), &[&owner(1)]);
+    ledger.at = 1000 + 20 * DAY - 1;
+    let code = ledger.refused(NAME, Action::Renew, &[&owner(1)]);
+    assert_eq!(code, NamesCode::RenewalTooEarly);
+    assert!(code.may_pass());
+    ledger.at += 1;
+    let code = ledger.refused(NAME, Action::Renew, &[&owner(5)]);
+    assert_eq!(code, NamesCode::PermissionMissing);
+    ledger.ok(NAME, Action::Renew, &[&owner(1)]);
+    // Counted from the old end and not from now, and once.
+    assert_eq!(ledger.record(NAME).expires_at, Some(1000 + 60 * DAY));
+    let code = ledger.refused(NAME, Action::Renew, &[&owner(1)]);
+    assert_eq!(code, NamesCode::RenewalTooEarly);
+}
+
+#[test]
+fn an_expired_name_shows_nothing_and_only_its_owner_can_renew_it() {
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
+    ledger.ok(CHILD, target(4), &[&owner(4)]);
+    ledger.at = OVER - 1;
+    let shown = |ledger: &Ledger, subject: &str| ledger.state.resolve(&name(subject), ledger.at);
+    assert_eq!(life(&ledger, NAME), Life::Active);
+    assert_eq!(shown(&ledger, NAME), Some(shows(1)));
+    assert_eq!(shown(&ledger, CHILD), Some(shows(4)));
+
+    ledger.at = OVER;
+    for subject in [NAME, CHILD] {
+        assert_eq!(life(&ledger, subject), Life::Grace);
+        assert_eq!(shown(&ledger, subject), None);
+    }
+    for (subject, action, signer) in [
+        (NAME, target(2), 1),
+        (CHILD, target(2), 4),
+        (NAME, delegate(None), 1),
+        (NAME, admin(5, &[Permission::Target]), 1),
+        (NAME, recovery(6), 1),
+    ] {
+        let code = ledger.refused(subject, action, &[&owner(signer)]);
+        assert_eq!(code, NamesCode::NameExpired, "{subject}");
+    }
+    let code = ledger.refused(NAME, Action::Renew, &[&owner(2)]);
+    assert_eq!(code, NamesCode::NotAuthorised);
+    // Nobody else can have it yet, prepared or not.
+    ledger.at = FREE - 1;
+    ledger.announced(NAME, 2);
+    let code = ledger.refused(NAME, register(2), &[&owner(2)]);
+    assert_eq!(code, NamesCode::NameTaken);
+
+    ledger.ok(NAME, Action::Renew, &[&owner(1)]);
+    assert_eq!(ledger.record(NAME).expires_at, Some(1000 + 60 * DAY));
+    assert_eq!(shown(&ledger, NAME), Some(shows(1)));
+    assert_eq!(shown(&ledger, CHILD), Some(shows(4)));
+}
+
+#[test]
+fn after_the_grace_period_a_name_begins_anew_and_old_signatures_are_dead() {
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, admin(5, &[Permission::Target]), &[&owner(1)]);
+    ledger.ok(NAME, recovery(6), &[&owner(1)]);
+    ledger.ok(NAME, delegate(Some(4)), &[&owner(1)]);
+    let old = [
+        ledger.sign(NAME, target(7), &[&owner(1)]),
+        ledger.sign(NAME, target(7), &[&owner(5)]),
+        ledger.sign(NAME, Action::Renew, &[&owner(1)]),
+    ];
+    let below = ledger.sign(CHILD, target(7), &[&owner(4)]);
+    let before = ledger.record(NAME).clone();
+
+    ledger.at = FREE;
+    assert_eq!(life(&ledger, NAME), Life::Free);
+    let code = ledger.refused(NAME, Action::Renew, &[&owner(1)]);
+    assert_eq!(code, NamesCode::NameExpired);
+    // It is announced like any other name.
+    let code = ledger.refused(NAME, register(2), &[&owner(2)]);
+    assert_eq!(code, NamesCode::CommitmentMissing);
+    ledger.registered(NAME, 2);
+
+    let record = ledger.record(NAME);
+    assert_eq!((record.id, &record.owner), (before.id, &single(2)));
+    assert_eq!(record.epoch, before.epoch + 1);
+    assert_eq!(record.version, before.version + 1);
+    assert_eq!(record.expires_at, Some(FREE + 30 * DAY));
+    assert!(record.admins.is_empty());
+    assert_eq!(record.recovery, None);
+    // The history goes on.
+    assert_eq!(record.history.len(), before.history.len() + 1);
+    assert_eq!(record.history[..before.history.len()], before.history[..]);
+    assert!(record.history_is_whole());
+    for operation in &old {
+        let code = ledger.apply(operation).expect_err("signed before").code;
+        assert_eq!(code, NamesCode::OpWrongEpoch);
+    }
+    for signer in [1, 5] {
+        let code = ledger.refused(NAME, target(7), &[&owner(signer)]);
+        assert_eq!(code, NamesCode::NotAuthorised);
+    }
+    // The delegated name was part of the old one. Created again, it goes on
+    // with its counters.
+    assert_eq!(ledger.state.record(&name(CHILD)), None);
+    assert!(ledger.apply(&below).is_err());
+    ledger.ok(NAME, delegate(Some(4)), &[&owner(2)]);
+    let code = ledger.apply(&below).expect_err("signed before").code;
+    assert_eq!(code, NamesCode::OpWrongEpoch);
+}
+
+#[test]
+fn an_independent_name_outlives_the_name_above() {
+    let mut ledger = Ledger::with_name();
+    ledger.at = 20 * DAY;
+    ledger.ok(NAME, give("shop.example.tur", 5), &[&owner(1)]);
+    ledger.ok(NAME, delegate(None), &[&owner(1)]);
+    let release = Action::SubnameRelease { child: name(CHILD) };
+    ledger.ok(NAME, release, &[&owner(1)]);
+    ledger.at = FREE;
+    ledger.registered(NAME, 2);
+    for (subject, number) in [("shop.example.tur", 5), (CHILD, 1)] {
+        assert_eq!(life(&ledger, subject), Life::Active);
+        assert_eq!(ledger.record(subject).owner, single(number));
+        assert_eq!(ledger.record(subject).expires_at, Some(50 * DAY));
+        ledger.ok(subject, target(number), &[&owner(number)]);
+    }
+    // The new owner above cannot take it before its own time is over.
+    ledger.at = 56 * DAY;
+    let again = ledger.sign(NAME, give("shop.example.tur", 2), &[&owner(2)]);
+    let code = ledger.apply(&again).expect_err("in grace").code;
+    assert_eq!(code, NamesCode::ChildExists);
+    let judged = ledger.state.judge(&again, ledger.at);
+    assert!(matches!(judged, Verdict::NotYet(_)));
+    ledger.at += 1;
+    let epoch = ledger.record("shop.example.tur").epoch;
+    ledger.apply(&again).expect("it is free");
+    let record = ledger.record("shop.example.tur");
+    assert_eq!((&record.owner, record.epoch), (&single(2), epoch + 1));
+}
+
+#[test]
+fn a_name_whose_key_is_lost_is_recovered_in_the_grace_period() {
+    let mut ledger = Ledger::with_name();
+    ledger.ok(NAME, recovery(3), &[&owner(1)]);
+    ledger.at = OVER;
+    ledger.ok(NAME, recover_for(4), &[&owner(3), &owner(4)]);
+    ledger.at += DAY;
+    ledger.ok(NAME, Action::RecoveryFinish, &[&owner(3)]);
+    assert_eq!(life(&ledger, NAME), Life::Grace);
+    ledger.ok(NAME, Action::Renew, &[&owner(4)]);
+    assert_eq!(life(&ledger, NAME), Life::Active);
+}
+
+#[test]
+fn a_registration_waits_for_a_name_that_is_nearly_free() {
+    let ledger = Ledger::with_name();
+    for (last, waits) in [(FREE - 1, false), (FREE, true)] {
+        let signers = [&owner(2)];
+        let operation = sign_at(&ledger.state, 0, NAME, register(2), last, &signers);
+        let operation = operation.verify().expect("good signatures");
+        // By the time of the last block, long before.
+        let judged = ledger.state.judge(&operation, 1000);
+        assert_eq!(matches!(judged, Verdict::NotYet(_)), waits);
+        assert_eq!(matches!(judged, Verdict::Never(_)), !waits);
+    }
 }

@@ -14,7 +14,7 @@
 //! | `register-commit` | anybody |
 //! | `register` | the new owner |
 //! | `set-target` | the owner, an administrator with `target`, the manager of a delegated name |
-//! | `set-admin`, `remove-admin`, `set-recovery` | the owner |
+//! | `renew`, `set-admin`, `remove-admin`, `set-recovery` | the owner |
 //! | `rotate-owner` | the owner, and the new keys |
 //! | `transfer-start`, `transfer-cancel` | the owner |
 //! | `transfer-accept`, `transfer-decline` | the recipient |
@@ -76,6 +76,28 @@
 //! name, whatever the version. A recovery that is started and cancelled again
 //! changes the version, and a signed acceptance stays valid.
 //!
+//! # Lifetime
+//!
+//! A name is registered for one lifetime of the genesis document, and
+//! `renew` adds another one to its end. The owner can do so in the last third
+//! of the lifetime, for nothing.
+//!
+//! After [`NameRecord::expires_at`] comes the grace period. The name shows
+//! nothing, and everything is refused but the renewal by the owner and a
+//! recovery, so that whoever lost the keys can still save the name. After the
+//! grace period everything is refused, and anybody can announce and register
+//! the name. It keeps its identifier; its epoch and version go on, so nothing
+//! that an earlier owner or administrator signed is valid; its history goes
+//! on; and nothing else of the earlier owner is left.
+//!
+//! A delegated name has no lifetime of its own. It expires with the name above
+//! and is removed when that is registered again. An independent name has one,
+//! and what happens to the name above does not matter. If it is free, the owner
+//! of the name above can create it again.
+//!
+//! What was refused because a name had expired can be valid after the renewal,
+//! if it does not depend on the version: that is, an answer to an offer.
+//!
 //! # Names that were removed
 //!
 //! A delegated name that is removed is remembered. If the name is created
@@ -110,7 +132,9 @@ use crate::op::{
     Action, Operation, Permission, SubnameMode, Target, TargetChoice, VerifiedOperation, commitment,
 };
 use crate::owner::{OwnerKey, OwnerSpec};
-use crate::record::{Admin, Change, HistoryEntry, Mode, NameRecord, PendingRecovery, Transfer};
+use crate::record::{
+    Admin, Change, HistoryEntry, Life, Mode, NameRecord, PendingRecovery, Transfer,
+};
 
 /// The most administrators of one name.
 pub const MAX_ADMINS: usize = 16;
@@ -131,6 +155,8 @@ struct Rules {
     min_recovery_delay_ms: u64,
     min_commit_age_ms: u64,
     max_commit_age_ms: u64,
+    name_lifetime_ms: u64,
+    grace_ms: u64,
 }
 
 /// A record and its hash.
@@ -237,7 +263,7 @@ pub struct State {
 #[derive(Default)]
 struct Plan {
     keep: Vec<NameRecord>,
-    remove: Option<NameRecord>,
+    remove: Vec<NameRecord>,
     commit: Option<Commitment>,
     reveal: Option<Commitment>,
 }
@@ -403,6 +429,8 @@ impl State {
                 min_recovery_delay_ms: genesis.body().min_recovery_delay_ms,
                 min_commit_age_ms: genesis.body().min_commit_age_ms,
                 max_commit_age_ms: genesis.body().max_commit_age_ms,
+                name_lifetime_ms: genesis.body().name_lifetime_ms,
+                grace_ms: genesis.body().grace_ms,
             }),
             records: BTreeMap::new(),
             removed: BTreeMap::new(),
@@ -539,6 +567,48 @@ impl State {
         self.spent.get(operation).map(|one| one.height)
     }
 
+    /// Whether the lifetime of a name is over at a time. A delegated name lives
+    /// as long as the name above. `None` if the name does not exist.
+    pub fn life(&self, name: &Name, at: u64) -> Option<Life> {
+        self.record(name).map(|record| self.life_of(record, at))
+    }
+
+    fn life_of(&self, record: &NameRecord, at: u64) -> Life {
+        let Some(end) = self.whole(record).expires_at else {
+            return Life::Active;
+        };
+        if at <= end {
+            Life::Active
+        } else if at <= end.saturating_add(self.rules.grace_ms) {
+            Life::Grace
+        } else {
+            Life::Free
+        }
+    }
+
+    /// What a name shows at a time: nothing if its lifetime is over.
+    pub fn resolve(&self, name: &Name, at: u64) -> Option<Target> {
+        let record = self.record(name)?;
+        match self.life_of(record, at) {
+            Life::Active => record.target,
+            Life::Grace | Life::Free => None,
+        }
+    }
+
+    /// Whether a name can be renewed at a time.
+    pub fn is_renewable(&self, record: &NameRecord, at: u64) -> bool {
+        let last_third = self.rules.name_lifetime_ms / 3;
+        self.life_of(record, at) != Life::Free
+            && record
+                .expires_at
+                .is_some_and(|end| at.saturating_add(last_third) >= end)
+    }
+
+    /// The last moment of a lifetime that begins at a time.
+    fn lifetime_from(&self, at: u64) -> u64 {
+        at.saturating_add(self.rules.name_lifetime_ms)
+    }
+
     /// From when on the announcement of a registration is old enough. `None`
     /// if no announcement for it counts at this time, or if the operation is no
     /// registration.
@@ -625,8 +695,23 @@ impl State {
         match self.check(operation, at) {
             Ok(()) => Verdict::Valid,
             Err(error) if error.code.may_pass() => Verdict::NotYet(error),
+            Err(error) if self.may_be_free(operation.operation(), &error) => Verdict::NotYet(error),
             Err(error) => Verdict::Never(error),
         }
+    }
+
+    /// Whether an operation was refused because a name exists that can be free
+    /// before the operation is out of time. Where nothing happens, the last
+    /// block is old, and by its time the name is not free yet.
+    fn may_be_free(&self, operation: &Operation, refusal: &NamesError) -> bool {
+        let name = match (&operation.action, refusal.code) {
+            (Action::Register { .. }, NamesCode::NameTaken) => operation.name.as_ref(),
+            (Action::SubnameCreate { child, .. }, NamesCode::ChildExists) => Some(child),
+            _ => None,
+        };
+        name.and_then(|name| self.record(name))
+            .and_then(|record| record.expires_at)
+            .is_some_and(|end| end.saturating_add(self.rules.grace_ms) < operation.valid_until)
     }
 
     /// Applies an operation as part of the block with this time and height.
@@ -647,7 +732,7 @@ impl State {
             self.removed.remove(&record.id);
             self.records.insert(record.id, Kept::new(record));
         }
-        if let Some(record) = plan.remove {
+        for record in plan.remove {
             changed.push(record.id);
             self.records.remove(&record.id);
             self.removed.insert(record.id, Kept::new(record));
@@ -810,9 +895,9 @@ impl State {
         Ok(plan)
     }
 
-    /// The name whose offer covers a name: the name above for a delegated one,
-    /// and the name itself for every other.
-    fn offered_with<'a>(&'a self, record: &'a NameRecord) -> &'a NameRecord {
+    /// The name whose offer and lifetime cover a name: the name above for a
+    /// delegated one, and the name itself for every other.
+    fn whole<'a>(&'a self, record: &'a NameRecord) -> &'a NameRecord {
         if record.mode != Mode::Delegated {
             return record;
         }
@@ -827,7 +912,7 @@ impl State {
     /// out of time and nobody has touched the name since.
     pub fn next_position(&self, name: &Name, at: u64) -> Option<(u64, u64)> {
         let record = self.record(name)?;
-        let offer = &self.offered_with(record).pending_transfer;
+        let offer = &self.whole(record).pending_transfer;
         let overdue = offer.as_ref().is_some_and(|offer| at > offer.expires_at);
         let version = record.version.saturating_add(u64::from(overdue));
         Some((record.epoch, version))
@@ -839,7 +924,7 @@ impl State {
         let Some(record) = self.record(name) else {
             return Ok(Vec::new());
         };
-        let mut above = self.offered_with(record).clone();
+        let mut above = self.whole(record).clone();
         let overdue = above
             .pending_transfer
             .take_if(|transfer| step.at > transfer.expires_at);
@@ -862,7 +947,7 @@ impl State {
         step: &Step<'_>,
     ) -> Result<Vec<NameRecord>, NamesError> {
         let mut changed: Vec<NameRecord> = Vec::new();
-        for below in self.part_of(above) {
+        for below in self.part_of(above.id) {
             let mut below = below.clone();
             step.change(&mut below, Change::OfferEnded { transfer })?;
             changed.push(below);
@@ -871,8 +956,7 @@ impl State {
     }
 
     /// The delegated names below a name.
-    fn part_of<'a>(&'a self, above: &NameRecord) -> impl Iterator<Item = &'a NameRecord> + use<'a> {
-        let id = above.id;
+    fn part_of(&self, id: NameId) -> impl Iterator<Item = &NameRecord> {
         self.records()
             .filter(move |record| record.mode == Mode::Delegated && record.parent == Some(id))
     }
@@ -893,6 +977,21 @@ impl State {
                 format!("{} belongs to the name above it", record.name),
             );
         }
+        // Whoever recovers a name in the grace period can renew it then.
+        let life = self.life_of(&record, at);
+        let goes_on = matches!(
+            operation.action,
+            Action::Renew
+                | Action::RecoveryStart { .. }
+                | Action::RecoveryCancel
+                | Action::RecoveryFinish
+        );
+        if life == Life::Free || (life == Life::Grace && !goes_on) {
+            return refuse(
+                NamesCode::NameExpired,
+                format!("the lifetime of {} is over ({life})", record.name),
+            );
+        }
 
         match &operation.action {
             // Handled above. The name exists, so it is taken.
@@ -904,6 +1003,21 @@ impl State {
                 let before = mem::replace(&mut record.target, *target);
                 let after = *target;
                 step.change(&mut record, Change::TargetSet { before, after })?;
+            }
+            Action::Renew => {
+                step.owner_only(&record)?;
+                if !self.is_renewable(&record, at) {
+                    return refuse(
+                        NamesCode::RenewalTooEarly,
+                        format!("it lives until {:?}, and it is {at}", record.expires_at),
+                    );
+                }
+                // From the old end on: nobody loses time by renewing early, or
+                // gains any by renewing late.
+                let end = record.expires_at.unwrap_or(at);
+                let expires_at = self.lifetime_from(end);
+                record.expires_at = Some(expires_at);
+                step.change(&mut record, Change::Renewed { expires_at })?;
             }
             Action::SetAdmin {
                 key,
@@ -1123,7 +1237,11 @@ impl State {
                     SubnameMode::Independent { .. } => step.owner_only(&record)?,
                 }
                 not_offered(&record)?;
-                plan.keep.push(self.created(&record, step, child, mode)?);
+                let created = self.created(&record, step, child, mode)?;
+                if self.is_free(created.id, at) {
+                    plan.remove = self.cleared(created.id, step)?;
+                }
+                plan.keep.push(created);
                 let (child, mode) = (child.clone(), mode.clone());
                 step.change(&mut record, Change::ChildCreated { child, mode })?;
             }
@@ -1132,7 +1250,7 @@ impl State {
                 not_offered(&record)?;
                 let mut below = self.delegated(&record, child)?.clone();
                 step.change(&mut below, Change::Removed)?;
-                plan.remove = Some(below);
+                plan.remove.push(below);
                 let child = child.clone();
                 step.change(&mut record, Change::ChildRemoved { child })?;
             }
@@ -1142,6 +1260,7 @@ impl State {
                 let mut below = self.delegated(&record, child)?.clone();
                 below.mode = Mode::Independent;
                 below.manager = None;
+                below.expires_at = Some(self.lifetime_from(at));
                 below.epoch = raised(below.epoch)?;
                 let owner = below.owner.clone();
                 step.change(&mut below, Change::Released { owner })?;
@@ -1236,7 +1355,8 @@ impl State {
             );
         }
         let id = name.id(&self.rules.ledger);
-        if self.records.contains_key(&id) {
+        let before = self.record_by_id(&id);
+        if before.is_some() && !self.is_free(id, step.at) {
             return refuse(NamesCode::NameTaken, format!("{name} is taken"));
         }
         owner.authorises(step.signers)?;
@@ -1258,12 +1378,22 @@ impl State {
                 format!("ready at {ready_at}, and it is {}", step.at),
             );
         }
+        // A name that had an owner before goes on with its counters and its
+        // history, so that nothing signed for the old one is valid again.
+        let (epoch, version) = match before {
+            Some(old) => (raised(old.epoch)?, old.version),
+            None => (1, 0),
+        };
+        let (history_hash, history) = match before {
+            Some(old) => (old.history_hash, old.history.clone()),
+            None => (HistoryHash::from_bytes([0; 32]), Vec::new()),
+        };
         let mut record = NameRecord {
             id,
             name: name.clone(),
             owner: owner.clone(),
-            epoch: 1,
-            version: 0,
+            epoch,
+            version,
             target,
             admins: Vec::new(),
             recovery: None,
@@ -1273,8 +1403,9 @@ impl State {
             mode: Mode::TopLevel,
             manager: None,
             created_at: step.at,
-            history_hash: HistoryHash::from_bytes([0; 32]),
-            history: Vec::new(),
+            expires_at: Some(self.lifetime_from(step.at)),
+            history_hash,
+            history,
         };
         let change = Change::Registered {
             owner: owner.clone(),
@@ -1283,9 +1414,28 @@ impl State {
         step.change(&mut record, change)?;
         Ok(Plan {
             keep: vec![record],
+            remove: self.cleared(id, step)?,
             reveal: Some(reveal),
             ..Plan::default()
         })
+    }
+
+    /// Whether a name exists and its lifetime and grace period are over.
+    fn is_free(&self, id: NameId, at: u64) -> bool {
+        self.record_by_id(&id)
+            .is_some_and(|record| self.life_of(record, at) == Life::Free)
+    }
+
+    /// The delegated names below a name that begins anew, to be removed. They
+    /// were part of the old one.
+    fn cleared(&self, id: NameId, step: &Step<'_>) -> Result<Vec<NameRecord>, NamesError> {
+        let mut removed: Vec<NameRecord> = Vec::new();
+        for below in self.part_of(id) {
+            let mut below = below.clone();
+            step.change(&mut below, Change::Removed)?;
+            removed.push(below);
+        }
+        Ok(removed)
     }
 
     fn may_set_target(&self, record: &NameRecord, step: &Step<'_>) -> Result<(), NamesError> {
@@ -1301,7 +1451,7 @@ impl State {
             }
         }
         // It is part of the name above, and so part of what is offered.
-        not_offered(self.offered_with(record))
+        not_offered(self.whole(record))
     }
 
     /// The delegated names below a name that has a new owner or other keys,
@@ -1317,7 +1467,7 @@ impl State {
         keep_managers: bool,
     ) -> Result<Vec<NameRecord>, NamesError> {
         let mut changed: Vec<NameRecord> = Vec::new();
-        for below in self.part_of(above) {
+        for below in self.part_of(above.id) {
             let mut below = below.clone();
             let previous = mem::replace(&mut below.owner, above.owner.clone());
             below.epoch = raised(below.epoch)?;
@@ -1372,7 +1522,11 @@ impl State {
                 format!("{child} is not directly below {}", above.name),
             );
         }
-        if let Some(existing) = self.record(child) {
+        let id = child.id(&self.rules.ledger);
+        // An independent name that nobody renewed can be created again.
+        if let Some(existing) = self.record(child)
+            && !self.is_free(id, step.at)
+        {
             let by_owner = above.owner.authorises(step.signers).is_ok();
             if let SubnameMode::Delegated { manager } = mode
                 && existing.mode == Mode::Delegated
@@ -1385,19 +1539,23 @@ impl State {
             }
             return refuse(NamesCode::ChildExists, format!("{child} exists"));
         }
-        let id = child.id(&self.rules.ledger);
         // A name that was there before goes on with its counters.
-        let (epoch, version) = match self.removed.get(&id) {
+        let before = self.records.get(&id).or_else(|| self.removed.get(&id));
+        let (epoch, version) = match before {
             Some(old) => (raised(old.record.epoch)?, old.record.version),
             None => (1, 0),
         };
-        let (history_hash, history) = match self.removed.get(&id) {
+        let (history_hash, history) = match before {
             Some(old) => (old.record.history_hash, old.record.history.clone()),
             None => (HistoryHash::from_bytes([0; 32]), Vec::new()),
         };
         let (mode, owner, manager) = match mode {
             SubnameMode::Delegated { manager } => (Mode::Delegated, above.owner.clone(), *manager),
             SubnameMode::Independent { owner } => (Mode::Independent, owner.clone(), None),
+        };
+        let expires_at = match mode {
+            Mode::Independent => Some(self.lifetime_from(step.at)),
+            Mode::Delegated | Mode::TopLevel => None,
         };
         let mut record = NameRecord {
             id,
@@ -1414,6 +1572,7 @@ impl State {
             mode,
             manager,
             created_at: step.at,
+            expires_at,
             history_hash,
             history,
         };

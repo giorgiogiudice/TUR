@@ -95,6 +95,7 @@ pub fn parties(operation: &VerifiedOperation, record: Option<&NameRecord>) -> Ve
             ..
         } if by_helper(Permission::Subnames) => Vec::new(),
         Action::SetTarget { .. }
+        | Action::Renew
         | Action::SubnameCreate { .. }
         | Action::SubnameRemove { .. }
         | Action::SubnameRelease { .. }

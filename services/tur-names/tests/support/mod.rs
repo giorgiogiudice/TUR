@@ -214,6 +214,8 @@ pub fn genesis(count: u8) -> Arc<Genesis> {
         min_recovery_delay_ms: 10 * EPOCH_MS,
         min_commit_age_ms: COMMIT_EPOCHS * EPOCH_MS,
         max_commit_age_ms: DAY_MS,
+        name_lifetime_ms: 365 * DAY_MS,
+        grace_ms: 30 * DAY_MS,
     };
     Arc::new(Genesis::create(body).expect("a genesis document"))
 }

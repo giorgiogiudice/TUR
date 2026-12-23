@@ -211,6 +211,8 @@ fn a_suffix_of_the_internet_gets_a_warning() {
     assert_eq!(text(&report, "ledger"), genesis.ledger().to_string());
     assert_eq!(report["quorum"], 3);
     assert_eq!(report["min_commit_age_ms"], 60_000);
+    assert_eq!(report["name_lifetime_ms"], 365 * DAY_MS);
+    assert_eq!(report["grace_ms"], 30 * DAY_MS);
     assert_eq!(report["warnings"], Value::Array(Vec::new()));
     // A document is never replaced: its bytes are the ledger.
     scratch.refused(&args, "TUR-NAMES-LEDGER-004");
@@ -382,6 +384,7 @@ fn a_saved_state_is_shown_and_damage_is_noticed() {
     assert!(shown.contains("example.tur"), "{shown}");
     let shown = scratch.ok(&["state", "show", "state.json", "--name", "example.tur"]);
     assert!(shown.contains("OFFERED TO"), "{shown}");
+    assert!(shown.contains("Registered until"), "{shown}");
     assert!(shown.contains("www.example.tur, showing"), "{shown}");
     assert!(shown.contains("shop.example.tur, owned by"), "{shown}");
     let expected = Target::newest(site(1)).to_string();
