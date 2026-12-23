@@ -672,6 +672,9 @@ mod tests {
                 assert_ne!(code.number(), other.number());
             }
         }
-        assert_eq!(CloseCode::Busy.number(), crate::links::CloseCode::Busy.number());
+        assert_eq!(
+            CloseCode::Busy.number(),
+            crate::links::CloseCode::Busy.number()
+        );
     }
 }

@@ -15,7 +15,7 @@ use clap::{Args, Subcommand};
 use tur_names::op::Target;
 use tur_names::record::Life;
 
-use crate::cli::{OutputArgs, POLL, print, read, show};
+use crate::cli::{OutputArgs, POLL, read, show};
 use crate::client::Client;
 use crate::control::{self, Call, Nothing};
 use crate::control_names::{
@@ -467,11 +467,7 @@ fn resolved_text(found: &Resolved) -> String {
         Some(Life::Active) => format!("shows {}", target_text(found.target.as_ref())),
         life => format!("is {}", life_text(life)),
     };
-    format!(
-        "{} {shown}\n{}",
-        found.name,
-        fresh_text(&found.freshness)
-    )
+    format!("{} {shown}\n{}", found.name, fresh_text(&found.freshness))
 }
 
 fn shown_text(shown: &Shown) -> String {

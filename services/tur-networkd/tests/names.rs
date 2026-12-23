@@ -134,7 +134,8 @@ impl Ledger {
         names.contacts = self.contacts.clone();
         node.config.names = Some(names);
         node.start().await;
-        let contact = format!("{}@{}", node.id, node.keep_address());
+        let address = node.keep_address();
+        let contact = format!("{}@{}", node.id, address);
         self.witnesses.push(node);
         for witness in self.witnesses.iter().filter(|node| node.is_running()) {
             add_contact(witness, &contact);
@@ -391,7 +392,10 @@ async fn demonstrate(running: usize) {
     let page = reader.browse_name(NAME, "/").await;
     assert_eq!(page.status, 404);
     let text = String::from_utf8_lossy(&page.body).into_owned();
-    assert!(text.contains(ShellCode::NamesSiteMissing.as_str()), "{text}");
+    assert!(
+        text.contains(ShellCode::NamesSiteMissing.as_str()),
+        "{text}"
+    );
     assert!(text.contains(&her_site.to_string()), "{text}");
     reader.fetch(her_site, Some(&hers)).await;
     read_by_name(&reader, NAME, "<p>from Alice").await;
@@ -408,8 +412,14 @@ async fn demonstrate(running: usize) {
         until: now_ms() + DAY_MS,
     };
     ledger.done(&hers, NAME, appointed, &alice()).await;
-    let kept = [alice(), administrator()]
-        .map(|signer| ledger.sign(&hers, Some(NAME), Action::SetTarget { target: None }, &signer));
+    let kept = [alice(), administrator()].map(|signer| {
+        ledger.sign(
+            &hers,
+            Some(NAME),
+            Action::SetTarget { target: None },
+            &signer,
+        )
+    });
 
     // Alice offers the name to Bob. Nothing has changed yet.
     let offered = Action::TransferStart {
@@ -595,9 +605,7 @@ async fn a_witness_that_restarts_votes_no_second_time() {
     let node = ledger.follower(11).await;
     ledger.register(&node, NAME, &alice()).await;
     let role = |ledger: &Ledger, index: usize| {
-        status(&ledger.witnesses[index])
-            .witness
-            .expect("a witness")
+        status(&ledger.witnesses[index]).witness.expect("a witness")
     };
     for round in 0..3u8 {
         let before = role(&ledger, 0).last_epoch;

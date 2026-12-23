@@ -223,7 +223,8 @@ pub fn start(
             format!("{}: {detail}", names.ledger.display()),
         )
     };
-    let text = std::fs::read_to_string(&names.ledger).map_err(|error| unusable(error.to_string()))?;
+    let text =
+        std::fs::read_to_string(&names.ledger).map_err(|error| unusable(error.to_string()))?;
     let genesis = Genesis::parse(&text).map_err(|error| unusable(error.to_string()))?;
     let genesis = Arc::new(genesis);
     let me = secret.node_id();
@@ -442,9 +443,9 @@ mod tests {
             let file = directory.join(part).join("finals.jsonl");
             std::fs::write(file, "nonsense\n").expect("written");
         }
-        let failure = open_witness(&store, &genesis, secret(1))
-            .err()
-            .expect("refused");
+        let Err(failure) = open_witness(&store, &genesis, secret(1)) else {
+            panic!("a damaged store of a witness was opened");
+        };
         assert_eq!(failure.code, ShellCode::NamesStateDamaged.as_str());
         let follower = open_follower(&store, &genesis, logger).expect("started");
         assert_eq!(follower.chain().final_height(), 0);

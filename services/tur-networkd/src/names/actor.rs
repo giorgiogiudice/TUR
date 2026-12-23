@@ -226,7 +226,10 @@ impl Actor {
     ) {
         let fields = [
             ("witness", Field::Flag(self.was_witness)),
-            ("height", Field::Number(self.follower.chain().final_height())),
+            (
+                "height",
+                Field::Number(self.follower.chain().final_height()),
+            ),
         ];
         self.logger.write(Level::Info, "names_started", &fields);
         block_in_place(|| {
@@ -772,8 +775,8 @@ impl Actor {
                 result(&answers::offers(follower, &key, now_ms()))
             }
             Ask::Submit(asked) => {
-                let operation = serde_json::from_str::<SignedOperation>(&asked.operation)
-                    .map_err(|error| {
+                let operation =
+                    serde_json::from_str::<SignedOperation>(&asked.operation).map_err(|error| {
                         Failure::new(
                             ShellCode::RequestInvalid,
                             format!("this is not an operation: {error}"),
@@ -907,7 +910,11 @@ impl Actor {
     }
 
     fn witness_role(&self) -> WitnessRole {
-        let votes = self.witness.as_ref().map(Witness::votes).unwrap_or_default();
+        let votes = self
+            .witness
+            .as_ref()
+            .map(Witness::votes)
+            .unwrap_or_default();
         let code = match &self.witness {
             None => Some(ShellCode::NamesWitnessStopped.as_str().to_owned()),
             Some(_) if votes.halted => Some(halted().code.as_str().to_owned()),

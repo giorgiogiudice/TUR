@@ -26,9 +26,7 @@ pub use crate::cli_names::{
     OffersArgs, SubmitArgs, WaitArgs,
 };
 use crate::client::Client;
-use crate::config::{
-    Config, DEFAULT_MAX_STALE, NamesConfig, default_control, default_state_dir,
-};
+use crate::config::{Config, DEFAULT_MAX_STALE, NamesConfig, default_control, default_state_dir};
 use crate::control::{
     self, Call, DEFAULT_MESSAGES, DEFAULT_MINUTES, MAX_MINUTES, MAX_RETURNED_MESSAGES, Nothing,
 };

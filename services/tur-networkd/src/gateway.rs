@@ -484,9 +484,7 @@ fn subject_of(host: &str, port: u16) -> Result<Subject, Status> {
         return Err(Status::Misdirected);
     }
     let name = name.to_ascii_lowercase();
-    let subject = name
-        .strip_suffix(".localhost")
-        .ok_or(Status::Misdirected)?;
+    let subject = name.strip_suffix(".localhost").ok_or(Status::Misdirected)?;
     if let Ok(site) = subject.parse::<SiteId>() {
         return Ok(Subject::Site(site));
     }
@@ -1415,9 +1413,7 @@ mod tests {
         let scratch = Scratch::new("gateway-no-ledger");
         let (address, _tasks, _) = start(&scratch).await;
         let port = address.port();
-        let text = format!(
-            "GET / HTTP/1.1\r\nHost: mycompany.ai.localhost:{port}\r\n{CLOSE}\r\n"
-        );
+        let text = format!("GET / HTTP/1.1\r\nHost: mycompany.ai.localhost:{port}\r\n{CLOSE}\r\n");
         let answer = exchange(address, &text).await;
         assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
     }
