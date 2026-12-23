@@ -1890,6 +1890,12 @@ anyway, and the audit that exists is enough for what it claims.
 
 Each has options and a recommendation. Stage 1 needs answers to 1, 2, 3, 6 and 12.
 
+> **Answered by the owner on 23 December 2026: 1 (a), 2 (a), 3 (a), 6 (a) and
+> 12 (a). Accepted for stage 1; stages 2 to 4 remain proposed.** Random chunk keys
+> with a table stay the prepared retreat from 1 (a). Stage 1 is labelled an
+> experiment, and holds test data only until a cryptographer has read sections 5
+> and 6. The other questions are open.
+
 **1. Chunk keys: derived from content under the site's secret, or random?**
 (a) Derived, as designed: equal chunks are one blob without any table; no random
 numbers; an unpublished construction. (b) Random, with a table on the publisher's node

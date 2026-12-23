@@ -16,6 +16,10 @@ them with whole nodes on a simulated network, Clippy clean. That run was red for
 formatting only, which commit ede4121 repaired; the core's own checks have not been
 run again since. The daemon's run 51234066928 compiled this state.
 
+**Sealed sites (below) are written, and not yet compiled or run.** No run above
+covers them, or the changes they made to the rest. Until a run is named here, read
+every statement about them as an intention.
+
 ## What is implemented
 
 - The identity of a node (Ed25519), and signed statements.
@@ -35,6 +39,8 @@ run again since. The daemon's run 51234066928 compiled this state.
   many hosts have *answered* an audit within the last day, for example "3 asked,
   2 answered".
 - Site packages: a site in a directory, to carry on any medium.
+- Sealed sites: sites that their hosts keep and cannot read. **An experiment, for
+  test data only** (below).
 - The node that joins these, and offline commands for a person.
 
 ### Pairing
@@ -110,6 +116,7 @@ time, at the end of one window and the beginning of the next.
 | `tur/site/1` | latest, providers, announce, withdraw; record, unknown, providers |
 | `tur/host/1` | offer, challenge; accept, refuse, stored, proof, missing |
 | `tur/revoke/1` | signed revocation; acknowledgement, with whether it was applied |
+| `tur/key/1` | have, want; grant or none. The read keys of sealed sites |
 
 Nothing that speaks these has been released, so `waiting` was added to
 `tur/pair/1` without a new number. A joiner that does not know it ends the
@@ -181,6 +188,59 @@ with any update. To keep a version for certain, export it.
 Nobody can take public content back from a computer that has copied it. A node
 that is not honest, or never connected again, keeps what it has.
 
+### Sealed sites
+
+**An experiment, for test data only.** The construction is the project's own, and
+no cryptographer has read it yet. This is stage 1 of
+[the design](../../docs/architecture/tur-network-private-data.md), which was
+accepted in [ADR-0032](../../docs/adr/0032-tur-network-private-data.md).
+
+The files of a sealed site are cut, padded and encrypted before they are stored, and
+so are their names, the title and the list of them. A host fetches, counts, audits,
+withdraws and packs the site from lists of ciphertext. It needs no key and is given
+none.
+
+**A host still sees** the size of the site, roughly how many files there are and how
+large, when and how much it changes, when a new epoch began, and who fetches it.
+
+**Who gets a key.** Only the node that publishes a site gives its read key, over a
+connection and to a node that asks: to nodes of the same person with the ability
+`seal-keys`, which pairing never gives, and to the readers the person chose. A node
+asks only with `sealed_keys` on, and stores a key only if it fits the signed record.
+A key can also be printed and typed in.
+
+**Taking a reader away begins a new epoch with the next version.** The reader keeps
+everything it has fetched, and can read what did not change in later versions as well,
+because an unchanged file keeps its keys. A re-seal ends that, and stores and sends
+everything again. It takes nothing back that was read.
+
+- A site is sealed from its first version or never.
+- **Whoever loses every read key has lost the site**, though every byte of it may
+  still be on somebody's disk. There is no recovery in stage 1 but a printed key.
+- There is no key of a person, no key wrapped for a reader, and no lock for the files
+  with the keys. `sealed-keys.json` is as safe as the disk it is on.
+
+| Setting | Default | |
+|---|---|---|
+| `sealed_keys` | `false` | ask for read keys and keep them |
+| `hosting_sealed` | `own-nodes` | for whom sealed sites are hosted: `nobody`, `own-nodes` or `everyone-allowed` |
+
+The commands here show, print, export and import a sealed site. Creating, publishing
+and sharing one takes a running node.
+
+| Code | Meaning |
+|---|---|
+| `TUR-NETWORK-SEAL-001` | There is no read key for the version |
+| `TUR-NETWORK-SEAL-002` | A key does not fit the signed record, or was mistyped |
+| `TUR-NETWORK-SEAL-003` | A chunk or a head does not open: the fault of the publisher |
+| `TUR-NETWORK-SEAL-004` | A part of the site does not have the form it must have |
+| `TUR-NETWORK-SEAL-005` | A chunk has a length that the padding cannot give |
+| `TUR-NETWORK-SEAL-006` | Sealed and open versions are mixed, or an epoch went back |
+| `TUR-NETWORK-SEAL-007` | A node asked for a key it is not entitled to. It is not told why |
+| `TUR-NETWORK-SEAL-008` | A sealed site was offered, and is not hosted for that node |
+| `TUR-NETWORK-SEAL-009` | The gateway does not serve sealed sites. For the daemon; nothing here gives it |
+| `TUR-NETWORK-SEAL-010` | The file with the read keys cannot be used, or others can read it |
+
 ## What is not
 
 - **No transport here.** No program of this component contacts another
@@ -192,10 +252,10 @@ that is not honest, or never connected again, keeps what it has.
   site: they need a running node. `tur-networkd` has them.
 - No synchronisation or remote computing. The abilities `sync` and
   `compute-run` are reserved names.
-- Reserved for later, without a field or a format now: encrypted content,
-  serving a site to unknown nodes, erasure coding, files above 1 GiB, chunks cut
-  by content, any global system of names, and sites that run a program. Version
-  numbers in every format let them arrive.
+- Reserved for later, without a field or a format now: serving a site to unknown
+  nodes, erasure coding, files above 1 GiB, chunks cut by content, any global
+  system of names, and sites that run a program. Version numbers in every format
+  let them arrive.
 - Signed grants have a format and are not exchanged.
 - No key above the nodes of a person, which a stolen computer calls for.
 
@@ -248,6 +308,8 @@ every file in it with mode 0600.
 | `sites/<site>.key` | The secret key of a site of this person. Never replaced | yes |
 | `pins.json` | Which sites are kept, and why | no |
 | `replication.json` | Copies asked for, and what is known of each host | no |
+| `sealed-keys.json` | The read keys of sealed sites. Refused if group or others have any access | yes |
+| `sealed-sites.json` | The sealed sites published here, their epochs and their readers | private |
 | `daemon.lock` | Empty. Locked by whatever changes the state | no |
 | `blobs/` | The content, each piece named by its hash | no |
 
@@ -267,4 +329,9 @@ request changes it:
 - `tests/simulated_budgets.rs`: trusted nodes that ask for too much;
 - `tests/simulated_sites.rs`: publishing, fetching, copies and lying nodes on
   the same network;
+- `tests/simulated_sealed.rs`: sealed sites there: hosts without a key, who is
+  given one, and epochs;
+- `tests/vectors/`: a reference of the sealing in Python, written from the design and
+  not from the Rust code, and the bytes it gives. `src/seal.rs` and `src/sealed.rs`
+  have to give the same;
 - `tests/trust_schema.rs`: the trust list against its schema.

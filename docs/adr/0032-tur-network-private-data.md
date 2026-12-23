@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # ADR-0032: TUR Network private data — sealed sites that hosts keep and cannot read, and a person's key above their nodes
 
-- **Status:** Proposed
+- **Status:** Accepted for stage 1 (23 December 2026); stages 2 to 4 remain proposed
 - **Date:** 2026-12-23
 - **Specification sections:** none describes storage between computers; §12.1
   (host security), §29.3 (error code registry); `AGENTS.md` (an ADR for anything
@@ -179,6 +179,18 @@ whole computer with a TPM, and any post-quantum mechanism.
 The twelve questions in
 [tur-network-private-data.md](../architecture/tur-network-private-data.md),
 section 19, stay with the owner. Stage 1 needs answers to five of them.
+
+**The owner's answers of 23 December 2026**, which accept stage 1:
+
+| Question | Answer |
+|---|---|
+| 1. Chunk keys | (a) derived, as designed; random keys with a table stay the prepared retreat |
+| 2. Padding | (a) as designed |
+| 3. Stage 1 without the person's key | (a) yes, labelled an experiment |
+| 6. Hosting sealed sites | (a) own nodes by default, others by choice |
+| 12. Review from outside | (a) a cryptographer reads sections 5 and 6 before real data; test data only until then |
+
+The other seven questions are open, and stages 2 to 4 remain proposed.
 
 ## Consequences
 
