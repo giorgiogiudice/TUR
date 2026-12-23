@@ -14,12 +14,10 @@ are the places to begin. The daemon [`tur-networkd`](../tur-networkd) carries
 the ledger over QUIC, so far on single machines only.
 
 Status: an experiment, not in the image. No ledger exists outside the tests.
-**Proven by** `exp-network` run 51253287492 at commit fef50d1: Clippy clean, lockfile
-as committed, 233 tests passed: 174 unit, 11 of the command line, 16 of the agreement,
-15 of the demonstration, 17 of names. The run is red for formatting only; commit
-545dcf1 is that patch, and the tests have not run again on it. All witnesses there are
-simulated, in one process. The last run that is green as committed is 51245346235 at
-12aedd4, with 222 tests, before a witness with a new store was silent. Whole daemons
+**Proven by** `exp-network` run 51267422379 at commit 545dcf1: green as committed
+(Clippy, formatting, lockfile), 233 tests: 174 unit, 11 of the command line, 16 of the agreement,
+15 of the demonstration, 17 of names. All witnesses there are
+simulated, in one process. Whole daemons
 carry the ledger in runs 51255306781 (in one process, on loopback) and 51265837835
 (separate processes behind simulated routers, with this program signing); see
 [the daemon's README](../tur-networkd/README.md#names).
