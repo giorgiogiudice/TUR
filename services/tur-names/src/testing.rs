@@ -127,12 +127,34 @@ pub(crate) fn genesis(witnesses: u8) -> Arc<Genesis> {
     Arc::new(Genesis::create(body).expect("a genesis document"))
 }
 
+/// The last moment of an operation in the tests: of an announcement such that
+/// it is valid from the beginning to the end of the first day, of everything
+/// else for ever.
+fn last_moment(action: &Action) -> u64 {
+    match action {
+        Action::RegisterCommit { .. } => DAY_MS + 3_600_000,
+        _ => FOR_EVER,
+    }
+}
+
 /// Signs an operation for the state a name has now. An announcement states no
 /// name, and an answer to an offer no version.
 pub(crate) fn sign(
     state: &State,
     subject: &str,
     action: Action,
+    signers: &[&OwnerSecret],
+) -> SignedOperation {
+    let last = last_moment(&action);
+    sign_until(state, subject, action, last, signers)
+}
+
+/// As [`sign`], with a last moment.
+pub(crate) fn sign_until(
+    state: &State,
+    subject: &str,
+    action: Action,
+    valid_until: u64,
     signers: &[&OwnerSecret],
 ) -> SignedOperation {
     let subject = match &action {
@@ -152,7 +174,7 @@ pub(crate) fn sign(
         name: subject,
         epoch,
         version,
-        valid_until: FOR_EVER,
+        valid_until,
         action,
     };
     SignedOperation::sign(&operation, signers).expect("signed")

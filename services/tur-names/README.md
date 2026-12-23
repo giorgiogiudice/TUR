@@ -147,7 +147,10 @@ it is final and could take the name first. `register-commit` records a hash of
 the ledger, name, owner and a random salt. `register` shows them, and counts
 only if that hash has been on the ledger for the shortest time of the genesis
 document (one minute by default) and not longer than the longest (one day).
-Whoever sees the name then has no hash that is old enough. **Send `register`
+Whoever sees the name then has no hash that is old enough. An announcement may
+be valid for at most the longest time and one hour after its block; the ledger
+remembers it until then and takes it once, so nobody can use up the daily limit
+of somebody else by sending it again. **Send `register`
 only when the announcement is final.** The shortest time should be many epochs.
 
 **A transfer** takes two steps as well. Until the recipient accepts, the owner

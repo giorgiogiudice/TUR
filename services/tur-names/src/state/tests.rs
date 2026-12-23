@@ -4,7 +4,7 @@ use super::*;
 use crate::op::{Pin, Recovery, SignedOperation};
 use crate::owner::OwnerSecret;
 use crate::testing::{
-    DAY_MS as DAY, SALT, announce, genesis, name, owner, register, shows, signed, site,
+    DAY_MS as DAY, SALT, announce, genesis, name, owner, register, shows, sign_until, signed, site,
 };
 use tur_network::ContentId;
 
@@ -100,7 +100,8 @@ fn single(number: u8) -> OwnerSpec {
 
 /// A state with these records and nothing else.
 fn restore(records: Vec<NameRecord>) -> Result<State, NamesError> {
-    State::restore(&genesis(4), records, Vec::new(), Vec::new(), Vec::new())
+    let (removed, counts, committed, spent) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    State::restore(&genesis(4), records, removed, counts, committed, spent)
 }
 
 fn target(number: u8) -> Action {
@@ -860,7 +861,8 @@ fn the_hash_depends_on_the_content_and_on_nothing_else() {
     let records: Vec<NameRecord> = state.records().cloned().collect();
     let counts: Vec<Registrations> = state.registrations().copied().collect();
     let committed: Vec<Committed> = state.committed().copied().collect();
-    assert_eq!(committed.len(), 1);
+    let spent: Vec<Spent> = state.spent().copied().collect();
+    assert_eq!((committed.len(), spent.len()), (1, 3));
     let again = |records: Vec<NameRecord>, removed: Vec<NameRecord>| {
         State::restore(
             &genesis(4),
@@ -868,6 +870,7 @@ fn the_hash_depends_on_the_content_and_on_nothing_else() {
             removed,
             counts.clone(),
             committed.clone(),
+            spent.clone(),
         )
         .expect("restored")
     };
@@ -893,19 +896,29 @@ fn the_hash_depends_on_the_content_and_on_nothing_else() {
     // A removed name is not the same as one that exists.
     let other = again(Vec::new(), records.clone());
     assert_ne!(other.hash(), state.hash());
-    // Neither the counts nor the commitments can be left out.
-    let other = State::restore(
-        &genesis(4),
-        records.clone(),
-        Vec::new(),
-        Vec::new(),
-        committed.clone(),
-    )
-    .expect("restored");
-    assert_ne!(other.hash(), state.hash());
-    let other = State::restore(&genesis(4), records, Vec::new(), counts.clone(), Vec::new())
+    // Neither the counts nor the commitments nor their operations can be left
+    // out.
+    for missing in 0..3 {
+        let mut counts = counts.clone();
+        let mut committed = committed.clone();
+        let mut spent = spent.clone();
+        match missing {
+            0 => counts.clear(),
+            1 => committed.clear(),
+            _ => spent.clear(),
+        }
+        let removed = Vec::new();
+        let other = State::restore(
+            &genesis(4),
+            records.clone(),
+            removed,
+            counts,
+            committed,
+            spent,
+        )
         .expect("restored");
-    assert_ne!(other.hash(), state.hash());
+        assert_ne!(other.hash(), state.hash(), "{missing}");
+    }
 }
 
 #[test]
@@ -955,10 +968,8 @@ fn a_name_is_announced_long_enough_before() {
     assert_eq!(code, NamesCode::CommitmentTooYoung);
     assert!(code.may_pass());
     // To repeat it, whoever does it, does not make it younger.
-    for number in [1, 2] {
-        let code = ledger.refused("", action.clone(), &[&owner(number)]);
-        assert_eq!(code, NamesCode::CommitmentExists);
-    }
+    let code = ledger.refused("", action.clone(), &[&owner(2)]);
+    assert_eq!(code, NamesCode::CommitmentExists);
     ledger.at = 6000;
     ledger.ok(NAME, register(1), &[&owner(1)]);
     // It is used up.
@@ -978,7 +989,9 @@ fn an_announcement_gets_too_old() {
     let error = ledger.apply(&registration).expect_err("a day and more");
     assert_eq!(error.code, NamesCode::CommitmentMissing);
     // It can be made again, and the old one is gone.
-    ledger.ok("", action, &[&owner(1)]);
+    let again = sign_until(&ledger.state, "", action, 2 * DAY, &[&owner(1)]);
+    let again = again.verify().expect("good signatures");
+    ledger.apply(&again).expect("a new announcement");
     assert_eq!(ledger.state.committed().count(), 1);
     ledger.at += 1000;
     ledger.apply(&registration).expect("announced again");
@@ -1195,4 +1208,43 @@ fn a_well_formed_registration_of_a_taken_name_is_told_so() {
         .expect("signed");
     let error = ledger.apply(&second).expect_err("malformed");
     assert_eq!(error.code, NamesCode::OpMalformed);
+}
+
+#[test]
+fn an_announcement_is_not_recorded_twice() {
+    let mut ledger = Ledger::new();
+    ledger.at = 5000;
+    let action = announce(&ledger.state, NAME, 1);
+    let first = signed(&ledger.state, "", action, &[&owner(1)]);
+    let last = first.operation().valid_until;
+    ledger.apply(&first).expect("announced");
+    // Neither while it waits, nor after its use, nor when it is too old to
+    // count: whoever sends it again does not use up the limit of its signer.
+    let code = ledger.apply(&first).expect_err("it waits").code;
+    assert_eq!(code, NamesCode::CommitmentUsed);
+    assert!(!code.may_pass());
+    ledger.at = 6000;
+    ledger.ok(NAME, register(1), &[&owner(1)]);
+    let code = ledger.apply(&first).expect_err("it is used").code;
+    assert_eq!(code, NamesCode::CommitmentUsed);
+    ledger.at = last;
+    let code = ledger.apply(&first).expect_err("the last moment").code;
+    assert_eq!(code, NamesCode::CommitmentUsed);
+    ledger.at = last + 1;
+    let code = ledger.apply(&first).expect_err("out of time").code;
+    assert_eq!(code, NamesCode::OpExpired);
+    // So it is forgotten with the next announcement.
+    assert_eq!(ledger.state.spent().count(), 1);
+    let other = announce(&ledger.state, "other.tur", 2);
+    let other = sign_until(&ledger.state, "", other, 3 * DAY, &[&owner(2)]);
+    let other = other.verify().expect("good signatures");
+    // That is more than a day and an hour away.
+    let code = ledger.apply(&other).expect_err("for too long").code;
+    assert_eq!(code, NamesCode::CommitmentLasting);
+    assert!(code.may_pass());
+    ledger.at = 3 * DAY - DAY - COMMIT_MARGIN_MS;
+    ledger.apply(&other).expect("near enough");
+    let kept: Vec<OpId> = ledger.state.spent().map(|one| one.operation).collect();
+    assert_eq!(kept, [other.id()]);
+    assert_eq!(ledger.state.spent_at(&first.id()), None);
 }

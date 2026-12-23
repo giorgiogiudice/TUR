@@ -433,7 +433,8 @@ impl Follower {
             // The commitment may be there by another operation. That is as
             // good, because the first one counts.
             (None, Change::RegisterCommit { commitment }) => {
-                state.commitment(commitment).map(|one| one.height)
+                let by_itself = state.spent_at(&operation.id());
+                by_itself.or_else(|| state.commitment(commitment).map(|one| one.height))
             }
             (None, _) => None,
         };

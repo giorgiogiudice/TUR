@@ -57,6 +57,10 @@ string_enum! {
         CommitmentTooYoung => "TUR-NAMES-NAME-006",
         /// The commitment is recorded already.
         CommitmentExists => "TUR-NAMES-NAME-007",
+        /// The announcement was recorded before.
+        CommitmentUsed => "TUR-NAMES-NAME-008",
+        /// The announcement is valid for too long.
+        CommitmentLasting => "TUR-NAMES-NAME-009",
         /// Something is not a signed operation.
         OpMalformed => "TUR-NAMES-OP-001",
         /// The operation is for another ledger.
@@ -281,6 +285,31 @@ impl NamesCode {
                 technical_explanation: "The first record of a commitment stays. It counts for the \
                                         owner it was made for, whoever sent it.",
                 recovery_action: "Register the name when the time is over.",
+            },
+            NamesCode::CommitmentUsed => CodeEntry {
+                code: self,
+                title: "Announcement was recorded before",
+                severity: Severity::Notice,
+                detection: "A commitment operation is one that the ledger applied before, and its \
+                            time is not over yet.",
+                user_message: "This announcement was recorded before and is not recorded again.",
+                technical_explanation: "The ledger remembers every commitment operation until its \
+                                        last valid moment. Otherwise anybody could send it again \
+                                        after its use, and it would count against the daily limit \
+                                        of whoever signed it.",
+                recovery_action: "Make a new announcement, with a new random part, to register \
+                                  another name.",
+            },
+            NamesCode::CommitmentLasting => CodeEntry {
+                code: self,
+                title: "Announcement is valid for too long",
+                severity: Severity::Error,
+                detection: "A commitment operation is valid for longer than the longest age of a \
+                            commitment and one hour after the block.",
+                user_message: "This announcement is valid for too long.",
+                technical_explanation: "The ledger has to remember a commitment operation until \
+                                        its last valid moment, so that moment has to be near.",
+                recovery_action: "Sign the announcement again with an earlier last moment.",
             },
             NamesCode::OpMalformed => CodeEntry {
                 code: self,
@@ -939,6 +968,7 @@ impl NamesCode {
             self,
             NamesCode::NameUnknown
                 | NamesCode::OpAhead
+                | NamesCode::CommitmentLasting
                 | NamesCode::CommitmentMissing
                 | NamesCode::CommitmentTooYoung
                 | NamesCode::RegistrationLimit

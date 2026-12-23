@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use support::{DAY_MS, Network, node, owner, shows, single, site};
@@ -244,10 +245,15 @@ fn a_name_is_announced_and_registered_with_two_files() {
         scratch.operation("announce.json"),
         scratch.operation("register.json"),
     );
-    assert!(apply(&mut state, &second, 100_000).is_err());
-    apply(&mut state, &first, 100_000).expect("announced");
-    assert!(apply(&mut state, &second, 159_999).is_err());
-    apply(&mut state, &second, 160_000).expect("registered");
+    // The program took the time of this computer.
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970");
+    let now = since.as_secs() * 1000 + 1000;
+    assert!(apply(&mut state, &second, now).is_err());
+    apply(&mut state, &first, now).expect("announced");
+    assert!(apply(&mut state, &second, now + 59_999).is_err());
+    apply(&mut state, &second, now + 60_000).expect("registered");
     let record = state.record(&support::name("mine.tur.alt")).expect("there");
     assert_eq!(record.owner, single(1));
     assert_eq!(

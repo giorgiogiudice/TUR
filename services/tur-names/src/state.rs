@@ -46,6 +46,11 @@
 //! first one stays, so nobody can make it young again by repeating it. The
 //! daily limit of a key counts its commitments.
 //!
+//! An applied commitment operation is remembered until its last valid moment
+//! and refused until then, so nobody can use up the limit of somebody else by
+//! sending it again. That moment is at most the longest age of a commitment and
+//! [`COMMIT_MARGIN_MS`] after the block, which bounds what is remembered.
+//!
 //! # A pending transfer
 //!
 //! While a name is offered, everything is refused but the answer of the
@@ -77,7 +82,9 @@
 //! keys that announced something on the last day with an announcement, and for
 //! each, in the order of the keys, the key, the day and the count; the number
 //! of commitments, and for each, in the order of their bytes, the commitment,
-//! the operation, the time and the height.
+//! the operation, the time and the height; the number of remembered commitment
+//! operations, and for each, in the order of their identifiers, the
+//! identifier, the last valid moment and the height.
 
 use std::collections::BTreeMap;
 use std::mem;
@@ -100,6 +107,10 @@ pub const MAX_ADMINS: usize = 16;
 
 /// One day of the ledger, in milliseconds.
 pub const DAY_MS: u64 = 86_400_000;
+
+/// How long after the longest age of a commitment its operation can still be
+/// valid, in milliseconds. It allows for clocks that differ.
+pub const COMMIT_MARGIN_MS: u64 = 3_600_000;
 
 /// What the genesis document says about names.
 #[derive(Debug, PartialEq, Eq)]
@@ -152,6 +163,19 @@ pub struct Committed {
     pub height: u64,
 }
 
+/// A commitment operation that was applied. It is remembered until its last
+/// valid moment, so that it counts once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spent {
+    /// The operation.
+    pub operation: OpId,
+    /// Its last valid moment, in Unix milliseconds.
+    pub valid_until: u64,
+    /// The height of its block.
+    pub height: u64,
+}
+
 /// What an operation did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
@@ -184,6 +208,7 @@ pub struct State {
     removed: BTreeMap<NameId, Arc<Kept>>,
     registrations: BTreeMap<OwnerKey, Registrations>,
     committed: BTreeMap<Commitment, Committed>,
+    spent: BTreeMap<OpId, Spent>,
 }
 
 /// The changes of one operation, computed before any of them is made.
@@ -346,12 +371,13 @@ impl State {
             removed: BTreeMap::new(),
             registrations: BTreeMap::new(),
             committed: BTreeMap::new(),
+            spent: BTreeMap::new(),
         }
     }
 
     /// The state with these records, as [`State::records`],
-    /// [`State::removed`], [`State::registrations`] and [`State::committed`]
-    /// gave them.
+    /// [`State::removed`], [`State::registrations`], [`State::committed`] and
+    /// [`State::spent`] gave them.
     ///
     /// # Errors
     ///
@@ -364,6 +390,7 @@ impl State {
         removed: Vec<NameRecord>,
         registrations: Vec<Registrations>,
         committed: Vec<Committed>,
+        spent: Vec<Spent>,
     ) -> Result<State, NamesError> {
         let mut state = State::new(genesis);
         for (list, map) in [(records, &mut state.records), (removed, &mut state.removed)] {
@@ -394,6 +421,11 @@ impl State {
         for one in committed {
             if state.committed.insert(one.commitment, one).is_some() {
                 return refuse(NamesCode::StateInvalid, "a commitment is there twice");
+            }
+        }
+        for one in spent {
+            if state.spent.insert(one.operation, one).is_some() {
+                return refuse(NamesCode::StateInvalid, "an operation is there twice");
             }
         }
         Ok(state)
@@ -458,6 +490,18 @@ impl State {
         self.committed.get(commitment)
     }
 
+    /// The commitment operations that were applied and could still be valid,
+    /// in the order of their identifiers.
+    pub fn spent(&self) -> impl Iterator<Item = &Spent> {
+        self.spent.values()
+    }
+
+    /// The height of the block that applied a commitment operation, for as
+    /// long as it is remembered.
+    pub fn spent_at(&self, operation: &OpId) -> Option<u64> {
+        self.spent.get(operation).map(|one| one.height)
+    }
+
     /// The hash of the whole state. The documentation of this module defines
     /// it.
     pub fn hash(&self) -> StateHash {
@@ -481,6 +525,12 @@ impl State {
             hasher.fixed(commitment.as_bytes());
             hasher.fixed(one.operation.as_bytes());
             hasher.number(one.at);
+            hasher.number(one.height);
+        }
+        hasher.length(self.spent.len());
+        for (operation, one) in &self.spent {
+            hasher.fixed(operation.as_bytes());
+            hasher.number(one.valid_until);
             hasher.number(one.height);
         }
         StateHash::from_bytes(hasher.finish())
@@ -545,6 +595,15 @@ impl State {
                     commitment,
                     operation: operation.id(),
                     at,
+                    height,
+                },
+            );
+            self.spent.retain(|_, one| at <= one.valid_until);
+            self.spent.insert(
+                operation.id(),
+                Spent {
+                    operation: operation.id(),
+                    valid_until: operation.operation().valid_until,
                     height,
                 },
             );
@@ -933,6 +992,19 @@ impl State {
             return refuse(
                 NamesCode::OpMalformed,
                 "an announcement is for epoch 0 and version 0",
+            );
+        }
+        if let Some(known) = self.spent.get(&step.operation) {
+            return refuse(
+                NamesCode::CommitmentUsed,
+                format!("recorded in block {}", known.height),
+            );
+        }
+        let longest = self.rules.max_commit_age_ms.saturating_add(COMMIT_MARGIN_MS);
+        if operation.valid_until > step.at.saturating_add(longest) {
+            return refuse(
+                NamesCode::CommitmentLasting,
+                format!("until {}, and it is {}", operation.valid_until, step.at),
             );
         }
         if let Some(known) = self.committed.get(&commitment)

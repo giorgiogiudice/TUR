@@ -963,6 +963,8 @@ struct Place {
     ledger: LedgerId,
     epoch: u64,
     version: u64,
+    /// How long an announcement counts on this ledger.
+    longest_commit_ms: u64,
     snapshot: Option<ReadSnapshot>,
 }
 
@@ -1027,6 +1029,7 @@ fn place(common: &Common, bound: Bound) -> Result<Place, Failure> {
             ledger: snapshot.state.ledger(),
             epoch,
             version,
+            longest_commit_ms: snapshot.genesis.body().max_commit_age_ms,
             snapshot: Some(snapshot),
         });
     }
@@ -1035,7 +1038,7 @@ fn place(common: &Common, bound: Bound) -> Result<Place, Failure> {
             "either --state or --genesis is needed".to_owned(),
         ));
     };
-    let ledger = Genesis::parse(&read_text(path)?)?.ledger();
+    let genesis = Genesis::parse(&read_text(path)?)?;
     let (epoch, version) = match (bound, common.epoch, common.record_version) {
         (Bound::New, _, _) => (0, 0),
         (Bound::Epoch, Some(epoch), _) => (epoch, 0),
@@ -1053,9 +1056,10 @@ fn place(common: &Common, bound: Bound) -> Result<Place, Failure> {
     };
     Ok(Place {
         name,
-        ledger,
+        ledger: genesis.ledger(),
         epoch,
         version,
+        longest_commit_ms: genesis.body().max_commit_age_ms,
         snapshot: None,
     })
 }
@@ -1067,9 +1071,14 @@ fn build(
     json: bool,
     out: &mut dyn Write,
 ) -> Result<(), Failure> {
-    let valid_until = match common.valid_until {
-        Some(time) => time,
-        None => in_hours(24)?,
+    let valid_until = match (common.valid_until, &action) {
+        (Some(time), _) => time,
+        // The ledger takes no announcement that is valid for much longer than
+        // it counts.
+        (None, Action::RegisterCommit { .. }) => {
+            now_ms()?.saturating_add(place.longest_commit_ms.min(24 * HOUR_MS))
+        }
+        (None, _) => in_hours(24)?,
     };
     let name = match &action {
         // It would be pointless to hide the name and state it as well.

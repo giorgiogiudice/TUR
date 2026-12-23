@@ -665,7 +665,8 @@ impl Network {
         if content.ops.is_empty() {
             let secret = owner(250);
             let action = noted((content.epoch % 251) as u8);
-            let operation = sign(&state, "", action, u64::MAX, &[&secret]);
+            let last = self.now_ms + DAY_MS;
+            let operation = sign(&state, "", action, last, &[&secret]);
             let verified = operation.verify().ok()?;
             let at = self.genesis.time_of(content.epoch);
             state.apply(&verified, at, content.height).ok()?;
@@ -687,7 +688,8 @@ impl Network {
         let now = self.genesis.epoch_at(self.now_ms);
         let epoch = (now..now + 200).find(|&epoch| self.genesis.leader(epoch) == from)?;
         let secret = owner(251);
-        let operation = sign(&state, "", noted(251), u64::MAX, &[&secret]);
+        let last = self.now_ms + DAY_MS;
+        let operation = sign(&state, "", noted(251), last, &[&secret]);
         let verified = operation.verify().ok()?;
         state
             .apply(&verified, self.genesis.time_of(epoch), height)
