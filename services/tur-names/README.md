@@ -11,7 +11,7 @@ This component is a library, `tur_names`, and a command-line program,
 threads and no clock: time and messages are passed in, and what to do comes
 out. `src/state.rs` (the rules for names) and `src/witness.rs` (the agreement)
 are the places to begin. The daemon [`tur-networkd`](../tur-networkd) carries
-the ledger between computers.
+the ledger over QUIC, so far on loopback only.
 
 Status: an experiment, not in the image. No ledger exists outside the tests.
 **Proven by** `exp-network` run 51245346235 at commit 12aedd4: green as committed
