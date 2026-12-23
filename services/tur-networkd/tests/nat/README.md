@@ -58,8 +58,9 @@ run. Run 51227722689 (commit `6309266`) had that harness and was green: every
 phase of that time ran, and every assertion held.
 
 **Since then the harness has changed again**: pairing has the step in which a
-person compares the digits, and P2b and P9 are new. No run has shown yet that
-these parts work.
+person compares the digits, and P2b and P9 are new. Run 51234890429 (commit
+`f56ae4f`) had this harness and was green: every phase ran, P2b and P9
+included, and every assertion held.
 
 ## Run it
 

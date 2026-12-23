@@ -55,7 +55,7 @@ async fn read_all(node: &TestNode, site: SiteId, files: &[(&str, Vec<u8>)]) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_site_is_published_fetched_and_read_in_a_browser() {
+async fn a_site_is_published_fetched_and_read_through_the_gateway() {
     let a = TestNode::started(1).await;
     let b = TestNode::with_gateway(2).await;
     pair(&a, &b).await;

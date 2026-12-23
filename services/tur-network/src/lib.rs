@@ -9,9 +9,10 @@
 //! This crate contains no sockets, no threads, no clock and no randomness of
 //! its own. Time and random bytes are passed in, so everything in the library
 //! is deterministic; the only files it touches are those of its state
-//! directory, site packages and stored blobs. A transport, which does not exist yet, will turn what
-//! happens on the network into [`node::Event`]s and carry out the
-//! [`node::Action`]s it is given back.
+//! directory, site packages and stored blobs. A transport turns what happens
+//! on the network into [`node::Event`]s and carries out the [`node::Action`]s
+//! it is given back; the one that exists is the daemon in
+//! `services/tur-networkd`.
 //!
 //! * [`encoding`]: hexadecimal and base32, with strict decoders.
 //! * [`identity`]: node identifiers, the secret key and its file.
