@@ -27,6 +27,7 @@ use tur_network::exchange::{BlobReply, HostReply, HostRequest};
 use tur_network::message::Message;
 use tur_network::pairing::{PairSecret, Ticket};
 use tur_network::record::{Ability, AddrHint};
+use tur_network::settings::Settings;
 use tur_network::trust::{Role, TrustEntry};
 use tur_network::wire::{OpenReply, Protocol, decode_body, encode_body};
 use tur_network::{
@@ -217,6 +218,16 @@ impl Network {
             host.notices,
         );
         self.run();
+    }
+
+    /// Changes the settings of a node, for which it is started again.
+    pub fn configure(&mut self, id: NodeId, change: impl FnOnce(&mut Settings)) {
+        let host = self.hosts.get_mut(&id).expect("a node");
+        let mut settings = host.node.state().settings.clone();
+        change(&mut settings);
+        let text = settings.to_json().expect("written");
+        host.disk.insert(StateFile::Settings, text);
+        self.restart(id);
     }
 
     fn host(&self, id: NodeId) -> &Host {

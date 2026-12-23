@@ -89,6 +89,14 @@ string_enum! {
         RevocationRefused => "TUR-NETWORK-PEER-009",
         /// A revocation is older than the pairing.
         RevocationOld => "TUR-NETWORK-PEER-010",
+        /// A trusted node sends too many messages.
+        MessagesOverBudget => "TUR-NETWORK-PEER-011",
+        /// A trusted node opens too many streams.
+        StreamsOverBudget => "TUR-NETWORK-PEER-012",
+        /// A trusted node fetches too much.
+        BlobsOverBudget => "TUR-NETWORK-PEER-013",
+        /// A trusted node asks too much about sites.
+        QuestionsOverBudget => "TUR-NETWORK-PEER-014",
         /// No invitation is open.
         InvitationNone => "TUR-NETWORK-PAIR-001",
         /// The invitation has expired.
@@ -526,6 +534,65 @@ impl NetworkCode {
                                         revocation, the last one dealt with from the same issuer, \
                                         and the time of the pairing.",
                 recovery_action: "If the computer is not to be trusted, revoke it here.",
+            },
+            NetworkCode::MessagesOverBudget => CodeEntry {
+                code: self,
+                title: "Too many messages from a node",
+                severity: Severity::Warning,
+                detection: "A trusted node sent more messages in a minute than \
+                            peer_messages_per_minute allows. Reported once a minute.",
+                user_message: "A computer you trust sends too many messages. Those above the limit \
+                               are not delivered for now.",
+                technical_explanation: "A message above the limit is neither delivered nor \
+                                        acknowledged, so an honest node sends it again later and \
+                                        nothing is lost. Computers of your own have ten times the \
+                                        limit.",
+                recovery_action: "If the computer is meant to send this much, raise \
+                                  peer_messages_per_minute. If not, ask its owner, or revoke it.",
+            },
+            NetworkCode::StreamsOverBudget => CodeEntry {
+                code: self,
+                title: "Too many streams from a node",
+                severity: Severity::Warning,
+                detection: "A trusted node opened a stream of a protocol while \
+                            peer_streams_per_protocol of them were open. Reported once a minute.",
+                user_message: "A computer you trust opens too many connections at once. The new \
+                               ones were refused.",
+                technical_explanation: "A node of TUR Network needs one stream for each protocol, \
+                                        and for a short time two. Computers of your own have ten \
+                                        times the limit.",
+                recovery_action: "If this goes on, ask the owner of the computer to update or \
+                                  check it, or revoke it.",
+            },
+            NetworkCode::BlobsOverBudget => CodeEntry {
+                code: self,
+                title: "A node fetches too much",
+                severity: Severity::Notice,
+                detection: "A trusted node asked for more bytes in an hour than \
+                            peer_blob_bytes_per_hour allows. Reported once an hour.",
+                user_message: "A computer you trust has fetched as much from here as it may in one \
+                               hour. It gets more later.",
+                technical_explanation: "The node is told that the blob is missing, as for any \
+                                        other refusal. An honest node asks other nodes, and this \
+                                        one again later. Computers of your own have ten times the \
+                                        limit.",
+                recovery_action: "If the computer is meant to fetch this much, raise \
+                                  peer_blob_bytes_per_hour.",
+            },
+            NetworkCode::QuestionsOverBudget => CodeEntry {
+                code: self,
+                title: "Too many questions from a node",
+                severity: Severity::Warning,
+                detection: "A trusted node sent more requests about sites and hosting in a minute \
+                            than peer_site_questions_per_minute allows. Reported once a minute.",
+                user_message: "A computer you trust asks too many questions about sites. It was \
+                               cut short for a moment.",
+                technical_explanation: "The stream is closed, and an honest node opens it again \
+                                        after a while. Requests of hosting count as well. \
+                                        Computers of your own have ten times the limit.",
+                recovery_action: "If the computer follows very many sites, raise \
+                                  peer_site_questions_per_minute. If not, ask its owner, or revoke \
+                                  it.",
             },
             NetworkCode::InvitationNone => CodeEntry {
                 code: self,

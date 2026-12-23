@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{Action, Node, Notice, StateFile, send};
 use crate::blobstore::{BlobStore, Pin, PinReason, Walk, collect_garbage_except};
+use crate::budget::Budget;
 use crate::codes::{NetworkCode, NetworkError};
 use crate::content::{ContentId, MAX_BLOB};
 use crate::encoding::{hex_decode_array, hex_encode};
@@ -50,7 +51,9 @@ const BLOB_PATIENCE_MS: u64 = 60 * 1000;
 const SEARCH_PATIENCE_MS: u64 = 10 * 60 * 1000;
 
 /// After this time without a new blob a download is given up, in milliseconds.
-const FETCH_PATIENCE_MS: u64 = 60 * 60 * 1000;
+/// It is much longer than the hour after which a node that has served all it
+/// may serve to this one goes on ([`Budget::BlobBytes`]).
+const FETCH_PATIENCE_MS: u64 = 3 * 60 * 60 * 1000;
 
 /// Why a site is being fetched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1227,6 +1230,7 @@ impl Node {
         now_ms: u64,
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
+        self.count_question(&peer, now_ms)?;
         let request: SiteRequest = decode_body(body)?;
         let may_ask = self
             .state
@@ -1269,6 +1273,18 @@ impl Node {
             }
         }
         Ok(())
+    }
+
+    /// Counts a request about sites or hosting. One too many ends the stream.
+    fn count_question(&mut self, peer: &NodeId, now_ms: u64) -> Result<(), NetworkError> {
+        if self.spend(peer, Budget::SiteQuestions, 1, now_ms) {
+            Ok(())
+        } else {
+            Err(NetworkError::new(
+                NetworkCode::QuestionsOverBudget,
+                format!("node {peer} asks too much about sites"),
+            ))
+        }
     }
 
     /// Who has the newest version, as far as the asking node may know: this
@@ -1364,6 +1380,11 @@ impl Node {
             if line.audit.as_ref().is_some_and(|audit| audit.blob == id) {
                 allowed = false;
             }
+        }
+        let size = self.store.size_of(&id).unwrap_or(0);
+        if allowed && !self.spend(&peer, Budget::BlobBytes, size, now_ms) {
+            allowed = false;
+            self.report_refusal(peer, NetworkCode::BlobsOverBudget, now_ms, out);
         }
         let blob = if allowed {
             self.reachable_blob(&id, None, out)
@@ -1479,6 +1500,7 @@ impl Node {
         now_ms: u64,
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
+        self.count_question(&peer, now_ms)?;
         match decode_body::<HostRequest>(body)? {
             HostRequest::Offer { record, bytes } => {
                 self.offer(stream, peer, &record, bytes, now_ms, out)?;

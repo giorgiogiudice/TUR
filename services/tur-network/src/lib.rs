@@ -23,6 +23,7 @@
 //! * [`wire`]: frames, protocol names and the opening exchange.
 //! * [`admission`]: who may open which protocol, and how often strangers may
 //!   try to pair.
+//! * [`budget`]: how much a trusted node may ask of this one.
 //! * [`message`]: messages, the outbox and the inbox.
 //! * [`backoff`]: waiting between attempts, and the state of one connection.
 //! * [`content`]: content by its hash, chunks and manifests.
@@ -102,6 +103,7 @@ macro_rules! string_enum {
 pub mod admission;
 pub mod backoff;
 pub mod blobstore;
+pub mod budget;
 pub mod cli;
 pub mod codes;
 pub mod content;

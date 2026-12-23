@@ -63,6 +63,13 @@
 //! and every other protocol is refused to it. [`crate::pairing`] says how it
 //! ends.
 //!
+//! # Trusted nodes have limits as well
+//!
+//! What a trusted node asks for is counted ([`crate::budget`]). A message
+//! above the limit is not acknowledged and comes again later, a stream is
+//! refused, a blob is said to be missing, and a stream with questions about
+//! sites is closed. The person is told once in each window.
+//!
 //! # While participation is switched off
 //!
 //! The node makes no connection and sends nothing. A connection or stream it
@@ -83,6 +90,7 @@ use serde::Serialize;
 use crate::admission::{Admission, RateLimiter, decide};
 use crate::backoff::{Backoff, LinkState, PathKind, PeerLink};
 use crate::blobstore::{BlobStore, Pins};
+use crate::budget::{Budget, Budgets, OWN_NODE_FACTOR};
 use crate::codes::{NetworkCode, NetworkError};
 use crate::content::ContentId;
 use crate::envelope::Envelope;
@@ -705,6 +713,7 @@ pub struct Node {
     opening: BTreeMap<u64, (NodeId, Protocol)>,
     next_token: u64,
     limiter: RateLimiter,
+    budgets: Budgets,
     own_hints: Option<Vec<AddrHint>>,
     own_record: Option<(AddressRecord, Envelope)>,
     jitter: u64,
@@ -733,6 +742,7 @@ impl Node {
             opening: BTreeMap::new(),
             next_token: 0,
             limiter: RateLimiter::default(),
+            budgets: Budgets::default(),
             own_hints: None,
             own_record: None,
             jitter: 0,
@@ -1055,6 +1065,7 @@ impl Node {
         self.end_pending(peer, NetworkCode::PeerRevoked, out);
         self.close_peer(peer, now_ms, out);
         self.joins.remove(&peer);
+        self.budgets.forget(&peer);
         out.push(Action::Persist(StateFile::Trust));
         self.forget_node(&peer, now_ms, out);
         if self.state.outbox.remove_peer(&peer) {
@@ -1490,7 +1501,7 @@ impl Node {
                 // The reply is the same whatever the reason.
                 send(stream, &OpenReply::refused(), out);
                 out.push(Action::CloseStream { stream });
-                out.push(Action::Notify(Notice::Refused { peer: remote, code }));
+                self.report_refusal(remote, code, now_ms, out);
             }
         }
     }
@@ -1508,9 +1519,63 @@ impl Node {
         }
         let now = now_ms / 1000;
         let open_invitations = self.can_pair_with(remote, now);
-        match decide(remote, protocol, &self.state.trust, open_invitations, now) {
-            Admission::Admit => wanted.ok_or(NetworkCode::ProtocolUnknown),
-            Admission::Refuse(code) => Err(code),
+        let admission = decide(remote, protocol, &self.state.trust, open_invitations, now);
+        if let Admission::Refuse(code) = admission {
+            return Err(code);
+        }
+        let protocol = wanted.ok_or(NetworkCode::ProtocolUnknown)?;
+        if known {
+            let open = self
+                .streams
+                .values()
+                .filter(|entry| {
+                    !entry.ours && entry.remote == *remote && entry.protocol == protocol
+                })
+                .count() as u64;
+            if open >= self.budget_of(remote, Budget::Streams) {
+                return Err(NetworkCode::StreamsOverBudget);
+            }
+        }
+        Ok(protocol)
+    }
+
+    // ----- Budgets ------------------------------------------------------
+
+    /// How much of something a trusted node may use.
+    fn budget_of(&self, peer: &NodeId, budget: Budget) -> u64 {
+        let settings = &self.state.settings;
+        let limit = match budget {
+            Budget::Messages => u64::from(settings.peer_messages_per_minute),
+            Budget::Streams => u64::from(settings.peer_streams_per_protocol),
+            Budget::BlobBytes => settings.peer_blob_bytes_per_hour,
+            Budget::SiteQuestions => u64::from(settings.peer_site_questions_per_minute),
+        };
+        if self.is_own_node(peer) {
+            limit.saturating_mul(OWN_NODE_FACTOR)
+        } else {
+            limit
+        }
+    }
+
+    /// Counts what a node asks for. Returns whether it is within its budget.
+    fn spend(&mut self, peer: &NodeId, budget: Budget, amount: u64, now_ms: u64) -> bool {
+        let limit = self.budget_of(peer, budget);
+        self.budgets.spend(peer, budget, amount, limit, now_ms)
+    }
+
+    /// Tells the person that something was refused; if the reason is a budget
+    /// that is used up, only once in each window.
+    fn report_refusal(
+        &mut self,
+        peer: NodeId,
+        code: NetworkCode,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) {
+        let is_known = Budget::of_code(code)
+            .is_some_and(|budget| !self.budgets.report(&peer, budget, now_ms));
+        if !is_known {
+            out.push(Action::Notify(Notice::Refused { peer, code }));
         }
     }
 
@@ -1563,10 +1628,7 @@ impl Node {
             self.streams.remove(&stream);
             self.pending_stream_closed(stream);
             out.push(Action::CloseStream { stream });
-            out.push(Action::Notify(Notice::Refused {
-                peer,
-                code: error.code,
-            }));
+            self.report_refusal(peer, error.code, now_ms, out);
             if entry.ours {
                 self.wait_to_reopen(&peer, now_ms);
                 self.line_broken(&peer, entry.protocol, now_ms);
@@ -2137,6 +2199,11 @@ impl Node {
         now_ms: u64,
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
+        if !self.spend(&peer, Budget::Messages, 1, now_ms) {
+            // Not acknowledged, so the other node sends it again later.
+            self.report_refusal(peer, NetworkCode::MessagesOverBudget, now_ms, out);
+            return Ok(());
+        }
         let message: Message = decode_body(body)?;
         message.validate()?;
         if message.from != peer || message.to != self.id() {

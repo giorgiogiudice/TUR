@@ -232,7 +232,9 @@ pub enum SettingsCommand {
     /// Change one setting
     Set {
         /// enabled, listen, lan_discovery, relays, max_peers, hosting_enabled,
-        /// hosting_quota_bytes or hosting_quota_per_peer_bytes
+        /// hosting_quota_bytes, hosting_quota_per_peer_bytes,
+        /// peer_messages_per_minute, peer_streams_per_protocol,
+        /// peer_blob_bytes_per_hour or peer_site_questions_per_minute
         name: String,
         /// true or false; addresses separated by commas; or a number
         value: String,
@@ -813,14 +815,20 @@ fn print_settings(settings: &Settings, json: bool, out: &mut dyn Write) -> Resul
         &format!(
             "enabled:       {}\nlisten:        {}\nlan_discovery: {}\nrelays:        {relays}\n\
              max_peers:     {}\nhosting_enabled:              {}\n\
-             hosting_quota_bytes:          {}\nhosting_quota_per_peer_bytes: {}\n",
+             hosting_quota_bytes:          {}\nhosting_quota_per_peer_bytes: {}\n\
+             peer_messages_per_minute:       {}\npeer_streams_per_protocol:      {}\n\
+             peer_blob_bytes_per_hour:       {}\npeer_site_questions_per_minute: {}\n",
             settings.enabled,
             settings.listen,
             settings.lan_discovery,
             settings.max_peers,
             settings.hosting_enabled,
             settings.hosting_quota_bytes,
-            settings.hosting_quota_per_peer_bytes
+            settings.hosting_quota_per_peer_bytes,
+            settings.peer_messages_per_minute,
+            settings.peer_streams_per_protocol,
+            settings.peer_blob_bytes_per_hour,
+            settings.peer_site_questions_per_minute
         ),
     )
 }
