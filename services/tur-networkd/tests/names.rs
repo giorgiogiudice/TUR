@@ -13,7 +13,7 @@ mod support;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, ConnectionError, presets};
@@ -32,9 +32,9 @@ use tur_names::{
     Salt, SignedOperation, Target,
 };
 use tur_network::record::Ability;
-use tur_network::{NodeSecret, SiteId};
+use tur_network::{NetworkCode, NodeSecret, SiteId};
 use tur_networkd::config::NamesConfig;
-use tur_networkd::control::{Call, Nothing};
+use tur_networkd::control::{Call, Nothing, SiteCreate, SiteCreated};
 use tur_networkd::control_names::{
     AddContact, AskHistory, AskOffers, AskOperation, ContactList, Decision, NameHistory, NameOnly,
     NamesStatus, Offers, RemoveContact, Resolved, Shown, SiteHere, Submission, SubmitName,
@@ -679,6 +679,53 @@ async fn a_node_that_is_cut_off_says_so() {
     assert_eq!(found.freshness.verified_as_of, last);
     // The site itself is served under its own name as before.
     assert_eq!(reader.browse(site, "/").await.status, 200);
+}
+
+/// By identifier this is tested in `sealed.rs`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_does_not_open_a_sealed_site_for_browsers() {
+    let _place = place().await;
+    let ledger = Ledger::with(3).await;
+    let mut node = ledger.follower(13).await;
+    node.stop().await;
+    let log: &'static Mutex<String> = Box::leak(Box::default());
+    node.config.testing.log = Some(log);
+    node.start().await;
+
+    let open = publish(&node, "<p>open").await;
+    let source = Scratch::new();
+    std::fs::write(source.path().join("index.html"), "<p>sealed").expect("written");
+    let sealed: SiteCreated = node
+        .call(&Call::SiteCreate(SiteCreate {
+            name: "diary".to_owned(),
+            title: None,
+            sealed: true,
+        }))
+        .expect("created");
+    node.publish("diary", source.path()).await;
+
+    ledger.register(&node, NAME, &alice()).await;
+    ledger.done(&node, NAME, shows(open), &alice()).await;
+    read_by_name(&node, NAME, "<p>open").await;
+    let code = NetworkCode::SealGatewayClosed.as_str();
+    assert!(!log.lock().expect("not poisoned").contains(code));
+
+    ledger.done(&node, NAME, shows(sealed.site), &alice()).await;
+    until("the name shows the sealed site", || {
+        resolve(&node, NAME).target == Some(Target::newest(sealed.site))
+    })
+    .await;
+    let page = node.browse_name(NAME, "/").await;
+    assert_eq!(page.status, 404);
+    // The words for a site that is not here. Only the log says more.
+    let text = String::from_utf8_lossy(&page.body).into_owned();
+    assert!(
+        text.contains(ShellCode::NamesSiteMissing.as_str()),
+        "{text}"
+    );
+    assert!(!text.contains(code), "{text}");
+    assert!(log.lock().expect("not poisoned").contains(code));
+    assert_eq!(node.browse(open, "/").await.body, b"<p>open");
 }
 
 /// A program that is no node of anybody, and dials with any protocol.

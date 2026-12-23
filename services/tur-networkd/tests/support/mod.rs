@@ -296,6 +296,7 @@ impl TestNode {
             .call(&Call::SiteCreate(SiteCreate {
                 name: name.to_owned(),
                 title: Some(format!("The {name}")),
+                sealed: false,
             }))
             .expect("created");
         created.site

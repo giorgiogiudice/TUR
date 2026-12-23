@@ -435,7 +435,10 @@ async fn a_site_travels_on_a_disk() {
     let export = a.call(&export).expect("begun");
     assert_eq!(a.done(&export).await, 1);
 
-    let import = b.call(&Call::SiteImport(SiteImport { directory }));
+    let import = b.call(&Call::SiteImport(SiteImport {
+        directory,
+        replace_readable: false,
+    }));
     let import = import.expect("begun");
     assert_eq!(b.done(&import).await, 1);
     assert_eq!(b.operation(import.id).site, Some(site));
