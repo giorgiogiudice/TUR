@@ -48,12 +48,17 @@ near-continuous executions"; the restriction may be reinstated.
   (it checks our copies of the pinned base images): 13 runs of about one
   minute, all green, one a day and two on the 16th and the 21st.
 - On 23 December 2026, from 00:27 to 06:39 UTC, when this list was made: 49
-  runs, about 335 minutes added together, not counting a dualrun experiment
-  that had just started (51267907792, result not in).
+  runs, about 335 minutes added together. The last of them was a short check
+  of the Windows experiment's scripts (51267907792, green, 3 minutes), still
+  running when the list was made. After it came one more start by hand, the
+  second run of sixteen attempts of the Windows experiment (51268409935,
+  06:42 to 08:59 UTC, 137 minutes, green), and nothing else ran beside it.
+  With it the day stands at 33 starts by hand and about 475 minutes. The
+  table below is the list of 06:39.
 
   | What | Runs | Minutes | Result |
   |---|---|---|---|
-  | Windows experiment (`exp-dualrun`), by hand | 6 | 185 | two long runs (59 and 117 minutes) and two short ones green; one red after 3 minutes (Microsoft's server broke off the download); one running |
+  | Windows experiment (`exp-dualrun`), by hand | 6 | 185 | two long runs (59 and 117 minutes) and two short ones green; one red after 3 minutes (Microsoft's server broke off the download); one short one running (green afterwards) |
   | OS image (`image`), by hand | 1 | 49 | green |
   | TUR Network (`exp-network`), 21 by hand and one by a push | 22 | 56 | 8 green, 14 red |
   | Driver synthesis (`exp-drvsynth`), by hand | 4 | 36 | 2 green, 2 red |
@@ -103,7 +108,7 @@ it, the lead troubleshoots on that machine.
 | macOS route in Darling, installed by default and updated with the image | #147 | built, never run; first publish blocked until Darling's licences are read |
 | Problem reports end to end ("report this", the person sends, one-command receiver, fixes come back) | #144 | built, never run |
 | WinSCP launch fix in the Windows tests | #135 | built, never run |
-| Your own Windows started inside TUR, protected, on one desktop | #131 (experiment) | 31 of 31 safety cases **proven**. In virtual machines only: a real Windows 11 (evaluation) started from its own partitions as TUR's guest and by itself again, sixteen round trips over four runs, none forced, nothing written outside Windows' partitions. **Two problems are open since then**: a Windows that comes back from a saved session (hibernation, Fast Startup) sometimes stalls, and in the last run six of twelve that came back crashed at their next shutdown. Causes not known; a second long run on both is going, result not in. Real hardware, activation, BitLocker and injected faults not run. Details [below](#your-own-windows-inside-tur-131-where-it-stands) |
+| Your own Windows started inside TUR, protected, on one desktop | #131 (experiment) | 31 of 31 safety cases **proven**. In virtual machines only: a real Windows 11 (evaluation) started from its own partitions as TUR's guest and by itself again, sixteen round trips over four runs, none forced, nothing written outside Windows' partitions. **Two problems are open since then**: a Windows that comes back from a saved session (hibernation, Fast Startup) sometimes stalls, with Windows' own entry first as well as with TUR's; in one run of two, six of twelve that came back crashed at their next shutdown, in the other none. Causes not known; in most stalls of the last run Windows had stopped receiving its clock signal, which may be a fault of the virtual test machine. Real hardware, activation, BitLocker and injected faults not run. Details [below](#your-own-windows-inside-tur-131-where-it-stands) |
 | Identity carried over from Windows (wallpaper, icons, pins, folders, C: stays C:) | #132 (experiment) and #131 | reading **proven** on real Windows; carrying over not built |
 | Signed updates published and received | main | release path **proven** in rehearsal; first real publication never happened (main never green at the right moment) |
 | One commit, everything green; the installer built from it; known-limits page; trial procedure | — | not started |
@@ -156,7 +161,7 @@ is open, and nothing is in the OS image.
 | Names carried by the daemon: the demonstration of the third brief, Alice hands `mycompany.ai` to Bob | `services/tur-networkd` | **proven on one machine**: run 51255306781, 12 of its 129 tests. Bob owns the name, Alice's old permissions are refused, the site stays reachable, Bob shows his own, everybody sees the same history. Limit: all in one process; recovery and sub-names were not tried with daemons |
 | Names behind the simulated routers | `services/tur-networkd/tests/nat`, phase P10 | **held in one run** (51265837835, green, 69 checks): seven separate programs, one witness killed; the name still changed hands. With two witnesses away nothing became final and nobody claimed it did. A reader that was cut off refused to show an old answer. The run before it (51263296689) broke off through a fault of the test equipment. Limit: one run, one computer, one clock, no lying witness among the programs |
 | Documents and decision records | `docs/architecture/tur-network*.md`, `tur-names.md`, [frontier page](frontier.md) on that branch, ADR-0030 (the network), ADR-0031 (names) | written; both records are **Proposed**, not accepted |
-| Encryption of stored content, and a person's identity above their computers | roadmap, step 6 | **not built**. Until then only a person's own computers should hold private data |
+| Encryption of stored content, and a person's identity above their computers | roadmap, step 6; design in `docs/architecture/tur-network-private-data.md` and ADR-0032 (Proposed) on the branch | **designed, not built**: content is encrypted on the publisher's computer, hosts keep and check it without any key; a person's key on paper (34 words) says which computers are theirs. The way the pieces are encrypted has no published analysis that we found, and the design asks for a cryptographer to read it before it holds real data. Until then only a person's own computers should hold private data |
 | Finding computers on the local network, or anywhere without an exchanged ticket or address | step 12 | **not built**; a setting for it exists and has no effect |
 | Compute: running tasks for each other | step 8 | **not built**; needs a sandbox that TUR does not have yet |
 | Real machines on real networks | roadmap, section 5 | **not run**; needs computers from the owner |
@@ -259,29 +264,45 @@ remedy until the next point is settled.**
 **Open: coming back from a saved session.** In that same run a Fast Startup
 shutdown hung and a return from hibernation stalled. The question since then:
 does it matter that TUR's entry is first, or is it the host computer, or
-chance? Three runs have measured it:
+chance? Four runs have measured it:
 
 | Run | What happened |
 |---|---|
 | 48697718409, 11 December (5.24) | TUR's entry first: Fast Startup worked, the return from hibernation stalled. Then the check-list refused a Windows that had shut down cleanly, its first wrong refusal, so the comparison with Windows' entry first did not run. The fault is corrected; that case has not occurred again to test it |
 | 51222898415, 23 December, 59 minutes (5.26) | TUR's entry first: everything worked, the return from hibernation too. Windows' entry first: Fast Startup worked, then our test program inside a running Windows stayed silent, so hibernation was not tried |
 | 51242775389, 23 December, 117 minutes (5.29) | Sixteen attempts on one AMD computer, the two orders in turn. Of those that count, 5 of 6 came back with TUR's entry first and 7 of 7 with Windows' first: **undetermined** by the rules written before the run (p = 0.46). Both stalls of the run had TUR's entry first; the processors had stopped inside Windows' own kernel, not in the PC's firmware |
+| 51268409935, 23 December, 137 minutes (5.30 the plan, 5.31 the result) | Sixteen attempts on one Intel computer, Windows' entry first in the odd attempts, with better measurement; every return from a saved session counted (Fast Startup and hibernation). Failed: 5 of 13 with TUR's entry first, 3 of 14 with Windows' first: **undetermined** again (p = 0.29). No crash at shutdown in any of the 8 that came back from hibernation; too few for the rule written before the run, so nothing is concluded |
 
-- Every stall in any run so far had TUR's entry first. The report says plainly
-  that this is not a result: the numbers are small, the runs differ, and no way
-  is known in which the entry could cause it.
-- **New in the last run: six of the twelve Windows that came back crashed**
-  (stop error 0x3B) when they were next told to shut down, one of five with
-  TUR's entry first and five of seven with Windows' first. The run was green
-  all the same; the next one is built to turn red for it. Cause not known.
+- **TUR's entry first is not needed for a stall.** Until the fourth run every
+  stall had TUR's entry first; in the fourth, three attempts (1, 5 and 15)
+  stalled with Windows' own entry first. Whether TUR's entry makes a stall
+  *more frequent* is still undecided.
+- **Where the eight stalls of the fourth run were**: all in Windows' own
+  kernel, none in the PC's firmware; Windows logged nothing for them. In five
+  of them the clock interrupt had stopped, and in four of those the virtual
+  machine's interrupt table held a value in the wrong place. Who wrote it is
+  not known. A second serial port that we added for this run to measure better
+  is involved in three of them, so **this run's stall rate must not be read as
+  that of a normal PC**, and the fault may be the virtual test machine's and
+  not Windows' or TUR's. This was not a planned question; nothing is claimed
+  from it.
+- **The crash at shutdown** (stop error 0x3B): six of the twelve Windows that
+  came back in the third run, one of five with TUR's entry first and five of
+  seven with Windows' first; none of eight in the fourth run. The two runs
+  differ in the computer (AMD, then Intel), the cloud behind it, the order of
+  the entries and the measuring equipment, so this is a difference between two
+  runs and says nothing about any one of these. Cause not known.
+- The fourth run's own summary table has misleading labels (seven, listed in
+  5.31; its numbers are right). They are not corrected yet.
 - A Windows at its lock screen, as a guest or by itself, did not obey the
   power button. A forced shutdown from inside worked for the guest.
 
-**Running now** (5.30): the same sixteen attempts with better measurement, run
-51267907792, started 23 December 06:39 UTC, **result not in**. It counts every
-return from a saved session, asks about the crashes as a planned question, and
-records what a stalled Windows is doing. "Undetermined" is its likely answer,
-and it turns red if the crash comes back.
+**Next step the report proposes** (5.31), changed by the fourth run: vary the
+virtual machine's clock, not the order of the entries. First one short run of
+30 to 40 minutes to see whether another clock setting avoids the damaged
+interrupt line; only if it does, one run of sixteen that alternates the clock.
+More runs that alternate the entries would mostly count this fault. Not
+started: it is in the owner's list below.
 
 **Not measured**: real hardware, a TUR entry that points at TUR's own loader,
 activation (the evaluation was never activated), BitLocker, faults injected
@@ -331,7 +352,7 @@ on the branch `exp/drvsynth-bench`.
 - [ ] `DEEPSEEK_KEY` secret (optional) to test P@x with DeepSeek.
 - [ ] Breakthroughs page: whether each draft entry goes on it (`docs/reports/exp-*-breakthrough-draft.md` on each experiment's branch): your own Windows (#131), the Wine fix loop (#124), layered Windows (#133), driver synthesis stage C and TUR Network (both below); the Windows terminal draft (#125) itself says it does not belong there (65 % on unseen commands).
 - [ ] Wine: whether a person files the eight bug-report drafts of #124 (`exp-windiff-bug-drafts.md`; six confirmed by a test; no patch attached, since Wine does not accept AI-written code).
-- [ ] #131, your own Windows: how much more CI time the stalls and crashes after a saved session are worth. The separating run asked about here was made, repeated, and followed by a run of sixteen attempts; the question is still undetermined, and a second run of sixteen is going (result not in). Deciding it by counting alone would take about 4 to 10 more runs of about two hours each. *The report's recommendation: explain one stall instead of counting more of them, and repeat only after that.* The later steps wait for this: a TUR entry that points at TUR's own loader, injected faults, keeping a protected session, and the trial on the owner's PC.
+- [ ] #131, your own Windows: how much more CI time the stalls after a saved session are worth. Four runs have measured them, two of sixteen attempts each (about four runner hours together); whether TUR's entry first makes a stall more frequent is still undetermined, but the last run showed that it is not needed for one. Deciding the order by counting alone would take several more runs of about two hours each. *The report's recommendation (5.31): do not count further. One short run of 30 to 40 minutes that changes the virtual machine's clock, because in most stalls Windows had stopped receiving its clock signal; a further long run only if that changes something.* The later steps wait for this: a TUR entry that points at TUR's own loader, injected faults, keeping a protected session, and the trial on the owner's PC.
 - [ ] #139, the companion: whether to merge it (proven on its pull request; not on a booted TUR image). Merging the cheaply proven pull requests before the next boot run lets one later boot run on main cover several items.
 - [ ] Driver synthesis: how strictly the AI is isolated in any further blind trial. Checked afterwards only, as until now; or enforced, with a separate user or container that sees nothing but the trial's folder (on the development server that costs memory on a small production machine and needs model credentials there; on GitHub's machines it needs a model API key as a repository secret). *Recommendation: enforced, because the flaw of stage C could then not happen again.*
 - [ ] Driver synthesis: whether d2's sealed material and the evidence of its two scorings are published, now that the trials have ended. For: anyone could check the scores and the correction of the scorer. Against: d2 is then used up as a secret test for good, and it cannot be undone. *If the test "does the AI recognise the device?" is still wanted, it should run first.*
@@ -345,6 +366,7 @@ on the branch `exp/drvsynth-bench`.
 - [ ] TUR Network: whether a pull request is opened for `feat/tur-networkd`. It contains the other TUR Network branches, about 79,000 added lines in 124 files, so it is a large one to review.
 - [ ] TUR Network: whether ADR-0030 (the foundation: a person's own computers first, then people they pair with; off by default; no server of the project) is accepted. *Recommendation: accept.* Packaging it in the system waits for this.
 - [ ] TUR Network: whether ADR-0031 (a ledger for names only, without a token) is accepted, and how far names go. *Recommendation: stop here and keep the code as an experiment until the suffix, the policy against hoarding and the witnesses are decided; then continue as an experiment only.*
+- [ ] TUR Network: whether ADR-0032 (private data: sites that other computers hold but cannot read, and a person's key above their computers) is accepted, and its five questions that come before any code: how the keys of the pieces are made, how much sizes are hidden, whether the first stage may be used before the paper key exists, whether sealed sites may be held for other people, and an outside review. *Recommendation: accept as the plan, build the first stage as an experiment with test data only, and have a cryptographer read sections 5 and 6 before real data. A stolen computer keeps the keys it had, and a removed reader keeps what they fetched; no design changes that.*
 - [ ] TUR Network: the name of the pillar and its page in Settings; the page's address is permanent. *Recommendation: title "TUR Network", address `tur.nodes`, which keeps `tur.network` free for ordinary network settings; never "Devices".*
 - [ ] TUR Network: who runs relays (they pass on traffic between computers that cannot connect directly). *Recommendation: each person or group runs their own; nobody by default; not the project before a lawyer has answered.*
 - [ ] Names: who the witnesses are. *Recommendation: four computers of the owner for a test, which is no more independent than one; no real ledger without at least seven independent people or organisations, and not before the group can be changed.*
