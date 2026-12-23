@@ -230,6 +230,45 @@ def capture(machine) -> dict:
     return record
 
 
+CLOCK_TOTAL_S = 6
+_PINS = re.compile(r"^pin +([2348]) ")          # the clock, the second and the first serial port, the real-time clock
+
+
+def clock_sample(machine) -> dict:
+    """The interrupt lines' counters and four pins of the I/O APIC, now: {"at_s", "lines": {line: count}, "pins"}. Two of
+    these give a line's rate (clock.rate). The same two monitor commands and the same filters as `_machine`; no register,
+    no memory. Never raises: without an answer `lines` is empty."""
+    record: dict = {"at_s": None, "lines": {}, "pins": []}
+    try:
+        ask = _Asker(machine.qmp, time.monotonic() + CLOCK_TOTAL_S)
+        counted, _ = keep(ask.monitor("info irq"), _MACHINE["info irq"])
+        record["at_s"] = machine.seconds()
+        ioapic = False
+        for line in counted:
+            if line.startswith("IRQ statistics"):
+                ioapic = "ioapic" in line
+            elif ioapic:
+                number, value = line.split(":")
+                record["lines"][number] = int(value)
+        record["pins"] = keep(ask.monitor("info pic"), _PINS)[0]
+        if ask.errors:
+            record["errors"] = ask.errors
+    except Exception as error:  # noqa: BLE001
+        record["errors"] = [f"{type(error).__name__}: {error}"[:200]]
+    return record
+
+
+def invariant_tsc(machine) -> bool | None:
+    """Does QEMU show the guest an invariant time counter (its processor property `invtsc`, after QEMU dropped what the
+    host does not have)? None if it could not be asked. Never raises."""
+    try:
+        cpus = machine.qmp.command("query-cpus-fast", timeout=COMMAND_TIMEOUT_S)
+        value = machine.qmp.command("qom-get", timeout=COMMAND_TIMEOUT_S, path=cpus[0]["qom-path"], property="invtsc")
+        return value if isinstance(value, bool) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def capture_good(machine) -> dict:
     """One sample of a resumed start that answered, before it is asked to shut down: OUT/sessions/<start>/good-cpu.txt
     (registers and the local interrupt controllers, no instructions) and good-machine.txt. Never raises."""

@@ -320,6 +320,16 @@ class Silence(unittest.TestCase):
         self.assertEqual((said["evidence"]["screen_unchanged"], said["evidence"]["processors_moved"]), (False, True))
         self.assertEqual(self.state(looks, self.SAME), watchdog.SILENT)          # the clock went on: no stall
 
+    def test_the_evidence_says_what_each_processor_did(self):
+        frozen = self.looks(*["a"] * 7)
+        cpus = dict(self.SAME, **{"2": [{"pc": "1000", "hlt": 1}, {"pc": "1000", "hlt": 0}], "3": [{"pc": "1", "hlt": 0}]})
+        self.assertEqual(watchdog.judge_silence(frozen, cpus)["evidence"]["processors"], {
+            "0": "halted", "1": "running in a short loop", "2": "halted, then running", "3": "read once"})
+        said = watchdog.judge_silence(frozen, self.SAME)        # the judgement is as before: a busy loop is no movement
+        self.assertEqual((said["state"], said["evidence"]["processors_moved"]), (watchdog.STALLED, False))
+        self.assertEqual(watchdog.processors_said({"0": [{"pc": "1000", "hlt": 0}, {"pc": "9000", "hlt": 0}]}), {"0": "running, moved"})
+        self.assertEqual(watchdog.processors_said(None), {})
+
     def test_a_stall_needs_the_screen_and_one_thing_more(self):
         frozen = self.looks(*["a"] * 7)
         self.assertEqual(self.state(frozen, self.SAME), watchdog.STALLED)

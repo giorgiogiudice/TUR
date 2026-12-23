@@ -343,6 +343,8 @@ def write(out: pathlib.Path) -> None:
         lines += table(["Phase", "Part", "Asked", "Result", "Why", "Seconds", "Evidence"], rows)
     if (out / "matrix.md").exists():
         lines += ["#" + line if line.startswith("#") else line for line in (out / "matrix.md").read_text().splitlines()] + [""]
+    if (out / "clock.md").exists():
+        lines += ["#" + line if line.startswith("#") else line for line in (out / "clock.md").read_text().splitlines()] + [""]
     lines += monitor_digest(out)
 
     install = scenarios.get("install", {})

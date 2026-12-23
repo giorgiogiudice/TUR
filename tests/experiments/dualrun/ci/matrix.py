@@ -73,6 +73,8 @@ def pooled(rows: list[dict], attempts: int, history: str) -> dict:
     starts = power_ons(rows)
     result = reading(starts, attempts * (2 if history == FAST else 1))
     result["by_kind"] = {k: count([p for p in starts if p.get("from") == k]) for k in (FROM_FAST, FROM_HIBERNATION)}
+    # A power-on whose agent did not answer and that is counted: a stall, or a Windows that came back with a silent agent.
+    # The file shows the two apart (report 5.32); in run 51268409935 every one of these was a stall.
     result["agent_silent"] = {o: sum(1 for p in starts if p.get("order") == o and p.get("agent") == SILENT_AGENT
                                      and kind(p) in MEASURED) for o in (TUR, WINDOWS)}
     return result
@@ -290,11 +292,17 @@ def stopped_at(row: dict) -> str | None:
     return next((f"{s['name']}: {s['result'].split(':', 1)[0]}" for s in row.get("steps") or [] if s["result"] != "done"), None)
 
 
+def no_answer(row: dict) -> bool:
+    """TUR's agent did not answer after a power-on of this attempt, from Fast Startup or from hibernation, whatever the
+    reason. Until report 5.32 only the hibernation's was marked, so that a stall at Fast Startup looked different."""
+    return row.get("agent") == SILENT_AGENT or any(p.get("agent") == SILENT_AGENT for p in row.get("power_ons") or [])
+
+
 def compact(rows: list[dict]) -> str:
     """Every outcome in one short line, for the heartbeat's check run: it outlives a lost runner."""
     letter = {RESUMED: "R", FRESH: "F", STALLED: "S", FAST_SHUTDOWN: "d", FAST_RESUME: "f", NOT_DONE: "x"}
     return " ".join(f"{r.get('attempt')}{'T' if r.get('order') == TUR else 'W'}:{letter.get(kind(r), '?')}"
-                    + ("~" if r.get("agent") == SILENT_AGENT else "") + ("!" if r.get("stop_errors") else "") for r in rows)
+                    + ("~" if no_answer(r) else "") + ("!" if r.get("stop_errors") else "") for r in rows)
 
 
 def said_of(errors: list[dict] | None) -> str:
@@ -304,10 +312,23 @@ def said_of(errors: list[dict] | None) -> str:
                      f"restarted by itself: {'yes' if e.get('restarted_by_itself') else 'no'}" for e in errors or [])
 
 
+def button_said(row: dict) -> str | None:
+    """The power button at the attempt's last shutdown: None if this run did not record it."""
+    if "last_shutdown_button" not in row:
+        return None
+    pressed = row["last_shutdown_button"]
+    return "not needed" if not pressed else f"after {pressed.get('pressed_after_s')} s, " + (
+        "obeyed" if pressed.get("obeyed") else "not obeyed")
+
+
+FIRST_ASKED_S = 40              # when a resumed agent was first asked, in the runs before report 5.32
+
 COLUMNS = [("Attempt", "attempt"), ("Order", "order"), ("Start from Fast Startup", "fast_startup_boot_type"),
+           ("Fast Startup shutdown (s)", "fast_startup_shutdown_seconds"),
            ("Hibernate (s)", "hibernate_seconds"),
-           ("Image verified", "image_verified"), ("Outcome", "outcome"), ("At step", "step"), ("To agent (s)", "seconds_to_agent"),
+           ("Image verified", "image_verified"), ("Outcome", "outcome"), ("At step", "step"), ("Agent had answered by (s)", "seconds_to_agent"),
            ("Boot type", "boot_type"), ("Agent", "agent"),
+           ("Last shutdown (s)", "last_shutdown_seconds"), ("Power button at it", "button_said"),
            ("Stop errors", "stop_errors_said"), ("Why", "why"), ("Attempt took (s)", "seconds"), ("Host processor", "cpu"),
            ("Files", "files")]
 
@@ -324,20 +345,24 @@ def markdown(record: dict) -> str:
     rows, asked = record.get("rows") or [], record.get("attempts_asked") or 0
     lines = ["# The resume matrix (reports 5.27 and 5.30)", "", f"History of the hibernated session: {record.get('history')}.", "",
              f"{len(rows)} of {asked} attempts recorded. R = resumed, F = fresh start, S = stalled, "
-             f"d and f = Fast Startup shutdown or resume failed (not counted), x = not done, "
-             f"~ = the agent silent, ! = a stop error: "
+             f"d and f = Fast Startup shutdown or resume failed (counted in question 1's table, not in the table of the hibernations alone), x = not done, "
+             f"~ = TUR's agent did not answer after a power-on, stalled or not, ! = a stop error: "
              f"{compact(rows) or 'none yet'}", "",
+             f"A resumed agent does not announce itself, it is asked, first {record.get('first_asked_after_s', FIRST_ASKED_S)} s "
+             "after the power-on: \"had answered by\" is an upper bound, not the time the resume took.", "",
              "| " + " | ".join(name for name, _ in COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
-    lines += ["| " + " | ".join(cell(dict(r, step=stopped_at(r), stop_errors_said=said_of(r.get('stop_errors'))).get(key)) for _, key in COLUMNS) + " |" for r in rows]
+    lines += ["| " + " | ".join(cell(dict(r, step=stopped_at(r), stop_errors_said=said_of(r.get('stop_errors')), button_said=button_said(r)).get(key)) for _, key in COLUMNS) + " |" for r in rows]
     result = record.get("pooled")
     if result:
         lines += ["", "**Question 1 (report 5.30): every power-on from a saved session**", "",
-                  "| Order | Resumed | Not resumed | of which the agent silent | From Fast Startup: resumed, not "
-                  "| From hibernation: resumed, not | Not counted |", "|---|---|---|---|---|---|---|"]
+                  "| Order | Resumed | of which TUR's agent silent (by Windows' log) | Not resumed | of which stalled "
+                  "| From Fast Startup: resumed, not | From hibernation: resumed, not | Not counted |",
+                  "|---|---|---|---|---|---|---|---|"]
         for o in (TUR, WINDOWS):
             c = result["counts"][o]
             split = [f"{k[o][RESUMED]}, {k[o]['not resumed']}" for k in result["by_kind"].values()]
-            lines.append(f"| {o} | {c[RESUMED]} | {c['not resumed']} | {result['agent_silent'][o]} | {split[0]} | {split[1]} | {c[NOT_DONE]} |")
+            quiet = sum(1 for p in power_ons(rows) if p.get("order") == o and p.get("agent") == SILENT_AGENT and kind(p) == RESUMED)
+            lines.append(f"| {o} | {c[RESUMED]} | {quiet} | {c['not resumed']} | {c[STALLED]} | {split[0]} | {split[1]} | {c[NOT_DONE]} |")
         lines += ["", f"**Reading** (rules fixed before the run): {result['text']}"]
     errors = record.get("stop_error_reading")
     if errors:
@@ -353,7 +378,7 @@ def markdown(record: dict) -> str:
     if result:
         counts, test = result["counts"], result["fisher"]
         lines += ["", "| Order | Resumed | Not resumed | of which fresh start | of which stalled "
-                      "| Fast Startup failed (not counted) | Not done (not counted) |", "|---|---|---|---|---|---|---|"]
+                      "| Fast Startup failed (not in this table; in question 1's) | Not done (not counted) |", "|---|---|---|---|---|---|---|"]
         lines += [f"| {o} | {counts[o][RESUMED]} | {counts[o]['not resumed']} | {counts[o][FRESH]} | {counts[o][STALLED]} "
                   f"| {sum(counts[o][k] for k in BEFORE)} | {counts[o][NOT_DONE]} |" for o in (TUR, WINDOWS)]
         lines += ["", f"Fisher's exact test: one-sided (more failures with TUR's entry first) p = {test['one_sided']}, "

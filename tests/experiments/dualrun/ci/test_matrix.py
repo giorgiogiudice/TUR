@@ -125,11 +125,56 @@ class Report530(unittest.TestCase):
         record = {"attempts_asked": 16, "rows": rows_, "history": "fast-startup", "reading": matrix.reading(rows_, 16),
                   "pooled": matrix.pooled(rows_, 16, matrix.FAST), "stop_error_reading": matrix.stop_error_reading(rows_, 16)}
         text = matrix.markdown(record)
-        self.assertIn("| TUR first | 13 | 2 | 1 | 7, 1 | 6, 1 | 0 |", text)
+        self.assertIn("| TUR first | 13 | 1 | 2 | 2 | 7, 1 | 6, 1 | 0 |", text)
+        self.assertIn("counted in question 1's table", text)
+        self.assertNotIn("failed (not counted)", text)
         self.assertIn("| Windows first | 8 | 1 |", text)
         self.assertIn("0x0000003b (0x1, 0x2), after hibernation, module: not logged, restarted by itself: yes", text)
         self.assertIn("6T:R~", text)
         self.assertIn("1W:R!", text)
+
+
+class Report532(unittest.TestCase):
+    """What the file of run 51268409935 called by the wrong name. Its counts must not move: only names and columns."""
+
+    @staticmethod
+    def run_51268409935() -> list[dict]:
+        out = []
+        for n, code in enumerate("f S R R f f R R R f R S R f S R".split(), start=1):
+            stalled = {"outcome": "stalled", "agent": "silent"}
+            starts = [dict(stalled, **{"from": matrix.FROM_FAST})] if code == "f" else [
+                {"from": matrix.FROM_FAST, "outcome": "resumed", "agent": "answered"},
+                dict(stalled if code == "S" else {"outcome": "resumed", "agent": "answered"}, **{"from": matrix.FROM_HIBERNATION})]
+            row = {"attempt": n, "order": TUR if n % 2 == 0 else WINDOWS, "power_ons": starts,
+                   "outcome": {"f": f"{matrix.FAST_RESUME}: x", "S": STALLED, "R": RESUMED}[code]}
+            if code != "f":                             # as that run's code wrote it
+                row["agent"] = starts[-1]["agent"]
+            out.append(row)
+        return out
+
+    def test_its_counts_stay(self):
+        rows_ = self.run_51268409935()
+        done = matrix.pooled(rows_, 16, matrix.FAST)
+        self.assertEqual([(done["counts"][o][RESUMED], done["counts"][o]["not resumed"]) for o in (TUR, WINDOWS)], [(8, 5), (11, 3)])
+        self.assertEqual((done["fisher"]["one_sided"], done["agent_silent"]), (0.29275, {TUR: 5, WINDOWS: 3}))
+        alone = matrix.reading(rows_, 16)
+        self.assertEqual(alone["fisher"]["one_sided"], 0.42424)
+        text = matrix.markdown({"attempts_asked": 16, "rows": rows_, "history": "fast-startup", "pooled": done, "reading": alone})
+        self.assertIn("| TUR first | 8 | 0 | 5 | 5 | 5, 3 | 3, 2 | 0 |", text)          # stalls, none a silent agent
+        self.assertIn("| Windows first | 11 | 0 | 3 | 3 | 6, 2 | 5, 1 | 0 |", text)
+
+    def test_a_stall_at_fast_startup_is_marked_like_one_at_the_hibernation(self):
+        self.assertEqual(matrix.compact(self.run_51268409935()[:3]), "1W:f~ 2T:S~ 3W:R")
+
+    def test_the_shutdowns_columns(self):
+        row = saved(TUR, "R", "R", fast_startup_shutdown_seconds=11.3, last_shutdown_seconds=237.4,
+                    last_shutdown_button={"pressed_after_s": 200.9, "obeyed": True})[0]
+        text = matrix.markdown({"attempts_asked": 1, "rows": [row], "first_asked_after_s": 20})
+        self.assertIn("| 11.3 |", text)
+        self.assertIn("| 237.4 | after 200.9 s, obeyed |", text)
+        self.assertIn("first 20 s after the power-on", text)
+        self.assertEqual([matrix.button_said(r) for r in ({}, {"last_shutdown_button": None})], [None, "not needed"])
+        self.assertIn("first 40 s after the power-on", matrix.markdown({"rows": []}))      # the runs before
 
 
 class PartRecords(unittest.TestCase):

@@ -67,8 +67,10 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "ci"))
 sys.dont_write_bytecode = True
 
+import clock  # noqa: E402
 import experiment as ex  # noqa: E402  (the machines' sizes, identities and the state file)
 import heartbeat  # noqa: E402
+import stallcpu  # noqa: E402
 from dualrunlib import ovmfvars, qemu  # noqa: E402
 from winvm import Machine  # noqa: E402
 
@@ -275,7 +277,18 @@ def write_boot_next_probe(path: pathlib.Path, esp: dict, number: int = 0x00D0) -
     return record
 
 
-def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
+CLOCK_TAG = "pc-clock-"
+
+
+def clock_machines(native: dict, conditions: list[str], variables) -> list[tuple]:
+    """The stand-in PC of every condition of the clock run but today's (the machine above), started once before the download:
+    a processor option this QEMU or this host refuses must not be found an hour later. A probe with the invariant time
+    counter is not among them: the run does without it if it fails."""
+    return [(CLOCK_TAG + name, dict(native, vars=variables(f"clock-{name}"), **clock.machine(name)), "tpm-pc")
+            for name in conditions if name != clock.TODAY]
+
+
+def check_qemu(work: pathlib.Path, out: pathlib.Path, conditions: list[str] = ()) -> dict:
     """Start QEMU five times on empty disks, each as ci/experiment.py configures it, for a few seconds."""
     import watchdog
     try:
@@ -342,6 +355,7 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
     # With the second serial port of the resume matrix (report 5.30): does this QEMU take it?
     native.update(vars=str(tur_vars), second_channel=True, disk={k: v for k, v in install["disk"].items() if k != "bootindex"})
     machines.append(("pc-tur-entry", native, "tpm-pc"))
+    machines += clock_machines(native, conditions, variables)
     # Arm A's mechanism (report 5.19): BootNext, written into a blank copy of the template (no BootOrder: the
     # case that stopped run 48646976259) with one entry outside any BootOrder, read back, and the guest's machine
     # started once with it.
@@ -372,6 +386,8 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
                 entry["screen_text"] = text[:200]
                 entry["screen_reads_as"] = watchdog.classify(text)
                 entry["cpu_s"] = machine.cpu_seconds()
+                if tag.startswith(CLOCK_TAG):
+                    entry["invariant_tsc"] = stallcpu.invariant_tsc(machine)
             entry["alive_at_end"] = machine.alive()
             entry["ok"] = bool(entry["alive_at_end"] and entry.get("status") == "running" and entry.get("screen_picture"))
             if tag.startswith("guest-") and not entry["alive_at_end"]:
@@ -384,6 +400,9 @@ def check_qemu(work: pathlib.Path, out: pathlib.Path) -> dict:
                     entry["finding"] = (f"the firmware reset the machine (QEMU's SHUTDOWN reason guest-reset) "
                                         f"{(getattr(machine, 'early_exit', None) or {}).get('after_s', 'within 11')} s "
                                         f"after its start, on a fresh store; tpm: {bool(tpm)}")
+            if clock.split(tag.removeprefix(CLOCK_TAG))[0] == clock.INVTSC and entry.get("invariant_tsc") is not True:
+                # QEMU starts all the same and only warns: such a run would measure today's clock under another name.
+                entry["ok"], entry["error"] = False, "QEMU does not offer the invariant time counter on this host"
             if tag == BOOT_NEXT_TAG:
                 entry["firmware_tried"] = watchdog.firmware_lines(text)
                 entry["ok"] = True              # what the firmware does is a finding here, never a failure
@@ -502,6 +521,7 @@ def main() -> int:
     parser.add_argument("--work", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--phases", default="")
+    parser.add_argument("--clock-conditions", type=ex.clock_argument, default=[], help="as experiment.py's (report 5.32)")
     args = parser.parse_args()
     work, out = pathlib.Path(args.work), pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -510,8 +530,11 @@ def main() -> int:
     os.environ.pop("GITHUB_TOKEN", None)
     phases = [n.strip() for n in args.phases.split(",") if n.strip()] or ALL
     checks = {"kvm": check_kvm(), "firmware": check_firmware(), "memory": check_memory(), "tools": check_tools(),
-              "disk": check_disk(work, phases), "powershell": check_powershell(work), "tpm": check_tpm(work, out), "qemu": check_qemu(work, out),
+              "disk": check_disk(work, phases), "powershell": check_powershell(work), "tpm": check_tpm(work, out), "qemu": check_qemu(work, out, args.clock_conditions),
               "heartbeat": check_heartbeat(work, out, env)}
+    if args.clock_conditions:
+        checks["clock_run"] = {"ok": "resume-matrix" in phases, "conditions": args.clock_conditions,
+                               "note": None if "resume-matrix" in phases else "the clock run is phase resume-matrix: select it"}
     failed = [name for name, value in checks.items() if not value.get("ok")]
     (out / "preflight.json").write_text(json.dumps({"failed": failed, "checks": checks}, indent=1) + "\n")
     print("## Checks before the download\n")

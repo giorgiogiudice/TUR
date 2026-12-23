@@ -88,9 +88,9 @@ on:
         options: ["45", "60", "75", "90", "120"]
         default: "45"
       matrix_attempts:
-        description: "phase resume-matrix only: hibernate-and-resume attempts, half of them with each entry first"
+        description: "phase resume-matrix only: hibernate-and-resume attempts, half of them with each entry first; in the clock run, attempts over all its conditions"
         type: choice
-        options: ["4", "8", "16"]
+        options: ["4", "8", "12", "16"]
         default: "16"
       matrix_first:
         description: "phase resume-matrix only: whose entry is first in the firmware's boot order in attempt 1 (then alternating)"
@@ -102,6 +102,10 @@ on:
         type: choice
         options: ["fast-startup", "cold"]
         default: "fast-startup"
+      clock_conditions:
+        description: "phase resume-matrix only. Empty: the matrix, on the stand-in PC as always. Else the clock run of report 5.32 INSTEAD of the matrix (matrix_first and matrix_history are not used): comma-separated conditions, today and at least one other: today, hyperv (the Hyper-V clock and timers), invtsc (an invariant time counter), each also with -one-port (without the second serial port)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -269,9 +273,10 @@ jobs:
         timeout-minutes: 6
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CLOCK_CONDITIONS: ${{ inputs.clock_conditions }}
         run: |
           python3 -u "$DR_CI/preflight.py" --work "$WORK" --out "$WORK/out" \
-            --phases "$PHASES_SELECTED" | tee -a "$GITHUB_STEP_SUMMARY"
+            --phases "$PHASES_SELECTED" --clock-conditions "$CLOCK_CONDITIONS" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Download from Microsoft (kept on the runner only)
         timeout-minutes: 20
@@ -782,6 +787,8 @@ jobs:
       # for it; 120 leaves 10 for the harness's own clean-up. Expected with the default history: 65 to 85 for sixteen
       # (report 5.30), nearly all of the 110 if every second one stalls. The step is red when Windows had a stop error in an
       # attempt; the matrix is finished, the evidence uploaded and phase final run all the same. Each attempt is written to matrix.json at once and named in the heartbeat's check run.
+      # With clock_conditions the step is the clock run instead (report 5.32): Fast Startup starts under other clocks and
+      # without the second serial port, clock.json and clock.md; it ends itself after experiment.CLOCK_TOTAL_MINUTES (60).
       - name: "Phase 15, resume-matrix: hibernate and resume again and again, TUR's entry first and Windows' first in turn"
         id: resume_matrix
         if: ${{ !cancelled() && steps.medium.outcome == 'success' && steps.inputs.outputs.resume_matrix == 'yes' && steps.install.outputs.installed == 'yes' }}
@@ -791,13 +798,14 @@ jobs:
           MATRIX_ATTEMPTS: ${{ inputs.matrix_attempts }}
           MATRIX_FIRST: ${{ inputs.matrix_first }}
           MATRIX_HISTORY: ${{ inputs.matrix_history }}
+          CLOCK_CONDITIONS: ${{ inputs.clock_conditions }}
         run: |
           python3 -u "$DR_CI/experiment.py" --phase resume-matrix \
             --work "$WORK" --iso "$WORK/media/windows.iso" --out "$WORK/out" \
             --budget-minutes "$BUDGET_MINUTES" --install-minutes "$INSTALL_MINUTES" \
             --job-started "$JOB_STARTED" --job-minutes "$JOB_MINUTES" \
             --matrix-attempts "$MATRIX_ATTEMPTS" --matrix-first "$MATRIX_FIRST" \
-            --matrix-history "$MATRIX_HISTORY"
+            --matrix-history "$MATRIX_HISTORY" --clock-conditions "$CLOCK_CONDITIONS"
 
       - name: "Evidence 15: results.md again, then the artifact guard"
         id: guard15

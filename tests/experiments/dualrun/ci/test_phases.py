@@ -21,6 +21,7 @@ needed), and ci/preflight.py's QEMU starts and heartbeat check with stand-ins.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -293,6 +294,8 @@ def drive(case_path: str, phase: str) -> int:
                 return None
             if self.machine.name in knobs.get("stalled", []) and not getattr(self.machine, "poked", False):
                 return None                          # resumed, but silent until a key press (run 48674813843)
+            if self.machine.name in knobs.get("asked_only", []):
+                return None                          # resumed: it says nothing until it is asked
             if self.machine.name in knobs.get("dead", []) + knobs.get("silent", []):
                 return None                          # stalled for good; or running, the agent silent (51222898415)
             if self.machine.name in knobs.get("never_ready", []):
@@ -317,7 +320,7 @@ def drive(case_path: str, phase: str) -> int:
             if "HiberbootEnabled 1" in script:
                 (tmp / "fast-startup-off").unlink(missing_ok=True)
             if script.strip() == "'alive'":
-                return "alive\n" if (m.stay or getattr(m, "poked", False)) and m.alive_ else ""
+                return "alive\n" if (m.stay or m.name in knobs.get("asked_only", []) or getattr(m, "poked", False)) and m.alive_ else ""
             if script == gs.LOCK_SCREEN:
                 return "logonui=1\n"
             if script.startswith("shutdown"):
@@ -509,7 +512,7 @@ def drive(case_path: str, phase: str) -> int:
             (tmp / f"store-{self.name}-{started_before}-end.fd").write_bytes(bytes(data))
             experiment.winvm.LIVE.append(self)
             record("machines", {"phase": phase, "name": self.name, "second_port": bool(self.cfg.get("second_channel")), "no_reboot": bool(self.cfg.get("no_reboot")), "cpus": self.cfg.get("cpus"),
-                                "memory_mb": self.cfg.get("memory_mb"), "hyperv": flags,
+                                "memory_mb": self.cfg.get("memory_mb"), "hyperv": flags, "cpu_extra": self.cfg.get("cpu_extra"),
                                 "hyperv_auto": bool(self.cfg.get("hyperv_auto")), "balloon": bool(self.cfg.get("balloon")),
                                 "disk": self.cfg["disk"], "uuid": (self.cfg.get("identity") or {}).get("uuid"),
                                 "tpm": str(self.tpm_dir) if self.tpm_dir else None,
@@ -617,6 +620,21 @@ def drive(case_path: str, phase: str) -> int:
     experiment.watchdog.STALL_WINDOW_S = 0.1
     experiment.NO_AGENT_BUTTON_S = 1
     experiment.SECOND_CHANNEL_AFTER_S = -1
+    experiment.RESUME_FIRST_ASK_S = knobs.get("first_ask", experiment.RESUME_FIRST_ASK_S)
+    experiment.CLOCK_RETURN_WAIT_S = 0.5
+    experiment.CLOCK_BUTTON_S = 1
+    experiment.CLOCK_TOTAL_MINUTES = knobs.get("clock_total", experiment.CLOCK_TOTAL_MINUTES)
+
+    def fake_clock_sample(machine):                # 5 s and, without the Hyper-V timers, 5,000 interrupts further at every look
+        machine.clock_looks = getattr(machine, "clock_looks", 0) + 1
+        ticks = 0 if machine.cfg.get("hyperv") else 1000
+        return {"at_s": 5.0 * machine.clock_looks, "lines": {"0": 5 * ticks * machine.clock_looks + 1, "4": 9}, "pins": []}
+
+    experiment.stallcpu.clock_sample = fake_clock_sample
+    if knobs.get("agent_log"):
+        gs_log = knobs["agent_log"]
+        original_ps = FakeAgent.ps
+        FakeAgent.ps = lambda self, script, *a, **k: gs_log if script == gs.AGENT_LOG else original_ps(self, script, *a, **k)
     experiment.MATRIX_WAIT_S = knobs.get("matrix_wait", experiment.MATRIX_WAIT_S)
     experiment.NATIVE_TIMEOUT_S = knobs.get("native_wait", experiment.NATIVE_TIMEOUT_S)
     experiment.MATRIX_TOTAL_MINUTES = knobs.get("matrix_total", experiment.MATRIX_TOTAL_MINUTES)
@@ -632,6 +650,8 @@ def drive(case_path: str, phase: str) -> int:
     if case.get("matrix"):
         args += ["--matrix-attempts", str(case["matrix"][0]), "--matrix-first", case["matrix"][1],
                  "--matrix-history", case["matrix"][2]]
+    if case.get("clock"):
+        args += ["--clock-conditions", case["clock"]]
     if case.get("job_started"):
         args += ["--job-started", str(case["job_started"]), "--job-minutes", str(case["job_minutes"])]
     return experiment.main(args)
@@ -1912,6 +1932,109 @@ class Phased(unittest.TestCase):
         self.assertNotIn("XMM", good.read_text())
         self.assertIn("1T:R~", (run.out / "matrix.md").read_text())
 
+    def test_a_resumed_agent_is_asked_and_its_log_is_read_whole(self):
+        import experiment
+        self.assertTrue(9 < experiment.RESUME_FIRST_ASK_S < 31)     # after every stall seen, before the fastest return seen
+        long_log = "\n".join(f"line {n} " + "x" * 90 for n in range(60))
+        run = self.matrix({"asked_only": ["pc-matrix-01-resume"], "first_ask": -1, "agent_log": long_log}, history="fast-startup")
+        self.assertEqual(self.code, 0, run.stdout[-3000:])
+        sessions = {s["tag"]: s for s in run.results()["sessions"]}
+        self.assertEqual(sessions["matrix-01-resume"]["hello"], {"ev": "resumed"})
+        self.assertLess(sessions["matrix-01-resume"]["agent_first_asked_at_s"], 5)
+        # Every attempt's first start and every answered resume, not only the cleaning starts; and all 60 lines.
+        for tag in [f"matrix-{n:02d}-{name}" for n in range(1, 5) for name in ("start", "resume")]:
+            self.assertEqual(len(sessions[tag]["agent_log"]), 60, tag)
+        rows = json.loads((run.out / "matrix.json").read_text())["rows"]
+        self.assertTrue(all(r["last_shutdown_seconds"] is not None and r["last_shutdown_button"] is None for r in rows))
+
+    CLOCK = "today,hyperv-one-port,today-one-port,hyperv"
+
+    def clock(self, knobs=None, attempts=8, conditions=CLOCK) -> Run:
+        run = self.make(dict({"matrix_wait": 0.5, "native_wait": 0.5}, **(knobs or {})),
+                        matrix=[attempts, "tur", "fast-startup"], clock=conditions)
+        for name in ("install", "native0"):
+            self.assertEqual(run.phase(name), 0)
+        self.code = run.phase("resume-matrix")
+        return run
+
+    def test_clock_run_that_works(self):
+        import clock
+        run = self.clock()
+        self.assertEqual(self.code, 0, run.stdout[-3000:])
+        record = json.loads((run.out / "clock.json").read_text())
+        planned = clock.plan(self.CLOCK.split(","), 8)
+        self.assertEqual([(r["condition"], r["outcome"], r["boot_type"]) for r in record["rows"]], [(c, "resumed", "0x1") for c in planned])
+        self.assertTrue(all(self.steps(r) == [(n, "done") for n in clock.STEPS] for r in record["rows"]))
+        # Every start of an attempt ran on its condition's machine, and the starts around them on today's.
+        machines = {m["name"]: m for m in run.lines("machines")}
+        for r in record["rows"]:
+            for start in ("start", "after-fast"):
+                m = machines[f"pc-clock-{r['attempt']:02d}-{start}"]
+                self.assertEqual((bool(m["hyperv"]), m["second_port"], m["cpu_extra"]),
+                                 ("hyperv" in r["condition"], "one-port" not in r["condition"], None))
+        self.assertEqual((machines["pc-matrix-setup"]["hyperv"], machines["pc-matrix-setup"]["second_port"]), ([], True))
+        self.assertEqual(machines["pc-clock-probe"]["cpu_extra"], "migratable=no,invtsc=on")
+        self.assertEqual({(r["condition"].split("-")[0], r["clock_line_cold_per_s"], r["clock_line_return_per_s"]) for r in record["rows"]},
+                         {("today", 1000.0, 1000.0), ("hyperv", 0.0, 0.0)})
+        self.assertEqual([f["verdict"] for f in record["reading"]["factors"]], ["no stall anywhere"] * 2)
+        self.assertEqual({n: p["result"] for n, p in self.parts(run, "resume-matrix").items()},
+                         {n: "done" for n in ("setup", *self.CLOCK.split(","))})
+        # No hibernation, the firmware's boot order untouched, no matrix, nothing left behind.
+        self.assertEqual(self.order(run), ["0003", "0002", "0000"])
+        self.assertFalse((run.out / "matrix.json").exists())
+        self.assertNotIn("left_not_shut_down", run.state())
+        self.assertEqual(run.phase("final"), 0)
+        final = next(m for m in run.lines("machines") if m["name"] == "pc-native-final")
+        self.assertEqual((final["hyperv"], final["second_port"]), ([], False))
+        self.assertEqual(self.outcome(run, "install,native0,resume-matrix,final")[0], 0)
+        self.assertIn("## The clock run", (run.out / "results.md").read_text())
+        guard = subprocess.run([sys.executable, "-B", str(CI / "artifact-guard.py"), str(run.out)], capture_output=True, text=True)
+        self.assertIn("artifact guard: 0 file(s) removed", guard.stdout)
+        self.assert_no_secrets(run)
+
+    def test_clock_run_with_stalls_and_silent_agents(self):
+        # 1 today: stalled. 2 hyperv-one-port: the agent silent, Windows' log says 0x1. 3 hyperv: stalled. 4 today-one-port:
+        # a fresh start. 5 hyperv-one-port: the cold start silent, given up.
+        dead = ["pc-clock-01-after-fast", "pc-clock-03-after-fast"]
+        run = self.clock({"dead": dead, "power_button_ignored": dead, "silent": ["pc-clock-02-after-fast", "pc-clock-05-start"],
+                          "fresh": ["pc-clock-04-after-fast"]})
+        self.assertEqual(self.code, 0, run.stdout[-3000:])
+        record = json.loads((run.out / "clock.json").read_text())
+        rows = record["rows"]
+        self.assertEqual([r["condition"] for r in rows[:5]], ["today", "hyperv-one-port", "hyperv", "today-one-port", "hyperv-one-port"])
+        self.assertEqual([r["outcome"].split(":")[0] for r in rows], ["stalled", "resumed", "stalled", "fresh start", "not done", *["resumed"] * 3])
+        self.assertEqual(rows[0]["processors"], {"1": "running in a short loop"})
+        # The cleaning start ran on the machine whose session it may take up.
+        machines = {m["name"]: m for m in run.lines("machines")}
+        self.assertTrue(machines["pc-clock-03-clean"]["hyperv"])
+        self.assertFalse(machines["pc-clock-01-clean"]["hyperv"])
+        self.assertTrue(all(c["clean"] for r in rows for c in r.get("cleaning_starts", [])))
+        by = {f["name"]: f for f in record["reading"]["factors"]}
+        self.assertEqual((by["clock hyperv"]["stalled"], by["clock hyperv"]["verdict"]), (1, "does not avoid it"))
+        self.assertIn("not worth doing: a stall happened", record["reading"]["long_run"])
+        self.assertEqual(by["no second port"]["stalled"], 0)
+        self.assertEqual(self.parts(run, "resume-matrix")["hyperv-one-port"]["result"].split(":")[0], "not done")
+        self.assertEqual(self.outcome(run, "resume-matrix")[0], 1)
+
+    def test_clock_run_gives_up_a_condition_and_keeps_its_time(self):
+        run = self.clock({"silent": [f"pc-clock-{n:02d}-start" for n in range(1, 13)
+                                     if n in (2, 4, 6, 8, 10, 12)]}, attempts=12, conditions="today,hyperv")
+        record = json.loads((run.out / "clock.json").read_text())
+        self.assertEqual(sum(len([r for r in record["rows"] if r["condition"] == c]) for c in ("today", "hyperv")), len(record["rows"]))
+        self.assertTrue(all(v.startswith("2 attempts in a row measured nothing") for v in record["dropped"].values()))
+        run = self.clock({"clock_total": 5})
+        record = json.loads((run.out / "clock.json").read_text())
+        self.assertEqual(record["rows"], [])
+        self.assertIn("the time budget", record["stopped"])
+        self.assertIn("not done", run.results()["phases"]["resume-matrix"]["status"])
+
+    def test_without_the_clock_input_the_matrix_is_as_it_was(self):
+        run = self.clock(conditions="", attempts=4)
+        self.assertEqual(self.code, 0)
+        self.assertTrue((run.out / "matrix.json").exists())
+        self.assertFalse((run.out / "clock.json").exists())
+        self.assertFalse(any(m["hyperv"] or m["cpu_extra"] for m in run.lines("machines") if m["name"].startswith("pc-")))
+
     def test_matrix_stop_errors_make_the_run_red_and_do_not_stop_it(self):
         crash = ["pc-matrix-02-resume", "pc-matrix-03-resume", "pc-matrix-04-start"]
         run = self.matrix({"stop_error": crash}, history="fast-startup")
@@ -2385,8 +2508,17 @@ class Preflight(unittest.TestCase):
              mock.patch.object(preflight, "run_text", lambda *a: 'name "hv-balloon"\n'), \
              mock.patch.object(preflight.subprocess, "run", fake_run), \
              mock.patch.object(preflight.time, "sleep", lambda s: None):
-            record = preflight.check_qemu(work, out)
+            record = preflight.check_qemu(work, out, ["today", "hyperv-one-port", "today-one-port"])
+            with mock.patch.object(preflight.stallcpu, "invariant_tsc", lambda machine: False):
+                refused = preflight.check_qemu(work, out, ["today", "invtsc"])
         self.assertTrue(record["ok"], record)
+        # The clock run's machines (report 5.32), before the download; one whose time counter QEMU drops fails the check.
+        self.assertFalse(refused["ok"])
+        self.assertIn("does not offer", refused["machines"]["pc-clock-invtsc"]["error"])
+        started[:] = [m for m in started if "invtsc" not in m.name]
+        clocks = {m.name.removeprefix("preflight-qemu-"): m.cfg for m in started if "pc-clock-" in m.name}
+        self.assertEqual({n: (c["hyperv"], c["second_channel"]) for n, c in clocks.items()}, {
+            "pc-clock-hyperv-one-port": (["hv-vpindex", "hv-synic", "hv-time", "hv-stimer"], False), "pc-clock-today-one-port": ([], False)})
         by = {m.name.replace("preflight-qemu-", ""): m.cfg for m in started}
         # TUR's entry (phase native0b) in a blank copy of the template, read back, and the stand-in PC started
         # once with that store, as a native start (no CD drives, its own TPM).
@@ -2608,6 +2740,22 @@ class Workflow(unittest.TestCase):
         self.assertIn('--matrix-attempts "$MATRIX_ATTEMPTS" --matrix-first "$MATRIX_FIRST"', step)
         self.assertIn("MATRIX_ATTEMPTS: ${{ inputs.matrix_attempts }}", step)
         self.assertIn("MATRIX_FIRST: ${{ inputs.matrix_first }}", step)
+
+    def test_clock_input(self):
+        import clock
+        import experiment
+        self.assertEqual(self.options("clock_conditions"), ([], ""))
+        for name in clock.CONDITIONS:
+            self.assertEqual(clock.parse(f"today,{name}" if name != "today" else ""), ["today", name] if name != "today" else [])
+        for needle in ("--phase resume-matrix ", "preflight.py\" "):
+            step = self.step_with(needle)
+            self.assertIn('--clock-conditions "$CLOCK_CONDITIONS"', step)
+            self.assertIn("CLOCK_CONDITIONS: ${{ inputs.clock_conditions }}", step)
+        self.assertLess(experiment.CLOCK_TOTAL_MINUTES, experiment.PHASE_MINUTES["resume-matrix"] - experiment.PHASE_MARGIN_MINUTES)
+        self.assertGreater(experiment.CLOCK_ATTEMPT_MOST_MINUTES, experiment.CLOCK_ATTEMPT_LEAST_MINUTES)
+        self.assertGreater(experiment.CLOCK_RETURN_WAIT_S, experiment.watchdog.STALL_WINDOW_S + 9)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            experiment.main(["--phase", "resume-matrix", "--work", "w", "--iso", "i", "--out", "o", "--clock-conditions", "hyperv"])
 
     def test_every_step_has_a_limit_and_nothing_waits_or_retriggers(self):
         for step in self.steps:

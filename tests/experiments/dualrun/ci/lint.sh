@@ -38,9 +38,9 @@ sys.exit(0 if result["ok"] else 1)
 PY
 
 echo "== unit tests (the hibernation file's states, the watchdog's decision, the medium comparison, the heartbeat,"
-echo "   the targeted cleanup, the run's last step, the resume matrix's bookkeeping, the register capture of a stalled start,"
+echo "   the targeted cleanup, the run's last step, the resume matrix's and the clock run's bookkeeping, the register capture of a stalled start,"
 echo "   the phased run end to end with stand-ins for QEMU, the launcher and GitHub)"
-for t in test_ntfs test_watchdog test_heartbeat test_cleanup test_outcome test_matrix test_stallcpu test_phases; do
+for t in test_ntfs test_watchdog test_heartbeat test_cleanup test_outcome test_matrix test_clock test_stallcpu test_phases; do
   python3 -B "$here/ci/$t.py"
 done
 

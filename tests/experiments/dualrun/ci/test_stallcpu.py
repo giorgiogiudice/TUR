@@ -116,6 +116,34 @@ class Machine:
         return 1.0
 
 
+class ClockSample(unittest.TestCase):
+    PIC = "ioapic0: ver=0x20 id=0x00 sel=0x26 (redir[11])\r\n  pin 0  0x1 dest=0\r\n  pin 2  0x02000000000008d1 dest=2 vec=209\r\n" \
+          "  pin 3  0x0700000000000980 dest=7 vec=128\r\n  pin 23 0x1 dest=0\r\n"
+
+    def ask(self, answer):
+        monitor = Monitor(answer)
+        self.addCleanup(monitor.close)
+        qmp = Qmp(monitor.path, timeout=20)
+        self.addCleanup(qmp.close)
+        return Machine(qmp, pathlib.Path("."))
+
+    def test_the_lines_and_pins(self):
+        said = {"info irq": "IRQ statistics for kvm-ioapic:\r\n 0: 43365\r\n 4: 1416\r\n" + SECRET + "\r\nIRQ statistics for kvm-i8259:\r\n 0: 7\r\n",
+                "info pic": self.PIC + SECRET + "\r\n"}
+        record = stallcpu.clock_sample(self.ask(lambda m: said[m["arguments"]["command-line"]]))
+        self.assertEqual(record["lines"], {"0": 43365, "4": 1416})          # the I/O APIC's, not the old controller's
+        self.assertEqual([p.split()[1] for p in record["pins"]], ["2", "3"])
+        self.assertNotIn(SECRET, json.dumps(record))
+        self.assertEqual(stallcpu.clock_sample(object())["lines"], {})
+
+    def test_the_invariant_time_counter(self):
+        def answer(message):
+            return [{"cpu-index": 0, "qom-path": "/cpu0"}] if message["execute"] == "query-cpus-fast" else \
+                message["arguments"] == {"path": "/cpu0", "property": "invtsc"}
+        self.assertIs(stallcpu.invariant_tsc(self.ask(answer)), True)
+        self.assertIsNone(stallcpu.invariant_tsc(object()))
+
+
 class Capture(unittest.TestCase):
     def capture(self, answer, **limits) -> tuple[dict, str, list]:
         monitor = Monitor(answer)

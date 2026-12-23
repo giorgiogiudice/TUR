@@ -301,6 +301,30 @@ def processors_moved(vcpus: dict | None) -> bool | None:
     return False if known else None
 
 
+def processors_said(vcpus: dict | None) -> dict[str, str]:
+    """Per virtual processor, in words, for the evidence (report 5.32): `processors_moved` is False for halted
+    processors and for one that turns in a short loop at full load, and those are different stalls. For reading only:
+    the judgement below does not use it."""
+    said = {}
+    for cpu, positions in (vcpus or {}).items():
+        if len(positions) < 2:
+            said[cpu] = "read once"
+            continue
+        first, last = positions[0], positions[-1]
+        try:
+            distance = abs(int(first["pc"], 16) - int(last["pc"], 16))
+        except (KeyError, TypeError, ValueError):
+            said[cpu] = "not read"
+            continue
+        if first.get("hlt") != last.get("hlt"):
+            said[cpu] = "halted, then running" if first.get("hlt") else "running, then halted"
+        elif distance > SAME_PLACE_BYTES:
+            said[cpu] = "running, moved" if not first.get("hlt") else "halted at two places"
+        else:
+            said[cpu] = "halted" if first.get("hlt") else "running in a short loop"
+    return said
+
+
 def judge_silence(screens: list[dict], vcpus: dict | None = None, alive: bool = True) -> dict:
     """What a start without an answer from TUR's agent is: {"state", "evidence"}.
 
@@ -330,7 +354,7 @@ def judge_silence(screens: list[dict], vcpus: dict | None = None, alive: bool = 
             clocks.append(found.group(0))
     moved = processors_moved(vcpus)
     evidence = {"screen_unchanged": unchanged, "window_s": round(seen[-1]["t"] - window[0]["t"], 1) if window else None,
-                "looks": len(seen), "processors_moved": moved, "boot_screen": boot_screen,
+                "looks": len(seen), "processors_moved": moved, "processors": processors_said(vcpus), "boot_screen": boot_screen,
                 "clock_read": clocks[-6:] or None}
     stalled = unchanged is True and (moved is False or boot_screen is not None)
     return {"state": STALLED if stalled else SILENT, "evidence": evidence}
