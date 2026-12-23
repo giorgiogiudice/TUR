@@ -6,6 +6,10 @@
 //! contacts any other machine until the person switches participation on, and
 //! no relay or bootstrap server is built in.** The list of relays is empty
 //! until the person puts one in it.
+//!
+//! In the same way a node **stores nothing for others** until the person
+//! switches hosting on, sets both limits above zero, and gives another node
+//! the ability `blob-store`.
 
 use std::path::Path;
 
@@ -25,7 +29,16 @@ pub const MAX_PEERS_LIMIT: u32 = 1024;
 const DEFAULT_MAX_PEERS: u32 = 64;
 
 /// The names of the settings, as [`Settings::set`] takes them.
-pub const SETTING_NAMES: [&str; 5] = ["enabled", "listen", "lan_discovery", "relays", "max_peers"];
+pub const SETTING_NAMES: [&str; 8] = [
+    "enabled",
+    "listen",
+    "lan_discovery",
+    "relays",
+    "max_peers",
+    "hosting_enabled",
+    "hosting_quota_bytes",
+    "hosting_quota_per_peer_bytes",
+];
 
 /// The settings. A property that is absent from the file has its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +64,16 @@ pub struct Settings {
     /// How many nodes can be trusted at the same time.
     #[serde(default = "default_max_peers")]
     pub max_peers: u32,
+    /// Whether sites are kept here for other nodes. Off by default.
+    #[serde(default)]
+    pub hosting_enabled: bool,
+    /// How many bytes all other nodes together may have kept here. Zero by
+    /// default.
+    #[serde(default)]
+    pub hosting_quota_bytes: u64,
+    /// How many bytes one other node may have kept here. Zero by default.
+    #[serde(default)]
+    pub hosting_quota_per_peer_bytes: u64,
 }
 
 fn default_max_peers() -> u32 {
@@ -66,6 +89,9 @@ impl Default for Settings {
             lan_discovery: false,
             relays: Vec::new(),
             max_peers: DEFAULT_MAX_PEERS,
+            hosting_enabled: false,
+            hosting_quota_bytes: 0,
+            hosting_quota_per_peer_bytes: 0,
         }
     }
 }
@@ -74,7 +100,7 @@ impl Settings {
     /// Changes one setting by its name.
     ///
     /// Switches take `true` or `false`; `relays` takes addresses separated by
-    /// commas, or an empty text for none; `max_peers` takes a number.
+    /// commas, or an empty text for none; the others take a number.
     ///
     /// # Errors
     ///
@@ -97,6 +123,11 @@ impl Settings {
                 changed.max_peers = value
                     .parse::<u32>()
                     .map_err(|_| invalid("max_peers takes a number"))?;
+            }
+            "hosting_enabled" => changed.hosting_enabled = switch(name, value)?,
+            "hosting_quota_bytes" => changed.hosting_quota_bytes = bytes(name, value)?,
+            "hosting_quota_per_peer_bytes" => {
+                changed.hosting_quota_per_peer_bytes = bytes(name, value)?;
             }
             _ => {
                 return Err(invalid(&format!(
@@ -188,6 +219,12 @@ fn switch(name: &str, value: &str) -> Result<bool, NetworkError> {
     }
 }
 
+fn bytes(name: &str, value: &str) -> Result<u64, NetworkError> {
+    value
+        .parse::<u64>()
+        .map_err(|_| invalid(&format!("{name} takes a number of bytes")))
+}
+
 fn invalid(detail: &str) -> NetworkError {
     NetworkError::new(NetworkCode::SettingInvalid, detail)
 }
@@ -205,6 +242,9 @@ mod tests {
         assert!(!settings.lan_discovery);
         assert!(settings.relays.is_empty());
         assert_eq!(settings.max_peers, 64);
+        assert!(!settings.hosting_enabled);
+        assert_eq!(settings.hosting_quota_bytes, 0);
+        assert_eq!(settings.hosting_quota_per_peer_bytes, 0);
         assert_eq!(settings.validate(), Ok(()));
         // And the same for a file that says nothing.
         let read = Settings::from_json("{\"schema_version\":1}");
@@ -221,6 +261,11 @@ mod tests {
             .set("relays", "https://a.example, https://b.example")
             .expect("set");
         settings.set("max_peers", "3").expect("set");
+        settings.set("hosting_enabled", "true").expect("set");
+        settings.set("hosting_quota_bytes", "2000").expect("set");
+        settings
+            .set("hosting_quota_per_peer_bytes", "1000")
+            .expect("set");
         let expected = Settings {
             schema_version: 1,
             enabled: true,
@@ -231,6 +276,9 @@ mod tests {
                 "https://b.example".to_owned(),
             ],
             max_peers: 3,
+            hosting_enabled: true,
+            hosting_quota_bytes: 2000,
+            hosting_quota_per_peer_bytes: 1000,
         };
         assert_eq!(settings, expected);
         settings.set("relays", "").expect("set");
@@ -238,6 +286,20 @@ mod tests {
         for name in SETTING_NAMES {
             assert!(settings.set(name, "no such value").is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_file_from_before_there_was_hosting_is_read() {
+        let text = "{\"schema_version\":1,\"enabled\":true,\"listen\":true,\
+                    \"lan_discovery\":false,\"relays\":[\"https://a.example\"],\"max_peers\":7}";
+        let expected = Settings {
+            enabled: true,
+            listen: true,
+            relays: vec!["https://a.example".to_owned()],
+            max_peers: 7,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_json(text), Ok(expected));
     }
 
     #[test]
@@ -249,6 +311,8 @@ mod tests {
             ("max_peers", "1025"),
             ("max_peers", "-1"),
             ("relays", "relay"),
+            ("hosting_quota_bytes", "10 GB"),
+            ("hosting_quota_per_peer_bytes", "-1"),
             ("other", "true"),
         ] {
             let error = settings.set(name, value).expect_err("refused");

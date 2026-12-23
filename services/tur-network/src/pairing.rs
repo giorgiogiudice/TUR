@@ -497,6 +497,7 @@ impl Inviter {
                 abilities: invitation.abilities.clone(),
                 added_at: now,
                 revoked_at: None,
+                domain: None,
             },
             short_code: invitation.secret.short_code(own, remote),
         };
@@ -692,6 +693,7 @@ impl Joiner {
                 abilities: vec![Ability::Connect, Ability::Message],
                 added_at: now,
                 revoked_at: None,
+                domain: None,
             },
             short_code: secret.short_code(remote, &self.own),
         })

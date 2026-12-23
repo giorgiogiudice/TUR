@@ -59,6 +59,15 @@ pub struct TrustEntry {
     pub added_at: u64,
     /// When it was revoked, in Unix seconds, if it was.
     pub revoked_at: Option<u64>,
+    /// What the node shares its fate with, such as `home` or a data centre:
+    /// two nodes with the same text here are likely to fail together, and
+    /// count as one copy of a site ([`crate::hosting`]).
+    ///
+    /// It is what the person knows and wrote down, with the limits of a
+    /// label. No software can verify that two computers are in different
+    /// places.
+    #[serde(default)]
+    pub domain: Option<String>,
 }
 
 /// Checks that a text can be used as a label.
@@ -136,10 +145,38 @@ impl TrustStore {
     /// [`NetworkCode::LabelInvalid`] if the label is not usable.
     pub fn reinstate(&mut self, mut entry: TrustEntry) -> Result<(), NetworkError> {
         validate_label(&entry.label)?;
+        if let Some(domain) = &entry.domain {
+            validate_label(domain)?;
+        }
         entry.abilities.sort_unstable();
         entry.abilities.dedup();
         self.entries.insert(entry.node, entry);
         Ok(())
+    }
+
+    /// Changes what a trusted node may do and its failure domain. Everything
+    /// else about it stays.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::PeerUnknown`], [`NetworkCode::PeerRevoked`], and
+    /// [`NetworkCode::LabelInvalid`] for the domain; nothing is changed then.
+    pub fn change(
+        &mut self,
+        node: &NodeId,
+        abilities: Vec<Ability>,
+        domain: Option<String>,
+    ) -> Result<(), NetworkError> {
+        let Some(present) = self.entries.get(node) else {
+            return Err(NetworkError::new(
+                NetworkCode::PeerUnknown,
+                format!("node {node} is not in the trust list"),
+            ));
+        };
+        let mut entry = present.clone();
+        entry.abilities = abilities;
+        entry.domain = domain;
+        self.add(entry)
     }
 
     /// Marks a node as revoked. One that was revoked before keeps the time.
@@ -279,6 +316,7 @@ mod tests {
             abilities: vec![Ability::Connect, Ability::Message],
             added_at: NOW,
             revoked_at: None,
+            domain: None,
         }
     }
 
@@ -327,6 +365,39 @@ mod tests {
             .revoke(&secret(9).node_id(), NOW)
             .expect_err("not in the list");
         assert_eq!(error.code, NetworkCode::PeerUnknown);
+    }
+
+    #[test]
+    fn abilities_and_domain_are_changed_together() {
+        let mut store = store();
+        let one = secret(1).node_id();
+        let abilities = vec![Ability::Connect, Ability::BlobStore];
+        let domain = Some("home".to_owned());
+        store
+            .change(&one, abilities.clone(), domain.clone())
+            .expect("changed");
+        let entry = store.get(&one).expect("there");
+        assert_eq!(entry.abilities, abilities);
+        assert_eq!(entry.domain, domain);
+        assert_eq!(entry.label, "node 1");
+        let text = store.to_json().expect("written");
+        assert_eq!(TrustStore::from_json(&text), Ok(store.clone()));
+
+        let bad = store.change(&one, Vec::new(), Some("a\nb".to_owned()));
+        assert_eq!(bad.expect_err("refused").code, NetworkCode::LabelInvalid);
+        let unknown = store.change(&secret(9).node_id(), Vec::new(), None);
+        assert_eq!(unknown.expect_err("refused").code, NetworkCode::PeerUnknown);
+        store.revoke(&one, NOW).expect("revoked");
+        let revoked = store.change(&one, abilities, None);
+        assert_eq!(revoked.expect_err("refused").code, NetworkCode::PeerRevoked);
+    }
+
+    #[test]
+    fn a_list_from_before_there_were_domains_is_read() {
+        let text = store().to_json().expect("written");
+        let old = text.replace(",\n      \"domain\": null", "");
+        assert_ne!(old, text);
+        assert_eq!(TrustStore::from_json(&old), Ok(store()));
     }
 
     #[test]

@@ -37,7 +37,7 @@
           "enum": ["own-node", "peer"]
         },
         "abilities": {
-          "description": "What the node may do. Everything needs connect. blob-fetch, blob-store, sync and compute-run are reserved: not implemented.",
+          "description": "What the node may do. Everything needs connect. blob-fetch: fetch what is kept here. blob-store: have sites kept here, within the hosting settings. sync and compute-run are reserved: not implemented.",
           "type": "array",
           "items": {
             "enum": ["connect", "message", "blob-fetch", "blob-store", "sync", "compute-run"]
@@ -52,6 +52,11 @@
           "description": "When the node was revoked, in seconds since the Unix epoch; null while it is trusted.",
           "type": ["integer", "null"],
           "minimum": 0
+        },
+        "domain": {
+          "description": "What the node shares its fate with, such as a building: nodes with the same text count as one copy of a site. The person's own knowledge, which no software can verify; null or absent if nothing was noted. No control characters.",
+          "type": ["string", "null"],
+          "maxLength": 64
         }
       }
     }
