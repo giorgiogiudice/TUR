@@ -60,7 +60,9 @@ phase of that time ran, and every assertion held.
 **Since then the harness has changed again**: pairing has the step in which a
 person compares the digits, and P2b and P9 are new. Run 51234890429 (commit
 `f56ae4f`) had this harness and was green: every phase ran, P2b and P9
-included, and every assertion held.
+included, and every assertion held. P10 and P10b came after that. Their runs, and
+what the other phases measured in the second of them, are
+[below](#the-first-run-51263296689).
 
 ## Run it
 
@@ -156,7 +158,9 @@ tested.
 
 ## P10: a name changes hands
 
-**Written, not yet run.** What follows was written down before the first run.
+**Run twice: first broken off by [a mistake in the harness](#the-first-run-51263296689),
+then green ([results](#the-second-run-51265837835)).** What follows was written down
+before the first run, and stands as it was.
 
 > **Hypothesis.** A name changes hands between separate processes behind
 > routers with one witness down, and a follower that is cut off refuses rather
@@ -249,7 +253,7 @@ P10b included, ran, and every assertion in them held.
   78 kB with the followers and sent about 100 kB to the others. No packet of the
   ledger had another address at its end, and P8 held with the witnesses there.
 
-Changed since then, and **not yet run**:
+Changed since then, and in the second run:
 
 - A place (n1) and the name of the daemon that is there (n1-3) are two things.
   Step 8 had the same mistake and would have ended the next run.
@@ -263,6 +267,51 @@ Changed since then, and **not yet run**:
   that is a `harness error` too.
 - The invented daemons of `rehearsal.py` have the names that real ones have after
   P3. With them the self-test finds both mistakes in the harness of that run.
+
+### The second run: 51265837835
+
+Commit `07674d5`, 2026-12-23, Linux 7.0.0-1020-azure, with the delay of 20 ms.
+**Green: every phase ran and every assertion held.** In P10 all twelve steps came to
+their end, 69 assertions held, and it took 68.7 s. The hypothesis held in this one
+run, and none of the four kill criteria was met.
+
+| Kill criterion | What was looked at | Met |
+|---|---|---|
+| A follower reports an owner that was never final | 14 different answers of the followers about the owner, each compared with the final history at the height it named | no |
+| The gateway serves a name beyond the limit | 53 answers 200 under the name, all at n3. The oldest confirmation behind one was 14.98 s old, and the limit was 15 s | no |
+| A secret key of an owner outside its directory | State directories, operations and logs. The search found the keys where they belong | no |
+| A packet of the ledger to somebody else | Every packet to or from a witness | no |
+
+| | Measured, in seconds |
+|---|---|
+| A quorum confirms, from the start of a follower (step 1) | at most 0.67, 0.48 and 0.28 for n1, n2 and n3 |
+| Announcement final; registration final at n1; known at all three (step 2) | 2.33; 6.34; 7.34. At least 3 of them are the age that an announcement must have |
+| Alice's site as the target: final; known at all three (step 3) | 2.53; 3.54 |
+| The offer, **with w4 killed**: final at n1; listed at n2 (step 4) | 4.32; 5.28 |
+| The acceptance, with w4 down: final at n2; known at all three (step 5) | 8.86; 8.89 |
+| With w3 stopped as well, the operation stayed undecided for (step 9) | 12.45, asked 25 times, and no follower reported it |
+| From the start of w3: that operation final; known at all three | 4.10; 4.12 |
+| From the start of w4: the same final height as the others; all followers confirmed | 0.27; 0.31 |
+| Bob's site as the target: final; known at all three (step 7) | 3.51; 3.53 |
+| From the cut until the gateway of n3 answers 503 (step 10) | 14.29. The limit counts from the last confirmation, which was before the cut |
+| From the end of the cut until n3 serves the name again | 0.86 |
+
+- **The refusals** of step 6 had the codes that were expected. n1 made them itself, so
+  nothing here shows that a witness would refuse as well.
+- **w4 after `SIGKILL`** had its record of votes and was not silent. No witness had
+  evidence against another. That is no proof that none voted twice: it says that
+  nobody noticed.
+- **Bytes of whole packets**, from the followers, to them, and to the other witnesses:
+  w1 136 kB, 673 kB, 1085 kB; w2 134, 672, 1087; w3 214, 694, 1053; w4 173, 434, 710.
+- **The rest of the run:** a direct path 3 times of 3 (P3); the relay killed for 41.1 s
+  without effect (P4); the site in 0.74 s directly and 1.37 s through the relay (P9);
+  n1 connected with both others 0.9 s after the names were switched off (P10b); n2
+  back 0.5 s after it was killed (P6); messages after 15.7 s and a direct path after
+  25.9 s with another address outside (P7); 24 266 packets captured, none dropped, none
+  to a stranger (P8).
+
+It is **one** run of a story in which nobody lies. The administrator in it is Bob's, so
+it does not show that one of Alice's loses their rights.
 
 ## Reading the results
 

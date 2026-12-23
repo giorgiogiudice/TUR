@@ -11,16 +11,19 @@ This component is a library, `tur_names`, and a command-line program,
 threads and no clock: time and messages are passed in, and what to do comes
 out. `src/state.rs` (the rules for names) and `src/witness.rs` (the agreement)
 are the places to begin. The daemon [`tur-networkd`](../tur-networkd) carries
-the ledger over QUIC, so far on loopback only.
+the ledger over QUIC, so far on single machines only.
 
 Status: an experiment, not in the image. No ledger exists outside the tests.
-**Proven by** `exp-network` run 51245346235 at commit 12aedd4: green as committed
-(Clippy, formatting, lockfile), 222 tests: 169 unit, 11 of the command line, 12 of
-the agreement, 13 of the demonstration, 17 of names. All witnesses there are
-simulated, in one process. The same code, unchanged, was then carried by whole
-daemons in run 51249210086 at commit a0d2296 (8 tests, on loopback, in one
-process on one CI machine); see [the daemon's README](../tur-networkd/README.md#names).
-The three runs before were red: 51238729662 (bd8b2b5) and 51242381003 (35a3fe6)
+**Proven by** `exp-network` run 51253287492 at commit fef50d1: Clippy clean, lockfile
+as committed, 233 tests passed: 174 unit, 11 of the command line, 16 of the agreement,
+15 of the demonstration, 17 of names. The run is red for formatting only; commit
+545dcf1 is that patch, and the tests have not run again on it. All witnesses there are
+simulated, in one process. The last run that is green as committed is 51245346235 at
+12aedd4, with 222 tests, before a witness with a new store was silent. Whole daemons
+carry the ledger in runs 51255306781 (in one process, on loopback) and 51265837835
+(separate processes behind simulated routers, with this program signing); see
+[the daemon's README](../tur-networkd/README.md#names).
+The three runs before those were red: 51238729662 (bd8b2b5) and 51242381003 (35a3fe6)
 for one test each that expected or prepared the wrong thing, 51244674312 (8c07e40)
 for one line that Clippy refused in a test. Nothing has run between two
 computers, and nobody from outside has read the code.
@@ -342,13 +345,12 @@ tur-names state show state.json --name mycompany.tur.alt
 and four words to read aloud. Compare them before you sign or send. A saved
 state holds no votes, so use only one that your own follower wrote.
 
-**No program writes a saved state yet.** The library can
-(`Follower::snapshot`), and the daemon does not offer it. With the daemon, give
+`tur-networkd names state export FILE` writes a saved state. Without one, give
 `--genesis genesis.json --epoch N --record-version N` in place of `--state`, and
 `--transfer ID` for an answer to an offer. `tur-networkd names show` and `names
 offers` print those values, and the names below that a transfer does not include.
-**No program prints the identifier of a site's record either**, which `--pin
-NUMBER:RECORD` needs.
+What `--pin NUMBER:RECORD` needs is printed by `tur-networkd site status`, `site list`
+and `names show`.
 
 ## How it is carried
 
@@ -373,15 +375,16 @@ prevent.
   not. Lifetimes are tested beside the rules, because the simulation is short.
 - `tests/consensus.rs`: 128 schedules with late and lost messages, partitions,
   crashes and one dishonest witness, in which six people register, change, trade
-  and recover three names. The final blocks are executed again independently: no
-  two nodes contradict each other, no name has two owners, one of an acceptance
-  and a cancellation counts, and the follower said nothing else. 48 schedules
+  and recover three names. At the end the final blocks are executed again, by the
+  same rules and without the chain of any node: no
+  two nodes contradict each other, no name has two owners in one epoch, exactly one
+  thing ended each offer, and the follower said nothing else. 48 schedules
   with crashes at the moment of a vote, and 24 with a disk that is lost then. And
   the bounds for speed and silence in a calm network.
 - `tests/cli.rs`: the program itself.
 
 The simulation in `tests/support` replaces the network. It shows how the rules
-behave and not how a real network does. The three hundred schedules contain
-announcements only, no transfers: they test the agreement, not the rules for
-names. The tests with whole daemons are in
+behave and not how a real network does. The people in the schedules do not use
+administrators, names below names, the guard, renewals or fixed versions, and they all
+use one follower. The tests with whole daemons are in
 [`tur-networkd/tests/names.rs`](../tur-networkd/tests/names.rs).

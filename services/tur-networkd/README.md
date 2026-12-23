@@ -12,17 +12,15 @@ connections that are dialled by Ed25519 key. The key is that of the node, so
 the identity iroh proves is the node identifier.
 
 Status: an experiment, not in the image. It is written without a compiler
-(ADR-0005) and built by CI only. **Proven by** `exp-network` run 51249210086 at
-commit a0d2296: green as committed, 119 tests (94 unit, 7 with whole daemons on
-loopback, 8 with the ledger of names, 1 with a relay, 9 with sites and the
-gateway); and run 51252540147, 123 tests (96 unit, 10 with the ledger). What was
-written after that is named under [Names](#names) and **not yet run**. Before the
-ledger of names: run 51234066928 at f56ae4f, 90 tests. The simulated routers of
-`tests/nat`: runs 51225103517, 51227722689 and 51234890429; the last two held in
-full, the first failed one check because of a packet of the harness. All of it on
+(ADR-0005) and built by CI only. **Proven by** `exp-network` run 51255306781 at
+commit 05d20af: green as committed, 129 tests (100 unit, 7 with whole daemons on
+loopback, 12 with the ledger of names, 1 with a relay, 9 with sites and the
+gateway). Before the ledger of names: run 51234066928 at f56ae4f, 90 tests. The
+simulated routers of `tests/nat`: runs 51225103517, 51227722689, 51234890429,
+51263296689 and, with the ledger of names, 51265837835. The first and the fourth
+were red because of the harness; the others held in full. All of it on
 single CI machines, never between two real computers, and the gateway never with a
-browser. The experiment with routers ran before the ledger of names was there and
-has no phase for it.
+browser.
 
 ## What it never does
 
@@ -149,7 +147,7 @@ Without `--state-dir`, the state is where `tur-network` has it.
 ## Names
 
 Status: an experiment, off unless asked for. **Proven by** `tests/names.rs` in run
-51249210086 at commit a0d2296: 8 tests with up to four witnesses and three
+51255306781 at commit 05d20af: 12 tests with up to four witnesses and three
 followers, each a whole daemon with its own key and state directory, over real QUIC
 on loopback, **in one process on one CI machine**, with epochs of 400 ms. They show:
 
@@ -163,23 +161,24 @@ on loopback, **in one process on one CI machine**, with epochs of 400 ms. They s
   that another one noticed;
 - a node that is cut off gets 503 from its gateway after the limit;
 - a follower, and a node without a ledger, refuse the protocol to strangers; a
-  witness closes a connection that floods it or sends what it may not.
+  witness closes a connection that floods it or sends what it may not;
+- the exported state is all that the offline program needs for an offer and its
+  acceptance, and a name goes on showing one version of a site; both with the text
+  commands below;
+- a witness whose directory was deleted is silent for 66 epochs while the other three
+  go on, also over a restart, and then its vote is needed and given;
+- `names witness-init` refuses wherever a witness has left something.
 
-**Not shown:** independent computers or operators, a real network or routers, a
-witness that lies (only the simulation of `tur-names` has those), clocks that
-disagree, 64 guests at once, a full queue, epochs of the usual length, a name that
-shows one version only, a browser, and the text commands below: the tests speak to
-the control socket and sign with the library.
+And by the phase P10 of [`tests/nat`](tests/nat/README.md#p10-a-name-changes-hands), run
+51265837835 at commit 07674d5: the story of the brief once more, between **separate
+processes** in network namespaces of one machine, with the followers behind simulated
+routers, one witness killed with `SIGKILL`, another stopped, a follower cut off, and
+every operation signed by the program `tur-names`. Epochs of one second.
 
-Run 51252540147 added two tests, which use the text commands: exporting the state
-for the offline program, and keeping a version that a name shows. That a proof of
-broken rules is kept has unit tests only.
-
-Written after that and **not yet run**: the silence of a witness that has no record
-of its votes, and `names witness-init`. In `tests/names.rs`, a witness whose
-directory is deleted has to stay silent for 66 epochs while the other three go on,
-and then its vote has to be needed and given; and the command has to refuse
-wherever a witness has left something.
+**Not shown:** independent computers or operators, a real network, a witness that lies
+(only the simulation of `tur-names` has those; that a proof of broken rules is kept has
+unit tests only), clocks that disagree, 64 guests at once, a full queue, epochs of the
+usual two seconds, sub-names and recovery with daemons, and a browser.
 
 A ledger says who owns which name and which site it shows. The rules are those of
 [`tur-names`](../tur-names); this daemon carries them.
