@@ -85,7 +85,11 @@ Nothing is built or run on a development machine.
   the bundle names nothing of the project (no licence lines, a neutral
   capture-tool name), its timelines are made imprecise from the manifest's
   seed (`bench/timeline_noise.py`; exact ones kept as evidence), and the
-  hand-off lint must pass. Artifacts: `drvsynth-ID-handoff` (the bundle;
+  hand-off lint must pass. Every command (45 s), every session (120 s) and
+  all sessions together (480 s) have a limit, well below the step's: a
+  session with a command that never returns is cut short and recorded, two
+  such in a row (or a first session that reaches nothing) end the capture,
+  and `results.json` is rewritten after every session. Artifacts: `drvsynth-ID-handoff` (the bundle;
   for a sealed device only after the lint passed),
   `drvsynth-ID-build-evidence` (uploaded right after the build) and
   `drvsynth-ID-sealed-capture-evidence`.
@@ -96,7 +100,8 @@ Nothing is built or run on a development machine.
   Artifact `drvsynth-ID-sealed-score`.
 
 For a sealed device the public log and step summaries carry only: whether
-the Windows-side checks and the lint passed, whether the suite is valid,
+the Windows-side checks and the lint passed, how many sessions ran and
+why the capture stopped early if it did, whether the suite is valid,
 how many candidates were scored, and how many features each passed. Every
 other output goes to files, and the evidence artifacts are encrypted to
 `keys/lead.pub.asc`. c0's output is public, as before. Each summary ends

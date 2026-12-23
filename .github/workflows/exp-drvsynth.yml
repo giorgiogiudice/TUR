@@ -92,12 +92,16 @@ jobs:
     runs-on: ubuntu-24.04
     # Measured: about 5 minutes with the KMDF runtime cached (stage A); its
     # rebuild took 109 s more in run 48669737812 (it had been thought to take
-    # about 25 minutes, a figure never measured).
-    timeout-minutes: 60
+    # about 25 minutes, a figure never measured). The limit is above the sum
+    # of the steps' own limits (113 minutes), so a stuck step always ends by
+    # its own limit and the evidence steps after it still run.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        timeout-minutes: 5
 
       - name: The device
+        timeout-minutes: 2
         env:
           DEVICE_INPUT: ${{ inputs.device }}
         run: |
@@ -112,7 +116,7 @@ jobs:
       # later failure in this job does not lose them.
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: runtime
-        timeout-minutes: 10
+        timeout-minutes: 5
         with:
           path: ${{ runner.temp }}/drvsynth-cache
           key: drvsynth-kmdf-runtime-v1-${{ hashFiles('third-party/wdf/**', 'third-party/wine-patches/**', 'tests/windows-drivers/kmdf/build-wine.sh', 'tests/windows-drivers/kmdf/build-wdf.sh', 'tests/windows-drivers/kmdf/link-wdf.sh', 'tests/windows-drivers/kmdf/implibs.sh', 'tests/windows-drivers/kmdf/incmap.py', 'tests/windows-drivers/kmdf/salgen.py') }}
@@ -123,7 +127,7 @@ jobs:
       # Actions cache under the lock file's hash.
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: wine-rpms
-        timeout-minutes: 10
+        timeout-minutes: 5
         with:
           path: ${{ runner.temp }}/wine-rpms
           key: wine-rpms-${{ hashFiles('tests/windows-drivers/kmdf/wine-rpms.tsv') }}
@@ -136,7 +140,7 @@ jobs:
 
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: steps.wine-rpms.outputs.cache-hit != 'true'
-        timeout-minutes: 10
+        timeout-minutes: 5
         with:
           path: ${{ runner.temp }}/wine-rpms
           key: ${{ steps.wine-rpms.outputs.cache-primary-key }}
@@ -159,7 +163,7 @@ jobs:
       # and functions) goes to a file, never to this public log or summary.
       - name: Build (Fedora 45; KMDF runtime from the cache or built)
         id: build
-        timeout-minutes: 40
+        timeout-minutes: 15
         run: |
           . "$BENCH/bench/ci-steptime.sh" build
           rc=0
@@ -176,7 +180,7 @@ jobs:
           echo "rc=${rc}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        timeout-minutes: 10
+        timeout-minutes: 5
         if: steps.runtime.outputs.cache-hit != 'true' && steps.build.outputs.runtime == 'yes'
         with:
           path: ${{ runner.temp }}/drvsynth-cache
@@ -205,6 +209,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Did the build succeed?
+        timeout-minutes: 1
         run: '[ "${{ steps.build.outputs.rc }}" = 0 ]'
 
       - name: Plug in the emulated device; load usbmon
@@ -234,6 +239,9 @@ jobs:
           } > "$D/work/handoff/descriptors.txt"
           if [ "$SEALED" != true ]; then cat "$D/work/handoff/descriptors.txt"; fi
 
+      # Every command, every session and the whole of it has its own limit
+      # below this one (bench/ci-capture.sh, bench/sessions.py); the results
+      # so far are on disk after every session.
       - name: Scripted sessions under Wine, captured
         timeout-minutes: 20
         run: |
@@ -301,8 +309,12 @@ jobs:
           import json, os, sys
           print(f"### Capture of device {os.environ['DEVICE']}\n")
           try:
-              checks = [c for r in json.load(open(sys.argv[1]))["scenarios"] for c in r["checks"]]
+              doc = json.load(open(sys.argv[1]))
+              checks = [c for r in doc["scenarios"] for c in r["checks"]]
               print(f"- Windows-side checks passed: {sum(c['result'] == 'PASS' for c in checks)} of {len(checks)}")
+              print(f"- Sessions run: {len(doc['sessions'])} of {doc['sessions_planned']}, "
+                    f"{sum(bool(s['hung']) for s in doc['sessions'])} of them out of time"
+                    + (f"; stopped early: {doc['stopped']}" if doc["stopped"] else ""))
           except (OSError, ValueError, KeyError):
               print("- No capture results were written.")
           print(f"- Hand-off lint: {os.environ.get('LINT') or 'not run'}")

@@ -87,6 +87,7 @@ class Capture:
         try:
             with open(self.path, "wb") as f:
                 f.write(shb(self.application) + idb(f"usbmon{self.bus}"))
+                f.flush()  # a capture with no packet is still a readable file
                 poller = select.poll()
                 poller.register(self.fd, select.POLLIN)
                 while True:
