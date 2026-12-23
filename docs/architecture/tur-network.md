@@ -6,7 +6,7 @@ with copies on other nodes, and a gateway for browsers are written and pass
 their tests in CI. The tests ran on a simulated network, between daemons in one
 process on the loopback interface, and between daemons in network namespaces
 with simulated routers on one runner. A ledger for names that everybody shares,
-which is a separate proposal, is carried by the daemon and tested on loopback only.
+which is a separate proposal, is carried by the daemon and ran in both places too.
 **Nothing has run between two real
 computers or across a real network**, and nothing is in the image. Decision:
 [ADR-0030](../adr/0030-tur-network.md) (Proposed). Every statement below is
@@ -16,12 +16,12 @@ labelled as one of: **implemented** (code is committed, and a CI run is named),
 
 - Code: `services/tur-network/` (the core) and `services/tur-networkd/` (the
   daemon) on branch `feat/tur-networkd`. This document describes commit
-  `f56ae4f`; what it says about names (4.18) describes `a0d2296`. File names without a component are relative to
+  `f56ae4f`; what it says about names (4.18) describes `05d20af`. File names without a component are relative to
   `services/tur-network/`.
 - Proof: workflow `exp-network` (section 10). The daemon with everything in it:
-  run 51234066928, and with the ledger of names run 51249210086. The core with
-  everything in it: run 51228353618. Simulated routers: run 51234890429, without
-  names.
+  run 51234066928, and with the ledger of names run 51255306781. The core with
+  everything in it: run 51228353618. Simulated routers: run 51234890429, and with
+  names run 51265837835.
 - Components' own references: [core](../../services/tur-network/README.md),
   [daemon](../../services/tur-networkd/README.md),
   [router experiment](../../services/tur-networkd/tests/nat/README.md).
@@ -117,7 +117,7 @@ simulated routers. All of it on single hosted runners.
 | The daemon `tur-networkd` on iroh 1.7.0 | **Implemented**, E2 and E3 | `services/tur-networkd/`; run 51234066928 |
 | The control socket and its command line | **Implemented**, E2 and E3 | `services/tur-networkd/src/control.rs` |
 | Loopback gateway for browsers | **Implemented**, E2 and E3, with an HTTP client written for the tests. **No browser has opened a site** | `services/tur-networkd/src/gateway.rs` |
-| Direct connections through simulated routers, fallback to a relay of our own | **Implemented**, E3 | Runs 51225103517, 51227722689, 51234890429 |
+| Direct connections through simulated routers, fallback to a relay of our own | **Implemented**, E3 | Runs 51225103517, 51227722689, 51234890429, 51263296689, 51265837835 |
 | Discovery on the local network, or anywhere beyond exchanged addresses | **Not implemented**. The setting `lan_discovery` has no effect | |
 | systemd unit | **Not written** | |
 | A person's identity as a signed list of their nodes; recovery | **Designed** | |
@@ -127,7 +127,7 @@ simulated routers. All of it on single hosted runners.
 | AI: a whole request sent to a trusted peer | **Designed** | |
 | Settings page, D-Bus interface, P@x tools | **Designed** | The desktop has no page for it |
 | The SDK | **Designed** | A library over the control socket, later |
-| Names that everybody shares: a ledger, carried by the daemon, shown by the gateway | An **experiment, implemented**, off by default. E1 and E2; not E3 | [tur-names.md](tur-names.md); runs 51245346235, 51249210086 |
+| Names that everybody shares: a ledger, carried by the daemon, shown by the gateway | An **experiment, implemented**, off by default. E1 to E3, the last in one run | [tur-names.md](tur-names.md); runs 51267422379, 51255306781, 51265837835 |
 | Anything in the OS image | **Nothing** | Not before a decision record is accepted |
 | Real networks, real hardware, independent machines | **Not run** | The project has CI runners only |
 | Token, credit with value | **Not planned** | Section 9 |
@@ -187,7 +187,7 @@ Three consequences:
    `ring`, `zeroize` and `tur-core`, and what those need (`Cargo.toml`);
    content, sites and hosting added none. The daemon's tree has 242
    packages, as Cargo listed them in run 51234066928, and 243 with the ledger of
-   names (run 51249210086).
+   names (run 51255306781).
 
 ### 3.2 Components
 
@@ -938,7 +938,7 @@ of name, and only the first is part of TUR Network:
 |---|---|---|
 | A local name ("petname") | Nobody. It means something on one computer | **Implemented** (`tur-network site name`) |
 | A claim in the DNS, shown as "claimed by example.org" | Whoever controls that DNS name | **Designed**, no code |
-| A name in the name ledger, the same for everybody who follows that ledger | A fixed group of witnesses, chosen by whoever set the ledger up | **Implemented as an experiment**, off by default: E1 (run 51245346235, commit `12aedd4`) and E2, in one process (run 51249210086, commit `a0d2296`). No ledger exists outside the tests |
+| A name in the name ledger, the same for everybody who follows that ledger | A fixed group of witnesses, chosen by whoever set the ledger up | **Implemented as an experiment**, off by default: E1 (run 51267422379, commit `545dcf1`), E2, in one process (run 51255306781, commit `05d20af`), and E3, once (run 51265837835, commit `07674d5`). No ledger exists outside the tests |
 
 The ledger is described in [tur-names.md](tur-names.md), proposed in
 [ADR-0031](../adr/0031-tur-names.md), and what is known about systems of this kind
@@ -952,7 +952,9 @@ What it adds to the daemon, only if that is started with `--names-ledger`:
   the witnesses it was told about. Only a witness accepts it, **also from strangers**,
   with limits of its own;
 - with `--names-witness`, the role of a witness, if the node's key is in the ledger's
-  first document;
+  first document. Without a record of its votes it is silent for 66 epochs; `names
+  witness-init`, the only one of these commands that needs no daemon, says that it never
+  voted;
 - the control methods and commands `names …`, and the directory `names/` in the state
   directory;
 - in the gateway, `http://<name>.localhost:<port>/` beside the address by identifier.
@@ -969,9 +971,9 @@ severity, detection, user message, technical explanation and recovery action:
 `TUR-NETWORK-NODE` (13: identity, settings, saved data), `-PEER` (14: trust,
 admission, budgets, revocation), `-PAIR` (12), `-WIRE` (10: frames and signed
 statements), `-MSG` (5), `-BLOB` (9), `-SITE` (20) and `-HOST` (6).
-`tur-network codes --json` prints them. The daemon adds 26:
+`tur-network codes --json` prints them. The daemon adds 27:
 `TUR-NETWORK-DAEMON-001` to `-008`, `TUR-NETWORK-CTRL-001` to `-005` and
-`TUR-NETWORK-NAMES-001` to `-013` (`services/tur-networkd/src/errors.rs`). The
+`TUR-NETWORK-NAMES-001` to `-014` (`services/tur-networkd/src/errors.rs`). The
 ledger has a family of its own, `TUR-NAMES-*`, with 78.
 
 Another node is only ever told three of them: `-PEER-008` when a stream is
@@ -1029,7 +1031,7 @@ directory is created with mode 0700 and every file with mode 0600.
 | `sites.json`, `pins.json`, `replication.json` | Records and local names of sites; what is kept and why; copies asked for and what is known of each host | no |
 | `blobs/` | The content, each piece named by its hash, **not encrypted** | private |
 | `mailbox.jsonl` | Written by the daemon: messages that arrived, at most 10,000 | private |
-| `names/` | Written by the daemon, if it follows a ledger of names: the ledger, contacts, and operations that wait. One held back shows a name not yet registered | that one, until it is registered |
+| `names/` | Written by the daemon, if it follows a ledger of names: the ledger, contacts, operations that wait, and for a witness its votes and proofs against others. One held back shows a name not yet registered | that one, until it is registered |
 | `daemon.lock` | Empty. Locked by whatever changes the state | no |
 | `address-book.json` | Signed address records of trusted nodes | no, but it says where the person's nodes and peers are |
 | `outbox.json` | Messages that wait to be acknowledged, with their text | private |
@@ -1509,12 +1511,18 @@ The runs of 23 December 2026:
 | 51245346235 | `12aedd4` | The same, repaired | **Green as committed**: 222 tests |
 | 51247989544 | `49dabe9` | The daemon carrying the ledger | Red: did not compile its tests, so none ran; Clippy |
 | 51249210086 | `a0d2296` | The same, repaired | **Green as committed**: Clippy, formatting, lockfile, 119 tests |
+| 51252540147 | `65eb308` | The daemon with an exported state, versions that names show, and proofs on the disk | Clippy clean, 123 tests passed. Red: formatting |
+| 51253287492 | `fef50d1` | The ledger with trading schedules and the silence of a witness that lost its store | Clippy clean, 233 tests passed. Red: formatting |
+| 51267422379 | `545dcf1` | The same, formatted | **Green as committed**: 233 tests |
+| 51255306781 | `05d20af` | The daemon with that ledger and `names witness-init` | **Green as committed**: Clippy, formatting, lockfile, 129 tests |
+| 51263296689 | `05d20af` | Router experiment with names (P10, P10b) | Red: P10 broke off in its first step through a mistake in the harness. Every other phase held |
+| 51265837835 | `07674d5` | The same, harness corrected | Every phase ran, every assertion held |
 
 The 214 tests of the core are 158 unit tests, 10 of the command line, 24 whole
 nodes on a simulated network, 4 of budgets, 15 of sites, and 3 against the schema.
 The 90 of the daemon are 73 unit tests, 7 with whole daemons on loopback, 1 with a
-relay, 9 with sites. The 119 are 94 unit tests, the same 17 with whole daemons, and 8 with
-the ledger of names. What those 8 and the ledger's own 222 show is in
+relay, 9 with sites. The 129 are 100 unit tests, the same 17 with whole daemons, and 12
+with the ledger of names. What those 12 and the ledger's own 233 show is in
 [tur-names.md](tur-names.md), section 10.
 
 **One gap.** No run of the core's own checks is green as committed. The last one
@@ -1546,7 +1554,7 @@ one operating-system process. Separate processes exist only in the next section.
 ### 10.3 The router experiment, and how to read its artifacts
 
 `services/tur-networkd/tests/nat/` builds network namespaces on one runner: up to
-four nodes, four routers that translate addresses, a relay of our own (built only
+four nodes, four routers that translate addresses, four witnesses of a ledger of names, a relay of our own (built only
 with the feature `nat-test`), and a segment between them that stands in for the
 internet. Each node is a separate daemon process. Its
 [README](../../services/tur-networkd/tests/nat/README.md) has the layout, the
@@ -1560,34 +1568,37 @@ The artifact is `exp-network-nat`; the measurement itself is in its directory
 | `summary.md` | Which phase held, failed or did not run, with the numbers |
 | `results.json` | Every measured number. Uploaded after each phase, so a run that dies leaves what it had |
 | `internet.pcap`, `tcpdump.log` | Every packet on the segment between the routers, and whether the capture lost any |
-| `n1.log` to `n4.log`, `relay.log` | What each daemon said, "direct" or "relayed". A number after the name (`n1-2.log`) is a later start of the same node |
+| `n1.log` to `n4.log`, `w1.log` to `w4.log`, `relay.log` | What each daemon said, "direct" or "relayed". A number after the name (`n1-2.log`) is a later start of the same node |
 | `P…/r*.nft.txt`, `r*.conntrack.txt` | The rules and the translation table of each router at the end of a phase |
 | `before-the-build/` | The same for the phases that ran before anything was compiled |
 | `daemon-dependencies.txt` | The crates of the shipped daemon |
 
-Three runs: 51225103517, 51227722689, 51234890429. Kernel 7.0, nftables, IPv4
-only, 20 ms added at each router and at the relay. Routers r1, r2 and r4 keep port
+Five runs: 51225103517, 51227722689, 51234890429, and with names 51263296689 and
+51265837835. Kernel 7.0, nftables, IPv4 only, 20 ms added at each router, at the relay
+and at each witness. Routers r1, r2 and r4 keep port
 numbers, r3 randomises them; how each behaves was **measured** at the start, not
 assumed.
 
 | Phase | Result |
 |---|---|
-| P1, P2: pairing across the routers, through the relay at first | Held in all runs. In the last run every pairing was confirmed by hand on the inviting side |
-| P2b: a rejected pairing | Held (last run only): nobody trusts anybody, the ticket is spent, the connection is closed |
-| P3: a direct path between nodes behind two port-keeping routers | **9 of 9**, three in each run. In the two runs that measured it finely, packets passed both routers about 0.1 s after connecting. In five of those six tries no message data went over the relay later than 0.13 s after pairing; in one the last such packet came 1.3 s after pairing |
+| P1, P2: pairing across the routers, through the relay at first | Held in all runs. Since the third run every pairing is confirmed by hand on the inviting side |
+| P2b: a rejected pairing | Held (last three runs): nobody trusts anybody, the ticket is spent, the connection is closed |
+| P3: a direct path between nodes behind two port-keeping routers | **15 of 15**, three in each run. In the four runs that measured it finely, packets passed both routers about 0.1 s after connecting. In nine of those twelve tries no message data went over the relay later than 0.14 s after pairing; in three the last such packet came 1.2 to 1.4 s after pairing |
 | P4: the relay is killed for about 41 s | Held in all runs: 20 messages each way, the same connection, still direct. From the relay's address came only the kernel's own refusals |
 | P5: a node behind the randomising router | Relayed, as predicted, in all runs: 20 messages each way, each once, no byte directly between the two routers |
-| P5b: a person's second node | Held (last two runs): it learns the address of no node it does not trust, and refuses to send to it. *Not shown:* that the first node had offered that record |
-| P6: a daemon killed with `kill -9` and started again | Connected again after 0.5 s in each run. Messages that waited came once and in order |
-| P7: the router's outside address changes | Measured, nothing asserted: messages again after 15.6 to 16.2 s, direct again after 19.7 to 23.8 s, on the same connection |
-| P9: a site of 3 files, 2,097,199 bytes | Held (last run only): fetched in 0.74 s on the direct path and in 1.36 s over the relay, and served by the gateway of each node that fetched it |
-| P8: silence | No packet went to any address the experiment did not set up. In the first run this **failed on one packet**: a multicast membership report (IGMP, 54 bytes) that the runner's kernel sent from an address of the harness itself. No daemon had sent it, and it could not leave the machine. The harness now names such packets correctly and switches them off. 5,220, 5,955 and 8,868 packets were captured, none dropped |
+| P5b: a person's second node | Held (last four runs): it learns the address of no node it does not trust, and refuses to send to it. *Not shown:* that the first node had offered that record |
+| P6: a daemon killed with `kill -9` and started again | Connected again after 0.5 s in four runs and 4.3 s in one. Messages that waited came once and in order |
+| P7: the router's outside address changes | Measured, nothing asserted: messages again after 15.6 to 16.2 s, direct again after 19.7 to 25.9 s, on the same connection |
+| P9: a site of 3 files, 2,097,199 bytes | Held (last three runs): fetched in 0.74 s on the direct path and in 1.36 to 1.37 s over the relay, and served by the gateway of each node that fetched it |
+| P10: a name changes hands, with four witnesses and three followers | Held in the last run; the one before broke off through the harness. Registered in 6.3 s and transferred in 8.9 s, with epochs of one second and one witness killed before the transfer. With two of four away an operation stayed undecided for 12 s, and nobody reported it. A follower that its router cut off answered 503 under the name once its last confirmation was older than its limit of 15 s. None of its four kill criteria was met ([README](../../services/tur-networkd/tests/nat/README.md#p10-a-name-changes-hands)) |
+| P10b: the same nodes without names again | Held (last two runs): connected again after 1.2 and 0.9 s, and no packet to a witness |
+| P8: silence | No packet went to any address the experiment did not set up. In the first run this **failed on one packet**: a multicast membership report (IGMP, 54 bytes) that the runner's kernel sent from an address of the harness itself. No daemon had sent it, and it could not leave the machine. The harness now names such packets correctly and switches them off. 5,220, 5,955, 8,868, 12,944 and 24,266 packets were captured, none dropped |
 
 What this is: separate processes, real QUIC, the Linux kernel's own address
 translation, one machine. **What it does not show:** real home routers, the
 address translation of mobile networks and of providers, two routers in a row, two
-nodes behind the same router, IPv6, packet loss, networks that block UDP, or
-independent machines.
+nodes behind the same router, IPv6, packet loss, networks that block UDP, clocks
+that disagree, or independent machines.
 
 ### 10.4 Known limitations
 

@@ -46,21 +46,22 @@ did about each finding is in the table below. Notes added later begin with
 ## What the design did about each finding
 
 "Built" means in code, and tested with simulated witnesses only: `services/tur-names/`,
-run 51245346235, commit `12aedd4`. "Built, daemons" means that a test with whole daemons on
-loopback, in one process on one CI machine, exercises it as well: run 51249210086, commit
-`a0d2296`. Sections 0 to 11 are older than the code's first run and were left as they were.
+run 51267422379, commit `545dcf1`. "Built, daemons" means that a test with whole daemons on
+loopback, in one process on one CI machine, exercises it as well: run 51255306781, commit
+`05d20af`. "Built, routers": also between separate processes behind simulated routers, run
+51265837835, commit `07674d5`. Sections 0 to 11 are older than the code's first run and were left as they were.
 The letters are the amendments of the design
 ([tur-names.md](../architecture/tur-names.md), section 1), which also names the tests.
 
 | Finding | What it says | What the design did about it | State |
 |---|---|---|---|
-| D1 | A witness can take a name it sees being registered | **H**: a hash is announced first; the name is revealed later and counts only if the hash is old enough. A follower keeps the registration to itself until then | Built, daemons. The attack itself: simulated |
+| D1 | A witness can take a name it sees being registered | **H**: a hash is announced first; the name is revealed later and counts only if the hash is old enough. A follower keeps the registration to itself until then | Built, routers. The attack itself: simulated |
 | D2 | `ai` is a real domain, `tur` a country's code | A suffix can have several labels, so `tur.alt` is possible. The command line warns about every suffix that does not end in `.alt`. The simulated demonstration runs with both names | Built. **The choice is the owner's** (question 1) |
 | D3 | A thief removes the recovery keys at once and cancels a recovery alone | **P**: a guard that delays a transfer, other keys and other recovery keys, with a veto by the recovery keys; and a recovery that the owner alone cannot cancel. The owner chooses both | Built. **Off by default, and then the finding stands.** It also needs somebody who watches, and no program does |
 | D4 | No cost, no expiry: squatting and growth without end | **K**: names expire, with free renewal and a period of grace. The daily limit counts announcements for each key and still does not bind | Expiry built. **Squatting is open:** the policy is the owner's (questions 2 and 3). The history still grows without end |
 | D5 | The ledger never goes quiet | **A**: a leader proposes only if an operation waits, or if an operation in the chain is not final yet | Built |
-| D6 | A follower that is cut off reports an old owner without a warning | **O**: witnesses sign how far they are; every answer says whether two thirds confirmed it lately, and as of when. The gateway shows nothing if that is too long ago | Built, daemons |
-| D7 | More than one third can censor; the design said two thirds | **J**: the statements about trust were corrected. Nothing in the rules can change the fact | A fact, stated. With two of four witnesses away the daemons' ledger stops, as it should |
+| D6 | A follower that is cut off reports an old owner without a warning | **O**: witnesses sign how far they are; every answer says whether two thirds confirmed it lately, and as of when. The gateway shows nothing if that is too long ago | Built, routers |
+| D7 | More than one third can censor; the design said two thirds | **J**: the statements about trust were corrected. Nothing in the rules can change the fact | A fact, stated. With two of four witnesses away the ledger of the daemons stops, as it should, also behind routers |
 | D8 | The freeze during a transfer had gaps; acceptance was not bound to what was inspected | **E**: administrators, managers and delegated sub-names are frozen as well. Since nothing can change while the name is offered, what a recipient inspects *after* the offer is on the ledger is what they get. The names below, of both kinds, are listed for the recipient | Built. No test with daemons has a sub-name |
 | D9 | An administrator could create sub-names that can never be taken back | **E**: administrators create delegated sub-names only | Built |
 | D10 | One counter let anybody void the signed operation of another | **D**: answers to an offer, a recovery or a guarded change, and the dismissal of an administrator, are bound to what they answer and to the epoch, not to the version. For other operations the version still counts | Built |
@@ -69,12 +70,12 @@ The letters are the amendments of the design
 | D13 | No way to change keys but a transfer | **L**: `rotate-owner`. The new keys have to sign too | Built |
 | D14 | Counters of a removed sub-name could restart | **E**: they go on, and so does the history | Built |
 | D15 | `xn--` labels and look-alikes | **F**: labels with `--` at the third and fourth character are refused. A warning about names that look like others does not exist | Built, **the warning is open** |
-| D16 | The seller still controls the content after the sale | **M**: a target can be pinned to one version, also in the moment of accepting. Not pinned is still the default, with a warning | Built. **Pinning is not practical yet:** no program prints the identifier it needs |
-| D17 | Four fixed witnesses, no way to replace one, no plan to distribute the genesis document | Stated as a limit. A person can compare the ledger's identifier | **Open** (questions 4 and 5) |
+| D16 | The seller still controls the content after the sale | **M**: a target can be pinned to one version, also in the moment of accepting. Not pinned is still the default, with a warning. The daemon prints what a pin needs and keeps the version, within limits | Built, daemons |
+| D17 | Four fixed witnesses, no way to replace one, no plan to distribute the genesis document | Stated as a limit. A person can compare the ledger's identifier. Since a witness that lost its disk waits for the others, one more that is gone for good stops a ledger of four | **Open, and more pressing** (questions 4, 5 and 10) |
 | D18 | A swap with a payment elsewhere would depend on this ledger never stalling | The marketplace stays a design; the word "atomic" is not used for it | Designed only |
 | D19 | The whole history in each record; a permanent public record of people's keys | **N**: the state is bound to a running hash of the history. The blocks keep everything, so the question of erasure stays | Built; **the legal question is open** (question 8) |
 | D20 | No tag for the signature scheme, no way to keys that resist quantum computers | An owner key begins with a byte for its scheme, and only Ed25519 is defined. There is no plan for a second one | Built in part, **open** |
-| D21 | Passing on operations, when they stop waiting, and what a proposer stores were not stated | **B**: operations are passed on, and wait until they are in a final block or can never be valid. The proposal is stored like a vote. The daemon writes both before it sends | Built, daemons |
+| D21 | Passing on operations, when they stop waiting, and what a proposer stores were not stated | **B**: operations are passed on, and wait until they are in a final block or can never be valid. The proposal is stored like a vote. The daemon writes both before it sends. A witness without that record is silent first | Built, routers; the lost record: daemons |
 
 Recommended by the evaluation and **still not there**: a receive request that the
 recipient signs and the owner answers; a line "you know this key" or "you do not"; a

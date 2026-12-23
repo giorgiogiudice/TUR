@@ -404,12 +404,12 @@ Shown on 23 December 2026, **on single CI runners only**, by the workflow
 | 2, 7, pairing and roles | `pairing_gives_each_side_the_right_entry_and_the_same_code`, `a_stranger_who_guesses_is_stopped_and_disturbs_nobody`, `the_person_can_trust_a_revoked_node_again`; daemon: `a_person_decides_who_is_trusted`; a rejected pairing across routers | Passed |
 | 3, the core alone | The core's whole test suite runs without a socket or a clock | Passed |
 | 4, a real transport | N2, daemons on loopback | Held, in one process. As written it asked for three |
-| 4, routers and a relay | N3, three runs | Held: direct in 9 of 9 tries, relayed where predicted |
+| 4, routers and a relay | N3, three runs; two more with the ledger of ADR-0031 beside it, 51263296689 and 51265837835 | Held: direct in 15 of 15 tries, relayed where predicted. The fourth run is red for a mistake of the harness in the phase about names |
 | 5, the key | Unit tests of `src/identity.rs` with the vector of RFC 8032; `the_identity_is_created_once`, `a_key_that_others_can_read_is_refused` | Passed |
 | 6, signed statements | Unit tests of `src/envelope.rs` and `src/record.rs` | Passed |
 | 8, admission | `nodes_that_never_paired_open_nothing_to_each_other`, `a_revoked_node_is_out_at_once_and_is_not_told_why`; `a_revocation_reaches_the_persons_other_computer` | Passed |
 | 9, addresses | `my_nodes_tell_each_other_where_my_peers_are`; `two_nodes_meet_at_the_relay_of_their_settings` | Passed |
-| 10, 11, daemon and socket | The daemon's 90 tests, and again among the 119 of run 51249210086, commit `a0d2296`, after the ledger of [ADR-0031](0031-tur-names.md) was added to it | Passed. No unit, no D-Bus |
+| 10, 11, daemon and socket | The daemon's 90 tests, and again among the 129 of run 51255306781, commit `05d20af`, after the ledger of [ADR-0031](0031-tur-names.md) was added to it | Passed. No unit, no D-Bus |
 | Messages | `messages_arrive_exactly_once_in_both_directions`, `messages_wait_for_a_node_that_is_cut_off`, `a_restart_loses_nothing_that_waits`, `a_restart_repeats_nothing_whose_acknowledgement_was_lost`; `kill -9` in the router experiment | Passed |
 | P1 to P3 | N4 and N5 | Held on one runner. N5 with faults on the simulated network only |
 | Real homes | N6 | Planned; no machines |
@@ -422,7 +422,7 @@ To check against the current state of other projects before or while
 implementing:
 
 - Each crate, version and licence of the daemon's tree, by Cargo in CI.
-  *Done:* 242 packages in run 51234066928, 243 in run 51249210086 with the ledger
+  *Done:* 242 packages in run 51234066928, 243 in run 51255306781 with the ledger
   of names, all under accepted licences. To
   repeat at every update.
 - The transport's advisories and whether an audit has appeared, at each

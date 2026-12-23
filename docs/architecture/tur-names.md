@@ -3,8 +3,7 @@
 
 > **Status, 23 December 2026: built and tested on single CI machines, used by
 > nobody.** The ledger's rules and agreement, `services/tur-names/`, pass 233 tests
-> with **simulated** witnesses (run 51253287492, commit `fef50d1`; red for formatting
-> only). The daemon `tur-networkd` carries the ledger, and 12 tests with whole daemons
+> with **simulated** witnesses (run 51267422379, commit `545dcf1`). The daemon `tur-networkd` carries the ledger, and 12 tests with whole daemons
 > over QUIC on loopback, in one process, pass (run 51255306781, commit `05d20af`). The
 > owner's demonstration also ran once between **separate processes behind simulated
 > routers**, with one witness killed (run 51265837835, commit `07674d5`). All of that is
@@ -27,7 +26,7 @@ Labels in this document:
 |---|---|
 | **routers** | Built, and it ran between separate daemon processes in network namespaces of one machine, followers behind simulated routers: phase P10 of [`tests/nat`](../../services/tur-networkd/tests/nat/README.md#p10-a-name-changes-hands), run 51265837835, commit `07674d5`. One run. Unless it says otherwise, the *daemons* tests cover it too |
 | **daemons** | Built, and tested with whole daemons in one process on loopback: `services/tur-networkd/tests/names.rs`, run 51255306781, commit `05d20af` |
-| **simulated** | Built, and tested only in the component `tur-names`: with simulated witnesses (`tests/`) or on the rules alone (`src/**/tests.rs`). Run 51253287492, commit `fef50d1` |
+| **simulated** | Built, and tested only in the component `tur-names`: with simulated witnesses (`tests/`) or on the rules alone (`src/**/tests.rs`). Run 51267422379, commit `545dcf1` |
 | **designed** | Decided on paper only |
 | **not done** | Neither |
 | **open** | Nobody has decided |

@@ -39,10 +39,12 @@ What is known:
 - **A name that looks like one of the DNS is a different name,** and only software
   that knows the ledger can tell.
 - **An implementation exists and passes its tests in CI.** The ledger,
-  `services/tur-names/`: 222 tests with simulated witnesses (run 51245346235,
-  commit `12aedd4`). The daemon that carries it, `services/tur-networkd/`: 8 tests
-  with whole daemons on loopback, in one process on one machine (run 51249210086,
-  commit `a0d2296`).
+  `services/tur-names/`: 233 tests with simulated witnesses (run 51267422379,
+  commit `545dcf1`). The daemon that carries it,
+  `services/tur-networkd/`: 12 tests with whole daemons on loopback, in one process
+  (run 51255306781, commit `05d20af`). Between separate processes behind simulated
+  routers a name changed hands with one witness killed (run 51265837835, commit
+  `07674d5`). One machine each time.
 
 What is not known:
 
@@ -174,6 +176,14 @@ Harder, and what must now be true elsewhere:
   somebody with many keys (threat model, 4.2).
 - **A browser keeps what a site stored under a name,** and shows it to the site of
   the next owner. Not solved.
+- **A witness that lost its disk is silent before it votes again,** so that it cannot
+  vote twice. The cost: with four witnesses, one that is gone for good and one that
+  lost its disk **stop the ledger until the set of witnesses changes, which is not
+  built**. That is one more reason for at least six, and for decision 8's "a way to
+  change the witnesses".
+- **An operator makes a statement nobody can check:** `names witness-init` says that a
+  node has never voted. Who may run it, and when, is a rule between people
+  ([tur-names.md](../architecture/tur-names.md), question 10).
 - The format is not frozen. A change means a new ledger, and today's are thrown away.
 - Two new families of error codes: `TUR-NAMES-*` in the ledger, and
   `TUR-NETWORK-NAMES-*` in the daemon.
@@ -181,20 +191,26 @@ Harder, and what must now be true elsewhere:
 ## Verification
 
 Shown on 23 December 2026, **on single CI machines only**, by the workflow
-`exp-network`. S is run 51245346235, commit `12aedd4`: the ledger with simulated
-witnesses, green as committed, 222 tests. D is run 51249210086, commit `a0d2296`:
-whole daemons over QUIC on loopback in one process, green as committed, 119 tests, 8
-of them about names.
+`exp-network`:
+
+- **S**, run 51267422379, commit `545dcf1`: the ledger with simulated witnesses. 233
+  tests passed, green as committed.
+- **D**, run 51255306781, commit `05d20af`: whole daemons over QUIC on loopback in one
+  process. Green as committed, 129 tests, 12 of them about names.
+- **R**, run 51265837835, commit `07674d5`: separate processes in network namespaces,
+  followers behind simulated routers. Green. The run before it, 51263296689, broke off
+  through a mistake in the harness and showed nothing about names.
 
 | To be shown | By | State |
 |---|---|---|
-| The brief's demonstration | S: `tests/demonstration.rs`, 13 tests, each step also with a name below `.alt`. D: `the_demonstration_of_the_brief`, and once more with one witness that is never there | Passed. Independent operation is not part of it |
-| No contradiction between honest nodes | S: `tests/consensus.rs`, 300 schedules from fixed seeds, five of six with one dishonest witness of four | No counter-example. Not a proof. The schedules contain announcements only |
-| Every rule and every refusal | S: 169 unit tests; `tests/names.rs`, 17 tests | Passed |
-| The command line of the ledger | S: `tests/cli.rs`, 11 tests | Passed. The text commands of the daemon and of the ledger have not been used together |
-| Four daemons as witnesses | D: with one missing it goes on; with two missing nothing becomes final; a witness that is stopped and started; a follower that restarts or is cut off; a stranger; a flood | Passed. No daemon lied |
+| The brief's demonstration | S: `tests/demonstration.rs`, 15 tests, each step with two names, and again with a silent and with a contradicting witness. D: `the_demonstration_of_the_brief`, and once more with one witness that is never there. R: with a witness killed | Passed. Independent operation is not part of it |
+| No contradiction between honest nodes, no name with two owners | S: `tests/consensus.rs`, 128 schedules from fixed seeds in which names are registered, traded and recovered, 108 of them with one dishonest witness of four | No counter-example. Not a proof |
+| No second vote after a crash | S: a crash after every action; 48 schedules with crashes while voting; 12 with a lost disk. D: a deleted directory. R: one `SIGKILL` | None in S. In D and R nobody had evidence of one |
+| Every rule and every refusal | S: 174 unit tests; `tests/names.rs`, 17 tests | Passed |
+| The command lines | S: `tests/cli.rs`, 11 tests. D: with a saved state and a fixed version. R: every operation signed by `tur-names` and handed in with `tur-networkd` | Passed |
+| Daemons as witnesses under trouble | D: one or two missing; restarts; a follower that is cut off; a stranger; a flood. R: two missing; a follower cut off by its router | Passed. No daemon lied |
 | Recovery, the guard, sub-names, other keys, expiry | S only | Passed. Not tried with daemons |
-| Real networks, routers | roadmap, step 13 | Not started |
+| Clocks that disagree, a lying process, real networks | roadmap, step 13 | Not started |
 | Independent operation | several operators | Not possible with what the project has |
 
 The kill criterion is that of N7: any counter-example in the safety test, or any
@@ -206,7 +222,8 @@ To check before or while implementing:
 
 - That the rules in the code are those of the paper. The evaluation could not open
   the paper itself and used a textbook chapter by one of its authors.
-- That the silence rule and the reading of time do not weaken the published proof.
+- That the silence rule and the reading of time do not weaken the published proof, and
+  that 66 epochs and a quorum of the others are enough after a lost disk.
 - That all witnesses judge every signature alike. *One rule in the code, tested on one
   kind of machine.*
 - The state of the libraries in option 5b, whenever the choice is looked at again.

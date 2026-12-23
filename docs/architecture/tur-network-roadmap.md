@@ -4,9 +4,9 @@
 **Status, 23 December 2026:** steps 0, 1 and 4 are done at the levels CI can
 reach; step 3 is done except for a unit that starts the daemon; step 2 is done for
 three of its four weaknesses; of step 5 the gateway exists. Of step 13, names, the
-technical part exists and is tested on loopback; its decisions are open. Everything ran
-on single CI runners. Nothing has run between two real computers. Code: `f56ae4f` of
-`feat/tur-networkd`, and `a0d2296` for names. Everything after that is a plan, in the order of section 7.
+technical part exists and ran behind simulated routers; its decisions are open.
+Everything ran on single CI runners. Nothing has run between two real computers. Code:
+`f56ae4f` of `feat/tur-networkd`, and `05d20af` for names. Everything after that is a plan, in the order of section 7.
 No dates are given, and none should be read into the order.
 
 - Design: [tur-network.md](tur-network.md)
@@ -79,7 +79,7 @@ flowchart TB
     S10["Step 10<br/>SDK and a complete application"]
     S11["Step 11<br/>Public participation<br/>not planned in ADR-0030"]
     S12["Step 12<br/>Discovery on the local network"]
-    S13["Step 13<br/>Names over the daemon<br/>tested on loopback, an experiment"]
+    S13["Step 13<br/>Names over the daemon<br/>done on one runner, an experiment"]
 
     ADR{{"ADR-0030 accepted"}}
     ADRN{{"ADR-0031 accepted,<br/>suffix and witnesses decided<br/>needed before a real ledger"}}
@@ -317,30 +317,34 @@ evaluation's part 2 D says what to expect.
 | **Depends on** | Step 4. For a ledger that is not a test: ADR-0031 accepted; the owner's decisions on the suffix, on squatting and on the witnesses ([tur-names.md](tur-names.md), section 11); a lawyer's view |
 | **Tasks** | Done: the core of the ledger; a protocol of its own in the daemon, so that a follower reaches a witness without being a paired peer; being a witness as a role that is off by default; the gateway resolving a name through the node's own verified copy. Open: the list below |
 | **Risks** | The first part of the pillar that serves strangers. Everything in the name section of the [threat model](tur-network-threat-model.md), 4.2. A name that looks like a real one of the DNS |
-| **Testing** | E1: the owner's demonstration and adversarial schedules. E2: four witness daemons and three followers, honest or absent. E3: not yet |
-| **Success** | N7, then the same at E2. "Independently operated" is E5 and needs four operators |
+| **Testing** | E1: the owner's demonstration and adversarial schedules. E2: four witness daemons and three followers, honest or absent. E3: the phase P10 behind routers, with a witness killed |
+| **Success** | N7, then the same at E2 and E3. "Independently operated" is E5 and needs four operators |
 | **Kill or pivot** | N7: "Any counter-example in the safety test, or any step that needs trust in a single witness's word". Pivot, if no policy against squatting or no witnesses can be found: local names, and claims in the DNS that are checked again and again |
 | **Complexity** | large for the ledger. research for who the witnesses are and how they change |
-| **State** | **Done at E1** (run 51245346235, commit `12aedd4`, 222 tests) **and at E2** (run 51249210086, commit `a0d2296`, 8 tests with whole daemons in one process). Recovery, sub-names and lying witnesses at E1 only. N7 held in its narrow form; the kill criterion was not met ([outcome](../frontier.md#what-came-out-of-n7-23-december-2026)). It stays an experiment: no ledger, no witnesses, no decision |
+| **State** | **Done at E1** (run 51267422379, commit `545dcf1`, 233 tests), **at E2** (run 51255306781, commit `05d20af`, 12 tests with whole daemons in one process) **and at E3** (run 51265837835, commit `07674d5`, one run). Recovery, sub-names and lying witnesses at E1 only. N7 held in its narrow form; the kill criterion was not met ([outcome](../frontier.md#what-came-out-of-n7-23-december-2026)). It stays an experiment: no ledger, no witnesses, no decision |
 
-**What comes next for names, in this order.** Items 1 and 3 need nobody but CI. Item 2
-needs the machines of section 5. None is started. The criteria are proposals, to be
+**Done since this list was first written:** the names phase of the router experiment, whose
+hypothesis and kill criteria were written before its first run and none of which was met;
+the proof of double votes on the disk; the identifier that a pin needs, printed; the saved
+state for `tur-names`; a witness that starts without a record says so and is silent.
+
+**What comes next for names, in this order.** Items 1, 2, 4, 5 and 6 need nobody but CI. Item
+3 needs the machines of section 5. None is started. The criteria are proposals, to be
 entered in [frontier.md](../frontier.md) before measuring.
 
 | # | Step | Done when | Kill or pivot |
 |---|---|---|---|
-| 1 | **A names phase in the router experiment** (E3): separate processes, witnesses reachable and followers behind routers, a relay, a witness killed with `kill -9`, clocks that differ, epochs of the usual two seconds, times measured | Registration, transfer and a name in the gateway across routers; the times are written down | Kill: two honest nodes with different final blocks, or two votes of one witness for one epoch. Pivot: if the ledger stops with clocks half an epoch apart, longer epochs before anything else |
-| 2 | **Independent machines** (E4, then E5): four computers on at least three networks, first of the owner, then of four people | It runs for a week, and everybody can say what stopped it and when | Pivot: if a witness at an ordinary home cannot be reached by most followers, witnesses need servers, and it is said so. If four people cannot be found for a test, there is no ledger |
-| 3 | **Changing the witnesses**, on paper and in the simulation | A witness is replaced and one is added under the schedules of N7, with registrations and transfers in them | Kill: a schedule in which old keys make a second history that a new follower accepts. Then the set stays fixed, and a ledger ends with its witnesses |
-| 4 | **Keeping the evidence** of double votes and double blocks, in a form anybody can check | A liar's two signatures survive a restart and can be exported | None. It is small, and item 3 needs it if a witness is to be removed for cause |
+| 1 | **Changing the witnesses**, on paper and in the simulation. It moved up: with four witnesses, one gone for good and one lost disk now stop a ledger, and nothing but this helps | A witness is replaced and one is added under the trading schedules, also while another one is silent | Kill: a schedule in which old keys make a second history that a new follower accepts. Then the set stays fixed, and a ledger ends with its witnesses |
+| 2 | **What the names phase left out** (E3): clocks that differ, epochs of the usual two seconds, a witness *process* that lies, a recovery and a sub-name, and the whole phase more than once | Each has run, and the times are written down | Kill: two honest nodes with different final blocks, or two votes of one honest witness for one epoch. Pivot: if the ledger stops with clocks half an epoch apart, longer epochs before anything else |
+| 3 | **Independent machines** (E4, then E5): four computers on at least three networks, first of the owner, then of four people | It runs for a week, and everybody can say what stopped it and when | Pivot: if a witness at an ordinary home cannot be reached by most followers, witnesses need servers, and it is said so. If four people cannot be found for a test, there is no ledger |
+| 4 | **Limits for an address** and for announcements, at a witness | One computer with a thousand keys keeps neither the guest places nor the queue | Pivot: if a limit for an address shuts out households and mobile networks that share one, admission by each witness's own rule (question 2 of the design) |
 | 5 | **Pruning**: a follower that starts from a state several witnesses signed, and forgets old blocks | Disk and time to start are bounded, measured with a year of operations | Pivot: if a new follower then has to trust the witnesses for the past, both kinds remain and the difference is shown. Kill: if it has to trust *one* |
-| 6 | **Limits for an address** and for announcements, at a witness | One computer with a thousand keys keeps neither the guest places nor the queue | Pivot: if a limit for an address shuts out households and mobile networks that share one, admission by each witness's own rule (question 2 of the design) |
+| 6 | **Using the evidence**: a command that checks a proof, and a way to hand it to others | Somebody who follows no ledger can check it with the genesis document alone | None. It is small, and item 1 needs it if a witness is to be removed for cause |
 
-Smaller things found on the way: a command that prints the identifier a pin needs; one
-that lists the recoveries, guarded changes and renewals of a key, and then a notice to
-the person; a daemon that writes a saved state for `tur-names`; an answer for browser
-storage after a transfer; a warning if a witness starts as new. **Before a ledger that
-others use**, items 1 to 6 and the decisions above are all needed.
+Smaller things: a command that lists the recoveries, guarded changes and renewals of a key,
+and then a notice to the person; an answer for browser storage after a transfer; which
+witnesses a silent one still has to hear. **Before a ledger that others use**, items 1 to 6
+and the decisions above are all needed.
 
 ---
 
@@ -363,8 +367,8 @@ others use**, items 1 to 6 and the decisions above are all needed.
 
 The owner's third brief ("TUR domains") is mapped item by item in
 [tur-names.md](tur-names.md), section 10, with the test and the run for each. It is
-step 13. In short: transfers and the demonstration are tested with daemons on one machine;
-recovery and sub-names on simulated witnesses only; the marketplace is a design.
+step 13. In short: transfers and the demonstration ran between separate processes behind
+simulated routers on one machine; recovery and sub-names on simulated witnesses only; the marketplace is a design.
 
 ### 4.3 The addendum's milestones
 
@@ -471,7 +475,7 @@ can fetch anything.
 
 **Done on 23 December 2026:** the core (N1), three of the four repairs, the daemon
 at E2 and E3 (N2, N3), sites and copies (N4, N5), the gateway, and the ledger of names
-at E1 and E2 (N7). No kill criterion was met. The order from here:
+at E1 to E3 (N7). No kill criterion was met. The order from here:
 
 1. **A green run of the core as committed** (step 1). Small, and it closes a gap in
    the evidence.
@@ -487,9 +491,10 @@ at E1 and E2 (N7). No kill criterion was met. The order from here:
 5. **Discovery on the local network** (step 12). Step 3 of this list will show how
    often it is missed.
 6. **Packaging** (step 5): the unit, the image, the page, a real browser in a test.
-7. **Names** (step 13). What CI can show at E2 is shown. The names phase of the router
-   experiment can come at any time and is small. Everything after it waits for the
-   owner's answers and for ADR-0031. Nothing above waits for names.
+7. **Names** (step 13). What CI can show cheaply is shown, up to simulated routers. The
+   change of the witnesses comes next and can be done on paper and in the simulation.
+   Everything after that waits for the owner's answers and for ADR-0031. Nothing above
+   waits for names.
 8. Only then sync, compute, AI and the SDK, in the order of the dependency map.
 
 Across all steps, three things end the work or change its course whatever
