@@ -114,7 +114,9 @@ alike.
 Every operation is for one ledger, one name, one **ownership epoch** and one
 **version** of the record, and until a certain time. Every change raises the
 version; every new owner or new set of keys raises the epoch. So an operation
-counts once, and nothing signed before a transfer counts after it.
+counts once, and nothing signed before a transfer counts after it. The operations
+marked with * state no version, so nobody can delay them by changing something
+else: see "What nobody can delay".
 
 | Operation | Who signs | What it does |
 |---|---|---|
@@ -122,18 +124,19 @@ counts once, and nothing signed before a transfer counts after it.
 | `register` | the new owner | registers the name that was announced |
 | `renew` | owner | keeps the name for one lifetime more, for nothing |
 | `set-target` | owner, administrator with `target`, manager | says which site the name shows |
-| `set-admin`, `remove-admin` | owner | appoints or dismisses an administrator |
-| `set-recovery` | owner | chooses the recovery keys and their delay |
+| `set-admin` | owner | appoints an administrator |
+| `remove-admin` * | owner | ends an appointment |
+| `set-recovery` | owner | chooses the recovery keys and their delay; without a guard it also ends a recovery that the owner can cancel |
 | `rotate-owner` | owner **and** the new keys | takes other keys; administrators, managers and recovery stay |
 | `transfer-start` | owner | offers the name to somebody |
-| `transfer-accept` | recipient | takes it, and decides about the target |
-| `transfer-cancel` | owner | withdraws the offer |
-| `transfer-decline` | recipient | declines it |
-| `recovery-start` | recovery keys **and** the new owner | begins to recover the name |
-| `recovery-finish` | recovery keys | gives it to the new owner after the delay |
-| `recovery-cancel` | owner; **and** the recovery keys if the owner chose that | stops a recovery |
-| `guard-finish` | owner | lets a change that waited take effect |
-| `guard-veto` | recovery keys, or owner | stops a change that waits |
+| `transfer-accept` * | recipient | takes it, and decides about the target |
+| `transfer-cancel` * | owner | withdraws the offer |
+| `transfer-decline` * | recipient | declines it |
+| `recovery-start` * | recovery keys **and** the new owner | begins to recover the name |
+| `recovery-finish` * | recovery keys | gives it to the new owner after the delay |
+| `recovery-cancel` * | owner; **and** the recovery keys if the owner chose that | stops a recovery |
+| `guard-finish` * | owner | lets a change that waited take effect |
+| `guard-veto` * | recovery keys, or owner | stops a change that waits |
 | `subname-create` | owner; administrator with `subnames` for a delegated name | creates a name one label below |
 | `subname-remove` | owner | removes a delegated name |
 | `subname-release` | owner | makes a delegated name independent, for good |
@@ -152,7 +155,9 @@ Whoever sees the name then has no hash that is old enough. **Whoever shows
 `register` earlier gives the name away**: a witness that reads it can announce
 the same name and be first, and the ledger cannot tell. So a follower that is
 given both keeps `register` to itself until the announcement is final and old
-enough. Other clients have to do the same. An announcement may be valid for at
+enough. It does not store it: `Follower::held` lists what is held, and the
+surrounding program writes that down and submits it again after a restart. Other
+clients have to do the same. An announcement may be valid for at
 most the longest time and one hour after its block; the ledger remembers it
 until then and takes it once, so nobody can use up the daily limit of somebody
 else by sending it again. The shortest time should be many epochs.
@@ -169,8 +174,8 @@ clock, because a ledger where nothing happens has no new blocks;
 
 **A transfer** takes two steps as well. Until the recipient accepts, the owner
 is the owner. While the offer is open, nobody can change the name or a delegated
-name below it: only the answer, the cancellation and a recovery are taken. The end of
-an offer, also by time alone, raises the version, so what was refused meanwhile
+name below it: only the answer, the cancellation, a recovery and the dismissal of
+an administrator are taken. The end of an offer, also by time alone, raises the version, so what was refused meanwhile
 does not become valid afterwards: sign it again. With
 the acceptance the administrators, the recovery and the managers below are
 gone. The answers are bound to the offer and the epoch and not to the version,
@@ -207,10 +212,10 @@ settings with `set-recovery`:
 | Settings | Somebody has the owner key alone | Somebody has the recovery keys alone | Both |
 |---|---|---|---|
 | no recovery | **takes the name at once** | does not apply | does not apply |
-| owner can cancel, no guard (default) | **takes the name at once**: removes the recovery and transfers | the owner wins if the owner watches | takes the name |
-| owner cannot cancel, no guard | **takes the name at once**, unless a recovery was started before | **take the name after the delay**; the owner cannot stop it | takes the name |
-| owner can cancel, guard | nobody wins while the recovery keys watch: they veto, and the thief cancels every recovery. If they do not watch, the thief takes the name | the owner wins if the owner watches; they can block transfers for ever | takes the name |
-| owner cannot cancel, guard | **the recovery keys win** if they watch: they veto and recover the name | **take the name after the delay**; the owner cannot stop it | takes the name |
+| owner can cancel, no guard (default) | **takes the name at once**: removes the recovery and transfers | the owner wins if the owner watches: cancels, and takes other recovery keys with `set-recovery` even if they start again in every block | takes the name |
+| owner cannot cancel, no guard | **takes the name at once**. If a recovery was started before, **the recovery keys win** and cannot be delayed | **take the name after the delay**; the owner cannot stop it | takes the name |
+| owner can cancel, guard | nobody wins while the recovery keys watch: they veto, and the thief cancels every recovery. If they do not watch, the thief takes the name | the owner keeps the name if the owner watches and cancels every recovery; they can block transfers and new recovery keys for ever | takes the name |
+| owner cannot cancel, guard | **the recovery keys win** if they watch: they veto and recover the name, and the thief cannot delay either | **take the name after the delay**; the owner cannot stop it | takes the name |
 
 So the choice is whom to trust more. With "cannot cancel" the recovery keys are
 the real owners. Give them to several people, with a number that no single group
@@ -219,9 +224,37 @@ the target and the administrators, create and release names below, and let the
 name expire. If the recovery keys are lost while a recovery is pending that the
 owner cannot cancel, the name can never be transferred again.
 
-`recovery-start`, `recovery-finish` and `recovery-cancel` state the version of
-the record. A thief who changes something in every block can delay them; try
-again until one gets in between. A veto states no version and is not delayed.
+### What nobody can delay
+
+Whoever may change anything can raise the version in every block, and what
+others signed for the old version is void. So what somebody has to be able to do
+against a thief or a hostile helper states version 0. It is bound to the epoch
+and to the operation it is about:
+
+| Operation | It is about |
+|---|---|
+| `transfer-accept`, `transfer-decline`, `transfer-cancel` | the offer |
+| `recovery-finish`, `recovery-cancel` | the `recovery-start` |
+| `guard-finish`, `guard-veto` | the change that waits |
+| `remove-admin` | the `set-admin` that made the appointment |
+| `recovery-start` | nothing earlier |
+
+**Why none of them counts twice.** What an operation is about is over when
+it is applied, and it never comes back: a new offer, recovery, change or
+appointment has an identifier of its own. For `recovery-start` the ledger
+remembers the identifier from its block until its last valid moment, and refuses
+it until then, also after the recovery was cancelled. That moment is at most
+seven days after the block, so the list stays short. We did not raise the epoch
+when a recovery is cancelled, because that would void what others signed, such as
+an acceptance. We did not add a counter for recoveries to the record either: a
+start that was signed for one count would be void after any other start, and the
+recovery keys could not prepare two.
+
+**What follows from that.** A `recovery-start` that was signed and never sent
+stays usable until its last valid moment, also after another recovery was
+cancelled. An owner who does not trust the recovery keys any more takes others
+with `set-recovery`. Everything else of the owner still states the version: an
+administrator can delay it until the owner has dismissed that administrator.
 
 A follower tells who has to watch: `recoveries_of` for owners and `guarded_by`
 for recovery keys and owners. Nothing sends a message by itself.

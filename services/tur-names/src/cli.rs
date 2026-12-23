@@ -315,6 +315,9 @@ pub enum OpCommand {
         /// The key of the administrator
         #[arg(long, value_name = "OWNER-KEY")]
         admin: String,
+        /// The operation that appointed it, if there is no saved state
+        #[arg(long, value_name = "ID")]
+        appointment: Option<String>,
     },
     /// Choose who can recover a name if its key is lost, or nobody
     SetRecovery {
@@ -425,6 +428,9 @@ pub enum OpCommand {
         /// What every operation has.
         #[command(flatten)]
         common: Common,
+        /// The operation that started the recovery, if there is no saved state
+        #[arg(long, value_name = "ID")]
+        recovery: Option<String>,
     },
     /// Keep a name for one lifetime more, in the last third of its lifetime or
     /// in the grace period
@@ -438,12 +444,18 @@ pub enum OpCommand {
         /// What every operation has.
         #[command(flatten)]
         common: Common,
+        /// The operation that started the recovery, if there is no saved state
+        #[arg(long, value_name = "ID")]
+        recovery: Option<String>,
     },
     /// Let a change that waited for the guard time take effect, as the owner
     GuardFinish {
         /// What every operation has.
         #[command(flatten)]
         common: Common,
+        /// The operation that asked for the change, if there is no saved state
+        #[arg(long, value_name = "ID")]
+        change: Option<String>,
     },
     /// Stop a change that waits for the guard time, with the recovery keys or
     /// as the owner
@@ -1058,6 +1070,49 @@ impl Place {
         }
     }
 
+    /// The recovery that is meant: the one given, or the pending one.
+    fn recovery(&self, given: Option<&str>) -> Result<OpId, Failure> {
+        if let Some(text) = given {
+            return Ok(text.parse::<OpId>()?);
+        }
+        let Some(snapshot) = &self.snapshot else {
+            return Err(Failure::Usage(
+                "--recovery is needed if there is no --state".to_owned(),
+            ));
+        };
+        let record = snapshot.state.record(&self.name);
+        match record.and_then(|record| record.pending_recovery.as_ref()) {
+            Some(recovery) => Ok(recovery.id),
+            None => Err(NamesError::new(
+                NamesCode::RecoveryNotPending,
+                format!("no recovery of {} is pending", self.name),
+            )
+            .into()),
+        }
+    }
+
+    /// The appointment that is meant: the one given, or the present one of the
+    /// administrator.
+    fn appointment(&self, key: &OwnerKey, given: Option<&str>) -> Result<OpId, Failure> {
+        if let Some(text) = given {
+            return Ok(text.parse::<OpId>()?);
+        }
+        let Some(snapshot) = &self.snapshot else {
+            return Err(Failure::Usage(
+                "--appointment is needed if there is no --state".to_owned(),
+            ));
+        };
+        let record = snapshot.state.record(&self.name);
+        match record.and_then(|record| record.admin(key)) {
+            Some(admin) => Ok(admin.appointed_by),
+            None => Err(NamesError::new(
+                NamesCode::AdminUnknown,
+                format!("{key} is no administrator of {}", self.name),
+            )
+            .into()),
+        }
+    }
+
     /// The transfer that is meant: the one given, or the pending one.
     fn transfer(&self, given: Option<&str>) -> Result<OpId, Failure> {
         if let Some(text) = given {
@@ -1087,7 +1142,7 @@ impl Place {
 enum Bound {
     /// Nothing: there is no record yet.
     New,
-    /// The ownership epoch: an answer to an offer.
+    /// The ownership epoch: what states no version.
     Epoch,
     /// The ownership epoch and the version.
     Version,
@@ -1336,13 +1391,15 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             };
             (common, place(common, Bound::Version)?, action)
         }
-        OpCommand::RemoveAdmin { common, admin } => {
+        OpCommand::RemoveAdmin {
+            common,
+            admin,
+            appointment,
+        } => {
             let key = admin.parse::<OwnerKey>()?;
-            (
-                common,
-                place(common, Bound::Version)?,
-                Action::RemoveAdmin { key },
-            )
+            let place = place(common, Bound::Epoch)?;
+            let appointment = place.appointment(&key, appointment.as_deref())?;
+            (common, place, Action::RemoveAdmin { key, appointment })
         }
         OpCommand::SetRecovery {
             common,
@@ -1420,21 +1477,23 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
         OpCommand::RecoveryStart { common, new_owner } => {
             let new_owner = parse_owner(&new_owner.to, new_owner.threshold)?;
             let action = Action::RecoveryStart { new_owner };
-            (common, place(common, Bound::Version)?, action)
+            (common, place(common, Bound::Epoch)?, action)
         }
         OpCommand::Renew { common } => (common, place(common, Bound::Version)?, Action::Renew),
-        OpCommand::RecoveryCancel { common } => (
-            common,
-            place(common, Bound::Version)?,
-            Action::RecoveryCancel,
-        ),
-        OpCommand::RecoveryFinish { common } => (
-            common,
-            place(common, Bound::Version)?,
-            Action::RecoveryFinish,
-        ),
-        OpCommand::GuardFinish { common } => {
-            (common, place(common, Bound::Version)?, Action::GuardFinish)
+        OpCommand::RecoveryCancel { common, recovery } => {
+            let place = place(common, Bound::Epoch)?;
+            let recovery = place.recovery(recovery.as_deref())?;
+            (common, place, Action::RecoveryCancel { recovery })
+        }
+        OpCommand::RecoveryFinish { common, recovery } => {
+            let place = place(common, Bound::Epoch)?;
+            let recovery = place.recovery(recovery.as_deref())?;
+            (common, place, Action::RecoveryFinish { recovery })
+        }
+        OpCommand::GuardFinish { common, change } => {
+            let place = place(common, Bound::Epoch)?;
+            let change = place.guarded(change.as_deref())?;
+            (common, place, Action::GuardFinish { change })
         }
         OpCommand::GuardVeto { common, change } => {
             let place = place(common, Bound::Epoch)?;
@@ -1526,10 +1585,11 @@ fn state_show(
     for admin in &record.admins {
         let words: Vec<&str> = admin.permissions.iter().map(|one| one.as_str()).collect();
         lines.push(format!(
-            "Administrator: {} may change {} until {}",
+            "Administrator: {} may change {} until {} (appointment {})",
             admin.key.describe(),
             words.join(", "),
-            admin.until
+            admin.until,
+            admin.appointed_by
         ));
     }
     if let Some(manager) = &record.manager {
@@ -1558,9 +1618,10 @@ fn state_show(
     }
     if let Some(recovery) = &record.pending_recovery {
         lines.push(format!(
-            "BEING RECOVERED FOR: {}, ready at {}",
+            "BEING RECOVERED FOR: {}, ready at {} (recovery {})",
             recovery.new_owner.describe(),
-            recovery.ready_at
+            recovery.ready_at,
+            recovery.id
         ));
     }
     if let Some(guarded) = &record.pending_guarded {

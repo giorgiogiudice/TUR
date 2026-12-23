@@ -29,11 +29,13 @@
 //!
 //! * [`Action::RegisterCommit`] states no name, because the name is what it
 //!   hides.
-//! * The three answers to an offer and the veto of a guarded change
-//!   ([`Action::answers_offer`]) are bound to what they answer and to the
-//!   ownership epoch, and state version 0. Otherwise
-//!   everybody who can change the version could keep a signed acceptance from
-//!   ever being valid.
+//! * What somebody has to be able to do against the will of somebody else who
+//!   can change the record states version 0 ([`Action::states_no_version`]). It
+//!   is bound to the ownership epoch and to the operation it is about: the
+//!   offer, the recovery, the guarded change or the appointment. Otherwise
+//!   whoever changes something in every block could keep it from ever being
+//!   valid. A `recovery-start` is about no earlier operation; the ledger
+//!   remembers it instead, so that it counts once.
 
 use std::fmt;
 
@@ -252,8 +254,11 @@ pub enum Action {
     RemoveAdmin {
         /// The administrator.
         key: OwnerKey,
+        /// The operation that made the appointment that is to end.
+        appointment: OpId,
     },
-    /// Choose who can recover the name, or nobody. The owner.
+    /// Choose who can recover the name, or nobody. The owner. It ends a pending
+    /// recovery if the owner alone can cancel that and there is no guard.
     SetRecovery {
         /// The recovery.
         #[serde(deserialize_with = "Option::deserialize")]
@@ -301,11 +306,20 @@ pub enum Action {
     },
     /// Stop a recovery. The owner; together with the recovery keys if the
     /// settings say so.
-    RecoveryCancel,
+    RecoveryCancel {
+        /// The operation that started the recovery.
+        recovery: OpId,
+    },
     /// Finish a recovery when its delay is over. The recovery keys.
-    RecoveryFinish,
+    RecoveryFinish {
+        /// The operation that started the recovery.
+        recovery: OpId,
+    },
     /// Let a guarded change take effect when its guard time is over. The owner.
-    GuardFinish,
+    GuardFinish {
+        /// The operation that asked for the change.
+        change: OpId,
+    },
     /// Stop a guarded change. The recovery keys, or the owner.
     GuardVeto {
         /// The operation that asked for the change.
@@ -564,16 +578,22 @@ pub(crate) fn target_text(target: Option<&Target>) -> String {
 }
 
 impl Action {
-    /// Whether this accepts, declines or withdraws an offer, or vetoes a guarded
-    /// change. Such an operation is bound to what it answers and not to the
-    /// version of the record.
-    pub fn answers_offer(&self) -> bool {
+    /// Whether this is valid whatever the version of the record is, and states
+    /// version 0. Such an operation is bound to the ownership epoch and to the
+    /// operation it is about, so that nobody can delay it by changing something
+    /// else.
+    pub fn states_no_version(&self) -> bool {
         matches!(
             self,
             Action::TransferAccept { .. }
                 | Action::TransferCancel { .. }
                 | Action::TransferDecline { .. }
+                | Action::RecoveryStart { .. }
+                | Action::RecoveryCancel { .. }
+                | Action::RecoveryFinish { .. }
+                | Action::GuardFinish { .. }
                 | Action::GuardVeto { .. }
+                | Action::RemoveAdmin { .. }
         )
     }
 
@@ -593,9 +613,9 @@ impl Action {
             Action::TransferCancel { .. } => "transfer-cancel",
             Action::TransferDecline { .. } => "transfer-decline",
             Action::RecoveryStart { .. } => "recovery-start",
-            Action::RecoveryCancel => "recovery-cancel",
-            Action::RecoveryFinish => "recovery-finish",
-            Action::GuardFinish => "guard-finish",
+            Action::RecoveryCancel { .. } => "recovery-cancel",
+            Action::RecoveryFinish { .. } => "recovery-finish",
+            Action::GuardFinish { .. } => "guard-finish",
             Action::GuardVeto { .. } => "guard-veto",
             Action::SubnameCreate { .. } => "subname-create",
             Action::SubnameRemove { .. } => "subname-remove",
@@ -633,9 +653,10 @@ impl Action {
                     format!("until {until} (Unix milliseconds)"),
                 ]
             }
-            Action::RemoveAdmin { key } => {
-                vec![format!("dismiss the administrator {}", key.describe())]
-            }
+            Action::RemoveAdmin { key, appointment } => vec![
+                format!("dismiss the administrator {}", key.describe()),
+                format!("appointed by {appointment}"),
+            ],
             Action::SetRecovery { recovery: None } => {
                 vec!["nobody can recover the name any more".to_owned()]
             }
@@ -702,9 +723,14 @@ impl Action {
                 "START A RECOVERY OF THE NAME".to_owned(),
                 format!("new owner: {}", new_owner.describe()),
             ],
-            Action::RecoveryCancel => vec!["cancel the recovery".to_owned()],
-            Action::RecoveryFinish => vec!["FINISH THE RECOVERY OF THE NAME".to_owned()],
-            Action::GuardFinish => vec!["let the change that waited take effect".to_owned()],
+            Action::RecoveryCancel { recovery } => vec![format!("cancel the recovery {recovery}")],
+            Action::RecoveryFinish { recovery } => vec![
+                "FINISH THE RECOVERY OF THE NAME".to_owned(),
+                format!("recovery: {recovery}"),
+            ],
+            Action::GuardFinish { change } => {
+                vec![format!("let the waiting change {change} take effect")]
+            }
             Action::GuardVeto { change } => vec![format!("stop the waiting change {change}")],
             Action::SubnameCreate { child, mode } => match mode {
                 SubnameMode::Delegated { manager } => vec![
@@ -736,10 +762,10 @@ impl fmt::Display for Operation {
         for line in self.action.describe() {
             writeln!(f, "{line}")?;
         }
-        if self.action.answers_offer() {
+        if self.action.states_no_version() {
             writeln!(
                 f,
-                "made for epoch {} of the name and what it answers",
+                "made for epoch {} of the name, whatever its version",
                 self.epoch
             )?;
         } else {
@@ -946,6 +972,7 @@ mod tests {
             },
             Action::RemoveAdmin {
                 key: owner(2).key(),
+                appointment: id,
             },
             Action::SetRecovery {
                 recovery: Some(Recovery::new(spec.clone(), 1)),
@@ -965,9 +992,9 @@ mod tests {
             Action::RecoveryStart {
                 new_owner: spec.clone(),
             },
-            Action::RecoveryCancel,
-            Action::RecoveryFinish,
-            Action::GuardFinish,
+            Action::RecoveryCancel { recovery: id },
+            Action::RecoveryFinish { recovery: id },
+            Action::GuardFinish { change: id },
             Action::GuardVeto { change: id },
             Action::SubnameCreate {
                 child: child.clone(),

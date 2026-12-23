@@ -44,8 +44,11 @@
 //! first. So a follower keeps a registration to itself until its announcement
 //! is final and old enough, and sends it then ([`Tracked::is_held`]). Both can
 //! be submitted at once. This is a rule for clients: the ledger cannot see
-//! whether somebody was too early. What is held is not stored; after a restart
-//! it has to be submitted again.
+//! whether somebody was too early.
+//!
+//! What is held is **not stored** here. [`Follower::held`] lists it, so that the
+//! surrounding program can keep it on its disk and submit it again after a
+//! restart. It contains the salt, so it is as secret as the name.
 //!
 //! # What the surrounding program does
 //!
@@ -269,6 +272,20 @@ impl Follower {
     /// The operations that are not decided yet.
     pub fn tracked(&self) -> &BTreeMap<OpId, Tracked> {
         &self.tracked
+    }
+
+    /// The registrations that wait for their announcement and were sent to
+    /// nobody yet, in the order of their identifiers.
+    ///
+    /// Nothing here stores them. Whoever wants to keep them over a restart
+    /// writes this list down whenever [`Event::Submit`] or [`Event::Tick`] was
+    /// handled, and submits them again with [`Event::Submit`] afterwards.
+    pub fn held(&self) -> Vec<&SignedOperation> {
+        self.tracked
+            .values()
+            .filter(|tracked| tracked.held)
+            .map(|tracked| &tracked.operation)
+            .collect()
     }
 
     /// Takes in an event and says what is to be done. `now_ms` is the time in

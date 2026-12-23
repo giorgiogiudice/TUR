@@ -374,6 +374,34 @@ fn the_rights_of_recovery_keys_are_said_plainly() {
     args.extend(["--state", "state.json", "--key", &key]);
     args.extend(["--out", "veto.json"]);
     scratch.refused(&args, "TUR-NAMES-RECOVERY-008");
+    args[1] = "guard-finish";
+    scratch.refused(&args, "TUR-NAMES-RECOVERY-008");
+    // Nor is there a recovery, but one that is named can be cancelled.
+    for word in ["recovery-cancel", "recovery-finish"] {
+        args[1] = word;
+        scratch.refused(&args, "TUR-NAMES-RECOVERY-002");
+    }
+    let id = "ab".repeat(32);
+    args[1] = "recovery-cancel";
+    args.extend(["--recovery", &id]);
+    let shown = scratch.ok(&args);
+    assert!(shown.contains(&id), "{shown}");
+    assert!(shown.contains("whatever its version"), "{shown}");
+}
+
+#[test]
+fn an_administrator_is_dismissed_from_one_appointment() {
+    let scratch = Scratch::new("dismiss");
+    saved_state(&scratch, false);
+    let (key, admin) = (scratch.key(1), key_text(7));
+    let mut args = vec!["op", "remove-admin", "--name", "example.tur"];
+    args.extend(["--state", "state.json", "--key", &key, "--admin", &admin]);
+    args.extend(["--out", "dismissal.json"]);
+    scratch.refused(&args, "TUR-NAMES-OWNER-006");
+    let id = "cd".repeat(32);
+    args.extend(["--appointment", &id]);
+    let shown = scratch.ok(&args);
+    assert!(shown.contains(&id), "{shown}");
 }
 
 #[test]

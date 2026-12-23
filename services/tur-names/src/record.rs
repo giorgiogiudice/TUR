@@ -54,6 +54,8 @@ pub struct Admin {
     pub permissions: Vec<Permission>,
     /// The last moment of the appointment, in Unix milliseconds.
     pub until: u64,
+    /// The operation that made the appointment. A dismissal names it.
+    pub appointed_by: OpId,
 }
 
 /// An offer of a name that was not answered yet.
@@ -509,6 +511,7 @@ fn put_admin(hasher: &mut Hasher, admin: &Admin) {
         });
     }
     hasher.number(admin.until);
+    hasher.fixed(admin.appointed_by.as_bytes());
 }
 
 fn put_admins(hasher: &mut Hasher, admins: &[Admin]) {

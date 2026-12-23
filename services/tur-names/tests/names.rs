@@ -129,6 +129,14 @@ fn recover_for(number: u8) -> Action {
     }
 }
 
+fn cancel_of(recovery: OpId) -> Action {
+    Action::RecoveryCancel { recovery }
+}
+
+fn finish_of(recovery: OpId) -> Action {
+    Action::RecoveryFinish { recovery }
+}
+
 /// Two of the owners 21, 22 and 23.
 fn two_of_three() -> OwnerSpec {
     let keys = vec![owner(21).key(), owner(22).key(), owner(23).key()];
@@ -200,7 +208,7 @@ fn an_administrator_for_names_below_can_do_that_and_nothing_else() {
         permissions: vec![Permission::Subnames],
         until: town.network.now() + DAY_MS,
     };
-    town.done(NAME, appoint, &[&owner(1)]);
+    let appointment = town.done(NAME, appoint, &[&owner(1)]);
     town.done(NAME, delegated(CHILD, 3), &[&owner(7)]);
     let child = name(CHILD);
     let offer = town.offer(single(7));
@@ -213,6 +221,7 @@ fn an_administrator_for_names_below_can_do_that_and_nothing_else() {
         Action::SubnameRelease { child },
         Action::RemoveAdmin {
             key: owner(7).key(),
+            appointment,
         },
         Action::RotateOwner {
             new_owner: single(7),
@@ -345,9 +354,9 @@ fn everybody_sees_a_recovery_and_the_owner_stops_it() {
     assert_eq!((pending.id, &pending.new_owner), (started, &single(10)));
     assert_eq!(pending.ready_at, pending.started_at + DELAY_MS);
 
-    town.done(NAME, Action::RecoveryCancel, &[&owner(1)]);
+    town.done(NAME, cancel_of(started), &[&owner(1)]);
     town.network.epochs(12);
-    let code = town.refused(NAME, Action::RecoveryFinish, &[&owner(9)]);
+    let code = town.refused(NAME, finish_of(started), &[&owner(9)]);
     assert_eq!(code, NamesCode::RecoveryNotPending);
     assert_eq!(town.record(NAME).owner, single(1));
 }
@@ -356,14 +365,14 @@ fn everybody_sees_a_recovery_and_the_owner_stops_it() {
 fn a_name_whose_key_is_lost_is_recovered_after_the_delay() {
     let mut town = Town::with_recovery();
     // Nobody has the key of owner 1 any more.
-    town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
-    let early = town.refused(NAME, Action::RecoveryFinish, &[&owner(9)]);
+    let started = town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
+    let early = town.refused(NAME, finish_of(started), &[&owner(9)]);
     assert_eq!(early, NamesCode::RecoveryTooEarly);
     town.network.epochs(11);
     // Not even now can the new owner take it without the recovery keys.
-    let code = town.refused(NAME, Action::RecoveryFinish, &[&owner(10)]);
+    let code = town.refused(NAME, finish_of(started), &[&owner(10)]);
     assert_eq!(code, NamesCode::NotAuthorised);
-    town.done(NAME, Action::RecoveryFinish, &[&owner(9)]);
+    town.done(NAME, finish_of(started), &[&owner(9)]);
     let record = town.record(NAME);
     assert_eq!((record.owner.clone(), record.epoch), (single(10), 2));
     let code = town.refused(NAME, target(2), &[&owner(1)]);
@@ -387,11 +396,23 @@ fn recovery_keys_that_watch_stop_a_thief() {
     let seen = follower.guarded_by(&owner(9).key()).value;
     assert_eq!(seen, [town.record(NAME)]);
     town.done(NAME, Action::GuardVeto { change }, &[&owner(9)]);
-    town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
-    let code = town.refused(NAME, Action::RecoveryCancel, &[&owner(1)]);
+    // The recovery is signed, and then the thief changes the name all the time.
+    let start = town
+        .network
+        .sign_on(town.office, NAME, recover_for(10), &[&owner(9), &owner(10)]);
+    town.done(NAME, target(2), &[&owner(1)]);
+    let office = town.office;
+    let started = town.network.submit(office, start);
+    town.network.ask(office, NAME, target(3), &[&owner(1)]);
+    let recorded = town
+        .network
+        .until(20, |network| network.is_final(office, started));
+    assert!(recorded.is_some());
+    let code = town.refused(NAME, cancel_of(started), &[&owner(1)]);
     assert_eq!(code, NamesCode::RecoveryNotCancellable);
+    town.done(NAME, target(4), &[&owner(1)]);
     town.network.epochs(11);
-    town.done(NAME, Action::RecoveryFinish, &[&owner(9)]);
+    town.done(NAME, finish_of(started), &[&owner(9)]);
     assert_eq!(town.record(NAME).owner, single(10));
 }
 
@@ -404,11 +425,11 @@ fn nobody_accepts_a_name_while_it_is_being_recovered() {
     let accepted = town
         .network
         .sign_on(town.office, NAME, accept(transfer), &[&owner(2)]);
-    town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
+    let started = town.done(NAME, recover_for(10), &[&owner(9), &owner(10)]);
     let judged = town.judged(&accepted);
     assert_eq!(judged, Err(NamesCode::TransferDuringRecovery));
     // The owner stops it, and what Bob signed is still good.
-    town.done(NAME, Action::RecoveryCancel, &[&owner(1)]);
+    town.done(NAME, cancel_of(started), &[&owner(1)]);
     let office = town.office;
     let id = town.network.submit(office, accepted);
     let after = town

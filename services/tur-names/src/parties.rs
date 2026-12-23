@@ -104,8 +104,8 @@ pub fn parties(operation: &VerifiedOperation, record: Option<&NameRecord>) -> Ve
         | Action::SetRecovery { .. }
         | Action::TransferStart { .. }
         | Action::TransferCancel { .. }
-        | Action::GuardFinish => vec![owner()],
-        Action::RecoveryCancel => {
+        | Action::GuardFinish { .. } => vec![owner()],
+        Action::RecoveryCancel { .. } => {
             let settings = record.and_then(|record| record.recovery.as_ref());
             if settings.is_some_and(|settings| !settings.owner_can_cancel) {
                 vec![owner(), recovery()]
@@ -131,13 +131,14 @@ pub fn parties(operation: &VerifiedOperation, record: Option<&NameRecord>) -> Ve
         Action::RecoveryStart { new_owner } => {
             vec![recovery(), party("the new owner", Some(new_owner))]
         }
-        Action::RecoveryFinish => vec![recovery()],
+        Action::RecoveryFinish { .. } => vec![recovery()],
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::OpId;
     use crate::op::Recovery;
     use crate::state::State;
     use crate::testing::{announce, genesis, name, owner, register, sign};
@@ -203,7 +204,10 @@ mod tests {
             let settings = sign(&state, NAME, settings, &[&owner(1)]);
             let settings = settings.verify().expect("good signatures");
             state.apply(&settings, 2000, 2).expect("applied");
-            let cancel = sign(&state, NAME, Action::RecoveryCancel, &[&owner(1)]);
+            // Who has to sign does not depend on which recovery it is.
+            let recovery = OpId::from_bytes([1; 32]);
+            let cancel = Action::RecoveryCancel { recovery };
+            let cancel = sign(&state, NAME, cancel, &[&owner(1)]);
             let cancel = cancel.verify().expect("good signatures");
             let all = parties(&cancel, state.record(&name(NAME)));
             assert_eq!(all.len(), expected);

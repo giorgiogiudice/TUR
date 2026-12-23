@@ -364,6 +364,16 @@ fn a_registration_is_kept_back_until_its_announcement_is_old_enough() {
     let actions = follower.handle(Event::Submit(mine.clone()), START * EPOCH_MS);
     assert!(!shows_name(&actions));
     assert!(follower.tracked()[&mine.id()].is_held());
+    // Whoever writes down what is held can go on with it after a restart.
+    let kept: Vec<SignedOperation> = follower.held().into_iter().cloned().collect();
+    assert_eq!(kept, std::slice::from_ref(&mine));
+    let mut follower = fresh();
+    assert!(follower.held().is_empty());
+    for operation in kept {
+        let actions = follower.handle(Event::Submit(operation), START * EPOCH_MS);
+        assert!(!shows_name(&actions));
+    }
+    assert_eq!(follower.held(), [&mine]);
     for epoch in START + 1..START + 9 {
         let actions = follower.handle(Event::Tick, epoch * EPOCH_MS);
         assert!(!shows_name(&actions), "nobody announced it");
@@ -378,6 +388,7 @@ fn a_registration_is_kept_back_until_its_announcement_is_old_enough() {
     let actions = follower.handle(Event::Tick, (START + 10) * EPOCH_MS);
     assert!(shows_name(&actions));
     assert!(!follower.tracked()[&mine.id()].is_held());
+    assert!(follower.held().is_empty());
 }
 
 #[test]

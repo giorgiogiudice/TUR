@@ -141,6 +141,10 @@ string_enum! {
         GuardNotPending => "TUR-NAMES-RECOVERY-008",
         /// The guard time is not over.
         GuardTooEarly => "TUR-NAMES-RECOVERY-009",
+        /// The start of the recovery was recorded before.
+        RecoveryUsed => "TUR-NAMES-RECOVERY-010",
+        /// The start of the recovery is valid for too long.
+        RecoveryLasting => "TUR-NAMES-RECOVERY-011",
         /// The name is not one label below.
         ChildInvalid => "TUR-NAMES-SUB-001",
         /// A delegated name cannot do this.
@@ -403,7 +407,8 @@ impl NamesCode {
                 code: self,
                 title: "Operation is ahead",
                 severity: Severity::Notice,
-                detection: "The epoch or version an operation was made for has not been reached.",
+                detection: "The epoch or version an operation was made for has not been reached, \
+                            or the operation it is about is not recorded.",
                 user_message: "This change follows another one that is not recorded yet.",
                 technical_explanation: "An operation that was made for a later version can become \
                                         valid when the ones before it are applied.",
@@ -686,7 +691,8 @@ impl NamesCode {
                 code: self,
                 title: "No recovery is pending",
                 severity: Severity::Notice,
-                detection: "A recovery is to be cancelled or finished, and none was started.",
+                detection: "A recovery is to be cancelled or finished, and it is not pending any \
+                            more.",
                 user_message: "No recovery of this name is pending.",
                 technical_explanation: "It was cancelled or finished before.",
                 recovery_action: "Look at the history of the name.",
@@ -708,8 +714,9 @@ impl NamesCode {
                 detection: "An operation came that is not possible while a recovery is pending.",
                 user_message: "Somebody is recovering this name. Until that ends, this cannot be \
                                changed.",
-                technical_explanation: "A new transfer, new recovery keys and a second recovery \
-                                        have to wait.",
+                technical_explanation: "A new transfer, new keys and a second recovery have to \
+                                        wait. New recovery keys as well, unless the owner alone \
+                                        can cancel the recovery and there is no guard.",
                 recovery_action: "If you are the owner and did not ask for the recovery, cancel it \
                                   now.",
             },
@@ -769,6 +776,32 @@ impl NamesCode {
                 technical_explanation: "The owner chose the guard time with the recovery keys. \
                                         Until the change takes effect they can veto it.",
                 recovery_action: "Wait until the time shown for the change.",
+            },
+            NamesCode::RecoveryUsed => CodeEntry {
+                code: self,
+                title: "Start of the recovery was recorded before",
+                severity: Severity::Notice,
+                detection: "A recovery-start is one that the ledger applied before, and its time \
+                            is not over yet.",
+                user_message: "This start of a recovery was recorded before and does not count \
+                               again.",
+                technical_explanation: "The operation states no version, so that nobody can delay \
+                                        it. Instead the ledger remembers it until its last valid \
+                                        moment. Otherwise a recovery that was cancelled could be \
+                                        started again by anybody who has the old operation.",
+                recovery_action: "If the recovery is to start again, sign a new operation with the \
+                                  recovery keys.",
+            },
+            NamesCode::RecoveryLasting => CodeEntry {
+                code: self,
+                title: "Start of the recovery is valid for too long",
+                severity: Severity::Error,
+                detection: "A recovery-start is valid for longer than seven days after the block.",
+                user_message: "This start of a recovery is valid for too long.",
+                technical_explanation: "The ledger has to remember the operation until its last \
+                                        valid moment, so that moment has to be near.",
+                recovery_action: "Sign it again with an earlier last moment, or send it when that \
+                                  moment is less than seven days away.",
             },
             NamesCode::ChildInvalid => CodeEntry {
                 code: self,
@@ -1070,6 +1103,7 @@ impl NamesCode {
             self,
             NamesCode::NameUnknown
                 | NamesCode::OpAhead
+                | NamesCode::RecoveryLasting
                 | NamesCode::GuardTooEarly
                 | NamesCode::RenewalTooEarly
                 | NamesCode::NameExpired
