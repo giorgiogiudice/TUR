@@ -384,7 +384,11 @@ impl SiteWithdrawal {
 
 /// Checks that a later record of a site keeps to what an earlier one says about
 /// sealing. There may be others between them.
-fn check_sealing(earlier: &SiteRecord, later: &SiteRecord) -> Result<(), NetworkError> {
+///
+/// # Errors
+///
+/// [`NetworkCode::SealHistoryInvalid`].
+pub(crate) fn check_sealing(earlier: &SiteRecord, later: &SiteRecord) -> Result<(), NetworkError> {
     let fault = match (&earlier.sealed, &later.sealed) {
         (None, None) => return Ok(()),
         (None, Some(_)) => "is sealed, and an earlier one is open",
@@ -478,6 +482,9 @@ pub enum Standing {
 struct Held {
     /// The records that follow each other without a gap, oldest first.
     chain: Vec<(SiteRecord, Envelope)>,
+    /// The record of a sealed version that the person reads. It is needed to
+    /// read it, also when the chain does not lead to it any more.
+    aside: Option<(SiteRecord, Envelope)>,
     withdrawal: Option<(SiteWithdrawal, Envelope)>,
     /// The title the person gave when they created the site here.
     created: Option<String>,
@@ -496,6 +503,8 @@ impl Held {
 struct HeldFile {
     site: SiteId,
     chain: Vec<Envelope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aside: Option<Envelope>,
     withdrawal: Option<Envelope>,
     created: Option<String>,
 }
@@ -553,10 +562,31 @@ impl SiteBook {
 
     /// The record of the version with this root, if it is held.
     pub fn version(&self, site: &SiteId, root: &ContentId) -> Option<&SiteRecord> {
-        let mut newest_first = self.sites.get(site)?.chain.iter().rev();
+        let held = self.sites.get(site)?;
+        let mut newest_first = held.chain.iter().rev().chain(&held.aside);
         newest_first
             .find(|(record, _)| record.root == *root)
             .map(|(record, _)| record)
+    }
+
+    /// Keeps the record of this version until [`SiteBook::release`], also if
+    /// the chain is begun anew. There is one such record for each site.
+    pub(crate) fn set_aside(&mut self, site: &SiteId, root: &ContentId) {
+        let Some(held) = self.sites.get_mut(site) else {
+            return;
+        };
+        let mut newest_first = held.chain.iter().rev();
+        let found = newest_first.find(|(record, _)| record.root == *root);
+        if let Some(found) = found.cloned() {
+            held.aside = Some(found);
+        }
+    }
+
+    /// Ends [`SiteBook::set_aside`].
+    pub(crate) fn release(&mut self, site: &SiteId) {
+        if let Some(held) = self.sites.get_mut(site) {
+            held.aside = None;
+        }
     }
 
     /// The newest record of a sealed site for this epoch, unless it was
@@ -602,11 +632,8 @@ impl SiteBook {
         if withdrawn == 0 {
             return false;
         }
-        let version = self.sites.get(site).and_then(|held| {
-            let mut newest_first = held.chain.iter().rev();
-            newest_first.find(|(record, _)| record.root == *root)
-        });
-        version.is_none_or(|(record, _)| record.seq <= withdrawn)
+        let version = self.version(site, root);
+        version.is_none_or(|record| record.seq <= withdrawn)
     }
 
     /// The signed withdrawal of a site, to pass on.
@@ -805,6 +832,7 @@ impl SiteBook {
             .map(|(site, held)| HeldFile {
                 site: *site,
                 chain: self.history(site),
+                aside: held.aside.as_ref().map(|(_, envelope)| envelope.clone()),
                 withdrawal: held
                     .withdrawal
                     .as_ref()
@@ -852,6 +880,16 @@ fn read_held(entry: &HeldFile) -> Result<Held, NetworkError> {
     if records.iter().any(|record| record.site != entry.site) {
         return Err(invalid("a record belongs to another site"));
     }
+    let aside = match &entry.aside {
+        Some(envelope) => {
+            let record = SiteRecord::open(envelope, u64::MAX)?;
+            if record.site != entry.site {
+                return Err(invalid("a record belongs to another site"));
+            }
+            Some((record, envelope.clone()))
+        }
+        None => None,
+    };
     let withdrawal = match &entry.withdrawal {
         Some(envelope) => {
             let withdrawal = SiteWithdrawal::open(envelope, u64::MAX)?;
@@ -872,6 +910,7 @@ fn read_held(entry: &HeldFile) -> Result<Held, NetworkError> {
             .into_iter()
             .zip(entry.chain.iter().cloned())
             .collect(),
+        aside,
         withdrawal,
         created: entry.created.clone(),
     })
@@ -1266,6 +1305,39 @@ mod tests {
             let result = SiteRecord::open(&sealed(1, &record), NOW);
             assert_eq!(code(result), NetworkCode::SealFormInvalid, "{change}");
         }
+    }
+
+    #[test]
+    fn a_record_that_is_still_needed_outlives_a_gap_in_the_chain() {
+        let site = site_secret(1).site_id();
+        let first = sign_part(None, Some(part(1, "a"))).expect("signed");
+        let first_record = SiteRecord::open(&first, NOW).expect("opened");
+        let mut later = first_record.clone();
+        later.seq = 5;
+        later.root = root("y");
+        later.previous = Some(root("z"));
+        let later = sealed(1, &later);
+        let mut book = SiteBook::default();
+        book.insert(&first, NOW).expect("accepted");
+        let mut other = book.clone();
+        other.insert(&later, NOW).expect("accepted");
+        assert_eq!(other.version(&site, &root("x")), None);
+
+        book.set_aside(&site, &root("x"));
+        // One that is not known changes nothing.
+        book.set_aside(&site, &root("unknown"));
+        book.insert(&later, NOW).expect("accepted");
+        assert_eq!(book.version(&site, &root("x")), Some(&first_record));
+        assert_eq!(book.history(&site), [later]);
+        let text = book.to_json().expect("written");
+        let read = SiteBook::from_json(&text).expect("read");
+        assert_eq!(read, book);
+        book.release(&site);
+        assert_eq!(book, other);
+        // A book without such a record is written as it always was.
+        let text = book.to_json().expect("written");
+        assert!(!text.contains("aside"));
+        assert_eq!(SiteBook::from_json(&text), Ok(book));
     }
 
     #[test]

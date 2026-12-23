@@ -42,7 +42,7 @@ use crate::hosting::{
 };
 use crate::identity::NodeId;
 use crate::record::Ability;
-use crate::site::{SiteId, SiteRecord, SiteWithdrawal, Standing};
+use crate::site::{SiteId, SiteRecord, SiteWithdrawal, Standing, check_sealing};
 use crate::wire::{Protocol, decode_body};
 use sealed::{KeyLine, takes_sealed};
 
@@ -108,6 +108,15 @@ impl Fetch {
             retry_ms: now_ms.saturating_add(RETRY_MS),
         }
     }
+}
+
+/// A version whose key has to be here before it is fetched.
+#[derive(Debug)]
+struct Awaited {
+    record: SiteRecord,
+    envelope: Envelope,
+    /// The nodes that have told of it.
+    sources: BTreeSet<NodeId>,
 }
 
 /// A question on a site stream that has no answer yet.
@@ -194,6 +203,9 @@ pub(super) struct Work {
     /// The newest version of a site, if it does not open with its key. It is
     /// not fetched again.
     broken: BTreeMap<SiteId, ContentId>,
+    /// The newest version of a sealed site that is not fetched, because there
+    /// is no key for it and the version that is kept can be read.
+    awaited: BTreeMap<SiteId, Awaited>,
 }
 
 fn unexpected(detail: &str) -> NetworkError {
@@ -362,6 +374,8 @@ impl Node {
                 format!("{site} was not fetched or imported here"),
             ));
         }
+        self.stop_waiting(&site, u64::MAX);
+        self.state.sites.release(&site);
         self.pins_changed(out);
         self.prune_keys(&site, out);
         out.push(Action::Notify(Notice::SiteUnpinned { site }));
@@ -688,6 +702,8 @@ impl Node {
     /// Participation is switched off: nothing is fetched any more.
     pub(super) fn stop_fetching(&mut self) {
         self.work.fetches.clear();
+        // Its nodes tell of it again when they are connected.
+        self.work.awaited.clear();
         self.work.garbage = true;
     }
 
@@ -1102,11 +1118,24 @@ impl Node {
                     target.record.seq == record.seq && target.envelope.id() != envelope.id()
                 })
         });
+        let awaited = self.work.awaited.get(&record.site);
+        let contradicted = contradicted
+            || awaited.is_some_and(|awaited| {
+                awaited.record.seq == record.seq && awaited.envelope.id() != envelope.id()
+            });
         if contradicted {
             return Err(NetworkError::new(
                 NetworkCode::SiteEquivocation,
                 format!("{} signed two versions {}", record.site, record.seq),
             ));
+        }
+        // The one that waits is not in the book, and binds the others as well.
+        if let Some(awaited) = awaited {
+            if awaited.record.seq <= record.seq {
+                check_sealing(&awaited.record, record)?;
+            } else {
+                check_sealing(record, &awaited.record)?;
+            }
         }
         Ok(standing)
     }
@@ -1145,7 +1174,10 @@ impl Node {
             .is_some_and(|pin| !self.state.sites.is_withdrawn(&site, &pin.root));
         let newer = standing == Standing::Newer;
         let broken = self.work.broken.get(&site) == Some(&record.root);
-        if self.work.fetches.contains_key(&own) || (fetched && newer && !broken) {
+        // What is hosted may have brought the record into the book before the
+        // person's own copy could follow.
+        let behind = newer || self.is_behind(&record);
+        if self.work.fetches.contains_key(&own) || (fetched && behind && !broken) {
             self.aim(own, (&record, envelope), &[from], None, now_ms, out)?;
         }
         if newer {
@@ -1235,7 +1267,9 @@ impl Node {
         download.tighten(room.saturating_sub(leftovers))
     }
 
-    /// Fetches this version, unless a later one is being fetched already.
+    /// Fetches this version, unless a later one is being fetched already. If it
+    /// is for the person, who can read the version that is kept and could not
+    /// read this one, it waits for its key instead.
     fn aim(
         &mut self,
         key: Key,
@@ -1254,6 +1288,10 @@ impl Node {
                     target.download.add_source(*source);
                 }
             }
+            return Ok(());
+        }
+        if key.1 == Purpose::Own && self.must_wait(record) {
+            self.wait_for_key(record, envelope, sources, out);
             return Ok(());
         }
         let held: BTreeSet<ContentId> = match key.1 {
@@ -1318,11 +1356,19 @@ impl Node {
             return;
         };
         let now = now_ms / 1000;
-        if key.1 == Purpose::Own
-            && let Err(error) = self.check_opens(&target.record)
-        {
-            self.not_opened(key, &target.record, error.code, out);
-            return;
+        if key.1 == Purpose::Own {
+            // The keys may have changed since it was begun.
+            if self.must_wait(&target.record) {
+                self.wait_for_key(&target.record, &target.envelope, &[], out);
+                self.give_up(key, NetworkCode::SealKeyMissing, out);
+                return;
+            }
+            if let Err(error) = self.check_opens(&target.record) {
+                self.not_opened(key, &target.record, error.code, out);
+                return;
+            }
+        } else {
+            self.keep_readable(&target.record.site);
         }
         if let Err(error) = self.state.sites.insert(&target.envelope, now) {
             self.give_up(key, error.code, out);
@@ -1334,6 +1380,8 @@ impl Node {
         } = record;
         match key.1 {
             Purpose::Own => {
+                self.stop_waiting(&site, seq);
+                self.state.sites.release(&site);
                 let before = self.keep(PinReason::Fetched { site }, &record, now, out);
                 let notice = if before.is_some_and(|before| before != root) {
                     Notice::SiteUpdated { site, seq, root }
@@ -1357,7 +1405,8 @@ impl Node {
     }
 
     /// A sealed version is here and does not open with its key, which is the
-    /// fault of its publisher. The version before it stays as it is.
+    /// fault of its publisher. The version before it stays as it is, and the
+    /// fetch has failed.
     fn not_opened(
         &mut self,
         key: Key,
@@ -1367,16 +1416,15 @@ impl Node {
     ) {
         let site = record.site;
         self.work.broken.insert(site, record.root);
-        self.work.garbage = true;
+        self.stop_waiting(&site, record.seq);
         if self.state.pins.get(&PinReason::Fetched { site }).is_some() {
             out.push(Action::Notify(Notice::SealedUnreadable {
                 site,
                 seq: record.seq,
                 code,
             }));
-        } else {
-            self.give_up(key, code, out);
         }
+        self.give_up(key, code, out);
     }
 
     /// Ends a fetch without a result.
@@ -1441,6 +1489,7 @@ impl Node {
             };
             goes && pin.reason.site() == site && left != Some(pin.root)
         });
+        self.stop_waiting(&site, withdrawal.seq_after);
         self.pins_changed(out);
         self.prune_keys(&site, out);
         let ended: Vec<Key> = self

@@ -24,10 +24,19 @@
 //! so (`have`). It asks at once if the site is one of the same person, and
 //! otherwise when its own person fetches the site. With `sealed_keys` off it
 //! neither asks nor listens.
+//!
+//! # A version that can be read is not given up for one that cannot
+//!
+//! While the version the person fetched opens with a key that is here, a newer
+//! one whose key is missing is not fetched. It is remembered, the person is told
+//! once, and its key is asked for. When the key comes, the version is fetched,
+//! and it takes the place of the other one only if it opens. What is remembered
+//! is not written to the disk: after a restart the first node that is asked for
+//! the newest version tells of it again, and the person hears of it again.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::{BLOB_PATIENCE_MS, Purpose, REFRESH_MS, unexpected};
+use super::{Awaited, BLOB_PATIENCE_MS, Purpose, REFRESH_MS, unexpected};
 use crate::blobstore::PinReason;
 use crate::codes::{NetworkCode, NetworkError};
 use crate::content::ContentId;
@@ -39,7 +48,7 @@ use crate::seal::{ReadKey, SealRandom};
 use crate::sealed::{SealedVersion, check_read_key};
 use crate::sealkeys::PrintedKey;
 use crate::settings::{HostingSealed, Settings};
-use crate::site::{SiteId, SiteRecord};
+use crate::site::{SiteId, SiteRecord, Standing};
 use crate::trust::{Role, TrustStore};
 use crate::wire::decode_body;
 
@@ -206,7 +215,7 @@ impl Node {
                 self.state.sealed_sites.rotate(&site, Some(generation))?;
                 self.rotation_due(&[site], out);
             }
-            SealedCommand::TakeKey { key } => self.take_printed(&key, now, out)?,
+            SealedCommand::TakeKey { key } => self.take_printed(&key, now_ms, out)?,
             SealedCommand::Configure {
                 sealed_keys,
                 hosting_sealed,
@@ -252,7 +261,7 @@ impl Node {
     fn take_printed(
         &mut self,
         printed: &PrintedKey,
-        now: u64,
+        now_ms: u64,
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
         let PrintedKey { site, epoch, key } = printed;
@@ -263,16 +272,34 @@ impl Node {
                 "sealed_keys is switched off, so no key is kept",
             ));
         }
-        let Some((record, _)) = self.state.sites.of_epoch(site, *epoch) else {
+        let known = self.known_of_epoch(site, *epoch);
+        let Some(record) = known.first() else {
             return Err(NetworkError::new(
                 NetworkCode::SealKeyWrong,
                 format!("no version of {site} in epoch {epoch} is known here"),
             ));
         };
+        for other in &known {
+            check_read_key(other, key)?;
+        }
+        let now = now_ms / 1000;
         if self.state.sealed_keys.take(record, key, None, now)? {
-            self.key_arrived(*site, *epoch, None, out);
+            self.key_arrived(*site, *epoch, None, now_ms, out)?;
         }
         Ok(())
+    }
+
+    /// The records of an epoch that a key has to fit: the newest one in the
+    /// book, and the one that waits for its key.
+    fn known_of_epoch(&self, site: &SiteId, epoch: u64) -> Vec<SiteRecord> {
+        let held = self.state.sites.of_epoch(site, epoch);
+        let awaited = self.work.awaited.get(site).map(|awaited| &awaited.record);
+        let awaited = awaited.filter(|record| epoch_of(record) == Some(epoch));
+        held.map(|(record, _)| record)
+            .into_iter()
+            .chain(awaited)
+            .cloned()
+            .collect()
     }
 
     fn rotation_due(&self, sites: &[SiteId], out: &mut Vec<Action>) {
@@ -342,9 +369,91 @@ impl Node {
         }
     }
 
+    /// Whether the person would lose what they can read if this version took the
+    /// place of the one that is kept: there is no key for it, and the other one
+    /// opens.
+    pub(super) fn must_wait(&self, record: &SiteRecord) -> bool {
+        let site = record.site;
+        let keys = &self.state.sealed_keys;
+        let epoch = epoch_of(record);
+        if epoch.is_none_or(|epoch| keys.get(&site, epoch).is_some()) {
+            return false;
+        }
+        let pin = self.state.pins.get(&PinReason::Fetched { site });
+        let Some(pin) = pin.filter(|pin| pin.root != record.root) else {
+            return false;
+        };
+        let kept = self.state.sites.version(&site, &pin.root);
+        kept.is_some_and(|kept| {
+            let key = keys.for_record(kept);
+            key.is_some_and(|key| SealedVersion::open(&*self.store, kept, key).is_ok())
+        })
+    }
+
+    /// Remembers a version until its key comes, unless a later one is
+    /// remembered. The person is told of each once.
+    pub(super) fn wait_for_key(
+        &mut self,
+        record: &SiteRecord,
+        envelope: &Envelope,
+        sources: &[NodeId],
+        out: &mut Vec<Action>,
+    ) {
+        let site = record.site;
+        let known = self.work.awaited.get_mut(&site);
+        match known.filter(|known| known.record.seq >= record.seq) {
+            Some(known) => {
+                if known.record.seq == record.seq {
+                    known.sources.extend(sources);
+                }
+            }
+            None => {
+                let awaited = Awaited {
+                    record: record.clone(),
+                    envelope: envelope.clone(),
+                    sources: sources.iter().copied().collect(),
+                };
+                self.work.awaited.insert(site, awaited);
+                self.report_missing_key(record, out);
+            }
+        }
+        // The person asked for the newest version, and it cannot be had now.
+        let own = (site, Purpose::Own);
+        let fetch = self.work.fetches.get(&own);
+        if fetch.is_some_and(|fetch| fetch.target.is_none()) {
+            self.give_up(own, NetworkCode::SealKeyMissing, out);
+        }
+    }
+
+    /// Forgets the version that waits for its key if its number is not above
+    /// this one.
+    pub(super) fn stop_waiting(&mut self, site: &SiteId, up_to: u64) {
+        let awaited = self.work.awaited.get(site);
+        if awaited.is_some_and(|awaited| awaited.record.seq <= up_to) {
+            self.work.awaited.remove(site);
+        }
+    }
+
+    /// Whether a sealed version is newer than the one the person keeps.
+    pub(super) fn is_behind(&self, record: &SiteRecord) -> bool {
+        let site = record.site;
+        let pin = self.state.pins.get(&PinReason::Fetched { site });
+        let kept = pin.and_then(|pin| self.state.sites.version(&site, &pin.root));
+        record.sealed.is_some() && kept.is_some_and(|kept| kept.seq < record.seq)
+    }
+
+    /// A version that is only hosted is about to enter the book. The person may
+    /// go on reading an older one, for which its record is needed.
+    pub(super) fn keep_readable(&mut self, site: &SiteId) {
+        let pin = self.state.pins.get(&PinReason::Fetched { site: *site });
+        if let Some(pin) = pin.filter(|pin| pin.sealed) {
+            self.state.sites.set_aside(site, &pin.root);
+        }
+    }
+
     /// Everything of a version the person wants is here. It may take the place
     /// of the one before it, unless there is a key and it does not open. Without
-    /// a key nobody can tell.
+    /// a key nobody can tell; [`Node::must_wait`] is asked before.
     ///
     /// # Errors
     ///
@@ -359,7 +468,7 @@ impl Node {
         }
     }
 
-    /// Tells the person if a version that is here has no key.
+    /// Tells the person if there is no key for a version.
     pub(super) fn report_missing_key(&self, record: &SiteRecord, out: &mut Vec<Action>) {
         if let Some(epoch) = epoch_of(record)
             && self.state.sealed_keys.for_record(record).is_none()
@@ -409,10 +518,14 @@ impl Node {
         }
         let sites = &self.state.sealed_sites;
         let pins = &self.state.pins;
-        let dropped = self.state.sealed_keys.drop_where(|site, _| {
+        let is_published = |site: &SiteId| {
             let published = PinReason::Published { site: *site };
-            sites.get(site).is_none() && pins.get(&published).is_none()
-        });
+            sites.get(site).is_some() || pins.get(&published).is_some()
+        };
+        let keys = &mut self.state.sealed_keys;
+        let dropped = keys.drop_where(|site, _| !is_published(site));
+        // Without keys there is no version left that must not be lost.
+        self.work.awaited.retain(|site, _| is_published(site));
         if dropped {
             out.push(Action::Persist(StateFile::SealedKeys));
         }
@@ -501,6 +614,8 @@ impl Node {
         if let Some(target) = fetch.and_then(|fetch| fetch.target.as_ref()) {
             epochs.extend(epoch_of(&target.record));
         }
+        let awaited = self.work.awaited.get(site);
+        epochs.extend(awaited.and_then(|awaited| epoch_of(&awaited.record)));
         let is_newer = epochs.last().is_none_or(|newest| offered >= *newest);
         if is_newer && self.is_own_node(peer) {
             epochs.insert(offered);
@@ -615,7 +730,10 @@ impl Node {
                 key,
                 record,
             } if asked == Some((site, epoch)) => {
-                self.take_grant(peer, (site, epoch), &key, &record, now_ms / 1000, out)
+                self.take_grant(peer, (site, epoch), &key, &record, now_ms, out)?;
+                // A version may have waited for it.
+                self.pump_lines(now_ms, out);
+                Ok(())
             }
             KeyReply::None { .. } | KeyReply::Grant { .. } => {
                 Err(unexpected("not an answer to what was asked"))
@@ -624,16 +742,17 @@ impl Node {
     }
 
     /// Takes a key that was given, if it fits the record that came with it and
-    /// the one that is held.
+    /// those that are known here.
     fn take_grant(
         &mut self,
         peer: NodeId,
         (site, epoch): (SiteId, u64),
         key: &ReadKey,
         envelope: &Envelope,
-        now: u64,
+        now_ms: u64,
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
+        let now = now_ms / 1000;
         if !self.state.settings.sealed_keys {
             // It was switched off since the question was asked.
             return Ok(());
@@ -645,18 +764,25 @@ impl Node {
                 format!("node {peer} sent a key with the record of another site or epoch"),
             ));
         }
-        if let Some((held, _)) = self.state.sites.of_epoch(&site, epoch) {
-            check_read_key(held, key)?;
+        for known in &self.known_of_epoch(&site, epoch) {
+            check_read_key(known, key)?;
         }
         if self.state.sealed_keys.take(&record, key, Some(peer), now)? {
-            self.key_arrived(site, epoch, Some(peer), out);
+            self.key_arrived(site, epoch, Some(peer), now_ms, out)?;
         }
         Ok(())
     }
 
     /// A key was stored. If a version of the site is here, it can be opened now,
-    /// or shows that it is broken.
-    fn key_arrived(&self, site: SiteId, epoch: u64, from: Option<NodeId>, out: &mut Vec<Action>) {
+    /// or shows that it is broken. If one has waited for the key, it is fetched.
+    fn key_arrived(
+        &mut self,
+        site: SiteId,
+        epoch: u64,
+        from: Option<NodeId>,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
         out.push(Action::Persist(StateFile::SealedKeys));
         out.push(Action::Notify(Notice::SealedKeyArrived {
             site,
@@ -674,6 +800,30 @@ impl Node {
                 code: error.code,
             }));
         }
+        let awaited = self.work.awaited.get(&site);
+        if awaited.is_none_or(|awaited| epoch_of(&awaited.record) != Some(epoch)) {
+            return Ok(());
+        }
+        let Some(awaited) = self.work.awaited.remove(&site) else {
+            return Ok(());
+        };
+        // If it contradicts what was learnt since, it is forgotten here. The
+        // person hears why when a node tells of it again.
+        let version = (&awaited.record, &awaited.envelope);
+        let standing = self.compare(version.0, version.1, now_ms / 1000);
+        if !matches!(standing, Ok(Standing::Newer | Standing::Newest)) {
+            return Ok(());
+        }
+        // Without a node that is connected, it is searched for as any fetch.
+        let lines = &self.work.lines;
+        let sources: Vec<NodeId> = awaited
+            .sources
+            .iter()
+            .copied()
+            .filter(|node| lines.contains_key(node))
+            .collect();
+        let own = (site, Purpose::Own);
+        self.aim(own, version, &sources, None, now_ms, out)
     }
 }
 

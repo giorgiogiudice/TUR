@@ -104,8 +104,8 @@ fn prepare(network: &mut Network, node: NodeId) {
     sealed(network, node, prepare);
 }
 
-/// Publishes the next version as the program around a node has to do it.
-fn publish(network: &mut Network, node: NodeId, files: &Files) -> SiteRecord {
+/// Seals and signs the next version as the program around a node has to do it.
+fn sign(network: &mut Network, node: NodeId, files: &Files) -> (Envelope, SiteRecord) {
     prepare(network, node);
     let mut store = network.store(node);
     let state = network.node(node).state();
@@ -128,7 +128,28 @@ fn publish(network: &mut Network, node: NodeId, files: &Files) -> SiteRecord {
         TITLE,
         network.now(),
     );
-    let (envelope, record) = signed.expect("signed");
+    signed.expect("signed")
+}
+
+fn publish(network: &mut Network, node: NodeId, files: &Files) -> SiteRecord {
+    let (envelope, record) = sign(network, node, files);
+    network.command(node, Command::PublishedSite { envelope });
+    record
+}
+
+/// Publishes a version as a faulty publisher would: its record commits to the
+/// right key, and its head was made with another one.
+fn publish_broken(network: &mut Network, node: NodeId, files: &Files) -> SiteRecord {
+    let (_, mut record) = sign(network, node, files);
+    let mut store = network.store(node);
+    let listing = Listing::read(&store, &record.root).expect("listed");
+    let root = SealedRoot {
+        head: store.put(&vec![7; HEAD_SIZE]).expect("stored"),
+        lists: listing.lists,
+    };
+    let root = root.to_bytes().expect("written");
+    record.root = store.put(&root).expect("stored");
+    let envelope = Envelope::seal_site(&secret(), SiteRecord::KIND, &record).expect("signed");
     network.command(node, Command::PublishedSite { envelope });
     record
 }
@@ -318,6 +339,41 @@ fn no_key(epoch: u64) -> KeyReply {
         site: site(),
         epoch,
     }
+}
+
+/// How often the person of a node was told exactly this.
+fn told(network: &Network, node: NodeId, expected: &Notice) -> usize {
+    let notices = network.notices(node).iter();
+    notices.filter(|notice| *notice == expected).count()
+}
+
+/// What a person is told of a version without a key.
+fn missing(seq: u64, epoch: u64) -> Notice {
+    Notice::SealedKeyMissing {
+        site: site(),
+        seq,
+        epoch,
+    }
+}
+
+fn unreadable(seq: u64) -> Notice {
+    Notice::SealedUnreadable {
+        site: site(),
+        seq,
+        code: NetworkCode::SealNotOpened,
+    }
+}
+
+fn take(network: &mut Network, node: NodeId, key: PrintedKey) {
+    sealed(network, node, SealedCommand::TakeKey { key });
+}
+
+/// Whether the last thing a node said is that it refuses a key as wrong.
+fn is_key_refused(network: &Network, node: NodeId) -> bool {
+    let refusal = Notice::CommandRefused {
+        code: NetworkCode::SealKeyWrong,
+    };
+    network.notices(node).last() == Some(&refusal)
 }
 
 fn contains(bytes: &[u8], part: &[u8]) -> bool {
@@ -740,10 +796,18 @@ fn a_key_never_appears_in_an_envelope_a_log_or_an_error() {
         grants += 1;
     }
     assert_eq!(grants, 1);
-    // What the program around a node may log.
+    // What the program around a node may log. Bytes would be shown as numbers.
+    let numbers = format!("{:?}", digits.as_bytes());
+    let numbers = numbers.trim_matches(['[', ']']);
     for (_, action) in network.log() {
-        if !matches!(action, Action::SendFrame { .. }) {
-            assert!(!format!("{action:?}").contains(digits));
+        let mut shown = vec![format!("{action:?}")];
+        if let Action::SendFrame { stream, body } = action {
+            assert!(shown[0].ends_with("body: .. }"), "{}", shown[0]);
+            let (stream, body) = (*stream, body.clone());
+            shown.push(format!("{:?}", Event::Frame { stream, body }));
+        }
+        for text in shown {
+            assert!(!text.contains(digits) && !text.contains(numbers));
         }
     }
     let command = Command::Sealed(SealedCommand::TakeKey { key: key.clone() });
@@ -792,27 +856,41 @@ fn an_unshared_reader_cannot_read_what_is_published_afterwards() {
     assert_eq!(network.notices(a).last(), Some(&due));
     // Until then nothing has changed for the reader.
     assert_eq!(read(&network, reader), whole(FIRST));
+    let kept = blobs(&network, reader);
+    let keys = &network.node(reader).state().sealed_keys;
+    let key = keys.get(&site(), 1).expect("a key").clone();
     let second = publish(&mut network, a, SECOND);
     assert_eq!(epoch(&second), 2);
     network.advance(3);
-    // It may still fetch the site, which is of no use to it.
-    assert_eq!(blobs(&network, reader), parts(&network, a, &second));
-    let missing = Notice::SealedKeyMissing {
-        site: site(),
-        seq: 2,
-        epoch: 2,
-    };
-    assert!(network.notices(reader).contains(&missing));
     // It asked for the new key and did not get it.
     assert!(refused(&network, a, reader, NetworkCode::SealKeyRefused));
-    network.leap(61);
-    assert!(!has_key(&network, reader, 2));
-    assert_eq!(read(&network, reader), Err(NetworkCode::SealKeyMissing));
+    assert_eq!(told(&network, reader, &missing(2, 2)), 1);
+    // What it could read stays, and it is not told again and again.
+    for minutes in [0, 61, 180] {
+        network.leap(minutes);
+        assert_eq!(blobs(&network, reader), kept);
+        assert_eq!(read(&network, reader), whole(FIRST));
+        assert!(has_key(&network, reader, 1) && !has_key(&network, reader, 2));
+        assert_eq!(told(&network, reader, &missing(2, 2)), 1);
+    }
+    // With what it has, the new version does not open, wherever it gets it.
+    let store = network.store(a);
+    let error = SealedVersion::open(&store, &second, &key).expect_err("refused");
+    assert_eq!(error.code, NetworkCode::SealKeyWrong);
     assert_eq!(read(&network, a), whole(SECOND));
+    // Asked for by hand, the new version is said to be out of reach, and that
+    // costs nothing either.
+    fetch(&mut network, reader);
+    let failed = Notice::SiteFetchFailed {
+        site: site(),
+        code: NetworkCode::SealKeyMissing,
+    };
+    assert_eq!(told(&network, reader, &failed), 1);
+    assert_eq!(read(&network, reader), whole(FIRST));
 }
 
-/// What a reader who kept the opened first version can still read of each file
-/// with what is on its disk now.
+/// What a reader who kept an opened version can read of each of its files with
+/// the blobs that this node has.
 fn still_readable(network: &Network, node: NodeId, version: &SealedVersion) -> Vec<bool> {
     let store = network.store(node);
     let readable = |file| {
@@ -830,8 +908,10 @@ fn an_unshared_reader_still_reads_what_did_not_change() {
     publish(&mut network, a, SECOND);
     network.advance(3);
     // This is what the design says and what the person is told: the unchanged
-    // file has the chunk key it had.
-    assert_eq!(still_readable(&network, reader, &version), [true, false]);
+    // file has the chunk key it had. A has the blobs of the second version only.
+    assert_eq!(still_readable(&network, a, &version), [true, false]);
+    // Its own copy of the first version is whole.
+    assert_eq!(still_readable(&network, reader, &version), [true, true]);
 }
 
 #[test]
@@ -853,9 +933,9 @@ fn after_a_reseal_an_unshared_reader_reads_nothing_of_the_new_version() {
     let second = publish(&mut network, a, FIRST);
     network.advance(3);
     assert!(old.is_disjoint(&parts(&network, a, &second)));
-    assert_eq!(blobs(&network, reader), parts(&network, a, &second));
-    assert_eq!(still_readable(&network, reader, &version), [false, false]);
-    let store = network.store(reader);
+    assert_eq!(still_readable(&network, a, &version), [false, false]);
+    assert_eq!(blobs(&network, reader), old);
+    let store = network.store(a);
     let error = SealedVersion::open(&store, &second, &key).expect_err("refused");
     assert_eq!(error.code, NetworkCode::SealKeyWrong);
     assert_eq!(read(&network, a), whole(FIRST));
@@ -906,6 +986,195 @@ fn a_reader_away_during_a_rotation_reads_again_after_it_reconnects() {
     for node in [a, reader] {
         assert!(has_key(&network, node, 2) && !has_key(&network, node, 1));
     }
+}
+
+#[test]
+fn a_version_that_comes_before_its_key_does_not_replace_a_readable_one() {
+    let (mut network, a, reader) = shared();
+    network.cut(a, reader);
+    unshare(&mut network, a, reader);
+    let second = publish(&mut network, a, SECOND);
+    assert_eq!((second.seq, epoch(&second)), (2, 2));
+    network.restart(a);
+    network.restore(a, reader);
+    network.advance(LONG_ENOUGH);
+    assert_eq!(told(&network, reader, &missing(2, 2)), 1);
+    assert!(!has_key(&network, reader, 2));
+    assert_eq!(read(&network, reader), whole(FIRST));
+    // The person at A thinks better of it.
+    share(&mut network, a, reader);
+    network.advance(3);
+    assert_eq!(read(&network, reader), whole(SECOND));
+    assert_eq!(blobs(&network, reader), parts(&network, a, &second));
+    assert!(has_key(&network, reader, 2) && !has_key(&network, reader, 1));
+}
+
+#[test]
+fn a_key_that_comes_before_its_version_leaves_the_one_before_readable() {
+    let (mut network, a) = publisher();
+    let own = add_reader(&mut network, a, 2, Role::OwnNode);
+    let every = [Ability::BlobFetch, Ability::SealKeys];
+    network.allow(a, own, &every);
+    publish(&mut network, a, FIRST);
+    network.advance(3);
+    fetch(&mut network, own);
+    assert_eq!(read(&network, own), whole(FIRST));
+    network.cut(a, own);
+    sealed(&mut network, a, SealedCommand::Rotate { site: site() });
+    assert_eq!(epoch(&publish(&mut network, a, SECOND)), 2);
+    // For a while it is given keys and told of no version.
+    network.allow(a, own, &[Ability::SealKeys]);
+    network.restart(a);
+    network.restore(a, own);
+    network.advance(LONG_ENOUGH);
+    assert!(has_key(&network, own, 1) && has_key(&network, own, 2));
+    assert_eq!(read(&network, own), whole(FIRST));
+    network.allow(a, own, &every);
+    network.leap(61);
+    assert_eq!(read(&network, own), whole(SECOND));
+    assert_eq!(told(&network, own, &missing(2, 2)), 0);
+    assert!(has_key(&network, own, 2) && !has_key(&network, own, 1));
+}
+
+#[test]
+fn a_reader_whose_publisher_never_returns_keeps_what_it_can_read() {
+    let (mut network, a, reader) = shared();
+    let host = add_host(&mut network, a, 3);
+    network.pair(host, Role::Peer, reader, Role::Peer);
+    network.allow(host, reader, &[Ability::BlobFetch]);
+    replicate(&mut network, a, 1);
+    // A may offer it to the reader first, which keeps nothing for others.
+    network.advance(10);
+    network.cut(a, reader);
+    sealed(&mut network, a, SealedCommand::Rotate { site: site() });
+    let second = publish(&mut network, a, SECOND);
+    network.advance(5);
+    assert!(is_hosted(&network, host, a, &second.root));
+    let key = printed(&network, a);
+    // From now on there is only the host, which has the new version and no key.
+    network.cut(a, host);
+    network.leap(3 * 24 * 60);
+    assert_eq!(told(&network, reader, &missing(2, 2)), 1);
+    assert_eq!(read(&network, reader), whole(FIRST));
+    // After a restart it learns of the new version again.
+    network.restart(reader);
+    assert_eq!(read(&network, reader), whole(FIRST));
+    network.advance(LONG_ENOUGH);
+    assert_eq!(told(&network, reader, &missing(2, 2)), 2);
+    assert_eq!(read(&network, reader), whole(FIRST));
+    // The key was printed, and the host has the rest.
+    take(&mut network, reader, key);
+    network.advance(3);
+    assert_eq!(read(&network, reader), whole(SECOND));
+    assert!(has_key(&network, reader, 2) && !has_key(&network, reader, 1));
+}
+
+#[test]
+fn only_the_newest_version_waits_for_its_key() {
+    let (mut network, a, reader) = shared();
+    unshare(&mut network, a, reader);
+    publish(&mut network, a, SECOND);
+    network.advance(3);
+    let second = printed(&network, a);
+    sealed(&mut network, a, SealedCommand::Rotate { site: site() });
+    assert_eq!(epoch(&publish(&mut network, a, MANY)), 3);
+    network.advance(3);
+    let third = printed(&network, a);
+    for (seq, epoch) in [(2, 2), (3, 3)] {
+        assert_eq!(told(&network, reader, &missing(seq, epoch)), 1);
+    }
+    assert_eq!(read(&network, reader), whole(FIRST));
+    // The key of the version that was passed over fits nothing that is known.
+    take(&mut network, reader, second);
+    assert!(is_key_refused(&network, reader));
+    assert_eq!(read(&network, reader), whole(FIRST));
+    take(&mut network, reader, third);
+    network.advance(3);
+    assert_eq!(read(&network, reader), whole(MANY));
+}
+
+#[test]
+fn a_version_that_waits_for_its_key_is_forgotten_when_it_is_withdrawn() {
+    let (mut network, a, reader) = shared();
+    unshare(&mut network, a, reader);
+    publish(&mut network, a, SECOND);
+    network.advance(3);
+    let key = printed(&network, a);
+    let envelope = SiteWithdrawal::sign(&secret(), 2, network.now()).expect("signed");
+    network.command(a, Command::WithdrawSite { envelope });
+    network.advance(3);
+    take(&mut network, reader, key);
+    assert!(is_key_refused(&network, reader));
+    network.leap(61);
+    // What a person fetched stays with them, also when it was withdrawn.
+    assert_eq!(read(&network, reader), whole(FIRST));
+}
+
+#[test]
+fn a_version_that_waits_for_its_key_is_forgotten_with_the_site() {
+    let (mut network, a, reader) = shared();
+    unshare(&mut network, a, reader);
+    publish(&mut network, a, SECOND);
+    network.advance(3);
+    let key = printed(&network, a);
+    network.command(reader, Command::UnpinSite { site: site() });
+    take(&mut network, reader, key);
+    assert!(is_key_refused(&network, reader));
+    network.leap(61);
+    assert!(!has_key(&network, reader, 1) && !has_key(&network, reader, 2));
+    assert_eq!(blobs(&network, reader), BTreeSet::new());
+}
+
+#[test]
+fn a_reader_that_also_hosts_the_site_goes_on_reading_its_own_version() {
+    let (mut network, a, reader) = shared();
+    network.allow(reader, a, &[Ability::BlobStore]);
+    configure(&mut network, reader, true, HostingSealed::EveryoneAllowed);
+    let command = Command::SetHosting {
+        enabled: true,
+        quota_bytes: ROOMY,
+        per_peer_bytes: ROOMY,
+    };
+    network.command(reader, command);
+    replicate(&mut network, a, 1);
+    network.advance(5);
+    network.cut(a, reader);
+    unshare(&mut network, a, reader);
+    publish(&mut network, a, SECOND);
+    // Its record does not follow the one the reader has.
+    let third = publish(&mut network, a, MANY);
+    assert_eq!((third.seq, epoch(&third)), (3, 2));
+    network.restore(a, reader);
+    network.advance(LONG_ENOUGH);
+    network.leap(61);
+    // The copy for A is replaced as on every host, and the person's is not.
+    assert!(is_hosted(&network, reader, a, &third.root));
+    assert_eq!(read(&network, reader), whole(FIRST));
+    network.restart(reader);
+    network.advance(LONG_ENOUGH);
+    assert_eq!(read(&network, reader), whole(FIRST));
+    let key = printed(&network, a);
+    take(&mut network, reader, key);
+    network.advance(3);
+    assert_eq!(read(&network, reader), whole(MANY));
+}
+
+#[test]
+fn a_node_that_could_never_read_a_site_takes_every_new_version() {
+    let (mut network, a) = publisher();
+    let reader = add_reader(&mut network, a, 2, Role::Peer);
+    publish(&mut network, a, FIRST);
+    fetch(&mut network, reader);
+    sealed(&mut network, a, SealedCommand::Rotate { site: site() });
+    let second = publish(&mut network, a, SECOND);
+    network.advance(3);
+    assert_eq!(blobs(&network, reader), parts(&network, a, &second));
+    for number in [1, 2] {
+        assert_eq!(told(&network, reader, &missing(number, number)), 1);
+    }
+    let key = printed(&network, a);
+    take(&mut network, reader, key);
+    assert_eq!(read(&network, reader), whole(SECOND));
 }
 
 #[test]
@@ -974,40 +1243,42 @@ fn a_printed_read_key_opens_the_site_and_a_mistyped_one_is_refused() {
 #[test]
 fn a_head_that_does_not_open_leaves_the_previous_version_readable() {
     let (mut network, a, reader) = shared();
-    // A faulty publisher: the record commits to the right key, and the head was
-    // made with another one.
-    let state = network.node(a).state();
-    let (newest, envelope) = state.sites.newest(&site()).expect("a version");
-    let mut record = newest.clone();
-    record.seq = 2;
-    record.previous = Some(envelope.id());
-    let mut store = network.store(a);
-    let listing = Listing::read(&store, &record.root).expect("listed");
-    let root = SealedRoot {
-        head: store.put(&vec![7; HEAD_SIZE]).expect("stored"),
-        lists: listing.lists,
-    };
-    let root = root.to_bytes().expect("written");
-    record.root = store.put(&root).expect("stored");
-    let envelope = Envelope::seal_site(&secret(), SiteRecord::KIND, &record).expect("signed");
-    network.command(a, Command::PublishedSite { envelope });
+    assert_eq!(publish_broken(&mut network, a, SECOND).seq, 2);
     network.advance(3);
-    let broken = Notice::SealedUnreadable {
-        site: site(),
-        seq: 2,
-        code: NetworkCode::SealNotOpened,
-    };
-    let told = |network: &Network| {
-        let notices = network.notices(reader).iter();
-        notices.filter(|notice| **notice == broken).count()
-    };
-    assert_eq!(told(&network), 1);
+    assert_eq!(told(&network, reader, &unreadable(2)), 1);
     assert_eq!(read(&network, reader), whole(FIRST));
     // It is not fetched again and again, and the next good version is taken.
     network.leap(125);
-    assert_eq!(told(&network), 1);
+    assert_eq!(told(&network, reader, &unreadable(2)), 1);
     assert_eq!(read(&network, reader), whole(FIRST));
     assert_eq!(publish(&mut network, a, SECOND).seq, 3);
+    network.advance(3);
+    assert_eq!(read(&network, reader), whole(SECOND));
+}
+
+#[test]
+fn a_head_that_does_not_open_with_a_key_that_came_later_replaces_nothing() {
+    let (mut network, a, reader) = shared();
+    unshare(&mut network, a, reader);
+    let broken = publish_broken(&mut network, a, SECOND);
+    assert_eq!((broken.seq, epoch(&broken)), (2, 2));
+    network.advance(3);
+    // Without the key nobody can tell that it is broken.
+    assert_eq!(told(&network, reader, &missing(2, 2)), 1);
+    assert_eq!(told(&network, reader, &unreadable(2)), 0);
+    assert_eq!(read(&network, reader), whole(FIRST));
+    let key = printed(&network, a);
+    take(&mut network, reader, key);
+    network.advance(3);
+    assert!(has_key(&network, reader, 2));
+    for minutes in [0, 125] {
+        network.leap(minutes);
+        assert_eq!(told(&network, reader, &unreadable(2)), 1);
+        assert_eq!(read(&network, reader), whole(FIRST));
+    }
+    // The next version of that epoch is good, and its key is here.
+    let third = publish(&mut network, a, SECOND);
+    assert_eq!((third.seq, epoch(&third)), (3, 2));
     network.advance(3);
     assert_eq!(read(&network, reader), whole(SECOND));
 }
