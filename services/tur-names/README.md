@@ -151,11 +151,14 @@ it is final and could take the name first. `register-commit` records a hash of
 the ledger, name, owner and a random salt. `register` shows them, and counts
 only if that hash has been on the ledger for the shortest time of the genesis
 document (one minute by default) and not longer than the longest (one day).
-Whoever sees the name then has no hash that is old enough. An announcement may
-be valid for at most the longest time and one hour after its block; the ledger
-remembers it until then and takes it once, so nobody can use up the daily limit
-of somebody else by sending it again. **Send `register`
-only when the announcement is final.** The shortest time should be many epochs.
+Whoever sees the name then has no hash that is old enough. **Whoever shows
+`register` earlier gives the name away**: a witness that reads it can announce
+the same name and be first, and the ledger cannot tell. So a follower that is
+given both keeps `register` to itself until the announcement is final and old
+enough. Other clients have to do the same. An announcement may be valid for at
+most the longest time and one hour after its block; the ledger remembers it
+until then and takes it once, so nobody can use up the daily limit of somebody
+else by sending it again. The shortest time should be many epochs.
 
 **A transfer** takes two steps as well. Until the recipient accepts, the owner
 is the owner. While the offer is open, nobody can change the name or a delegated
@@ -177,8 +180,8 @@ above: it follows it on a transfer and can be removed, and a manager may change
 its target. An *independent* name has an owner of its own, and the owner above
 can never change or remove it. **A transfer does not include it.** Whoever is
 offered a name should look first: `state show --name`, `op show --state` for the
-acceptance and `Follower::below` list both kinds. A name that was removed and is created again goes on
-with its counters, so nothing old becomes valid again.
+acceptance and `Follower::below` list both kinds. A name that was removed and is
+created again goes on with its counters, so nothing old becomes valid again.
 
 **Recovery** is for a key that is **lost**. The recovery keys start it,
 everybody sees it, the owner can stop it during the delay, and afterwards the

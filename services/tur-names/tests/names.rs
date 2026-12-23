@@ -417,6 +417,7 @@ fn a_witness_that_sees_a_registration_cannot_take_the_name() {
     assert_eq!(town.judged(&stolen), Err(NamesCode::CommitmentMissing));
     let late = support::announcement(&town.network.genesis, NAME, &single(2));
     let late = town.network.ask(office, "", late, &[&owner(2)]);
+    town.network.shout(office, &stolen);
     let stolen = town.network.submit(office, stolen);
     let alice = town.network.submit(office, alice);
     let decided = town.network.until(50, |network| {
@@ -428,6 +429,86 @@ fn a_witness_that_sees_a_registration_cannot_take_the_name() {
     assert_eq!(town.record(NAME).owner, single(1));
     let refusal = town.network.refusal(office, stolen);
     assert_eq!(refusal, Some(NamesCode::NameTaken));
+}
+
+/// What Mallory (2) does who leads the next epoch and has just read a name in
+/// a registration: only Mallory's announcement of the same name is in the next
+/// block. Returns Mallory's registration.
+fn mallory_runs_ahead(town: &mut Town) -> SignedOperation {
+    let network = &mut town.network;
+    let next = network.genesis.epoch_at(network.now()) + 1;
+    let mallory = network.genesis.leader(next);
+    let late = support::announcement(&network.genesis, NAME, &single(2));
+    let late = network.sign_on(town.office, "", late, &[&owner(2)]);
+    network.favour(mallory, late);
+    let stolen = registration(single(2), Some(shows(2)));
+    network.sign_on(town.office, NAME, stolen, &[&owner(2)])
+}
+
+/// Sends registrations to all witnesses in every epoch, in this order, until
+/// one of them is final. A witness keeps only what is valid when it comes.
+fn insist(town: &mut Town, registrations: &[SignedOperation]) {
+    let office = town.office;
+    for _ in 0..50 {
+        let state = town.network.follower(office).chain().final_state();
+        if state.record(&name(NAME)).is_some() {
+            return;
+        }
+        for registration in registrations {
+            town.network.shout(office, registration);
+        }
+        town.network.epochs(1);
+    }
+    panic!("nobody got the name");
+}
+
+#[test]
+fn whoever_shows_the_name_too_early_can_lose_it_to_a_witness() {
+    let mut town = Town::new();
+    let office = town.office;
+    // Mallory must not lead the epoch in which Mallory's registration can be
+    // in a block, because whoever made two blocks lost touch with the others.
+    loop {
+        let genesis = &town.network.genesis;
+        let epoch = genesis.epoch_at(town.network.now());
+        if genesis.leader(epoch + 1) != genesis.leader(epoch + 2 + support::COMMIT_EPOCHS) {
+            break;
+        }
+        town.network.epochs(1);
+    }
+    // Alice (1) is impatient and shows both to everybody.
+    let first = support::announcement(&town.network.genesis, NAME, &single(1));
+    let first = town.network.sign_on(office, "", first, &[&owner(1)]);
+    let second = registration(single(1), Some(shows(1)));
+    let second = town.network.sign_on(office, NAME, second, &[&owner(1)]);
+    town.network.shout(office, &first);
+    town.network.shout(office, &second);
+    let stolen = mallory_runs_ahead(&mut town);
+    insist(&mut town, &[second, stolen]);
+    assert_eq!(town.record(NAME).owner, single(2));
+    assert!(town.network.halted().is_empty());
+}
+
+#[test]
+fn a_follower_shows_the_name_when_nobody_can_be_first_any_more() {
+    let mut town = Town::new();
+    let office = town.office;
+    // Alice gives both to the follower at once, and that one waits.
+    let first = support::announcement(&town.network.genesis, NAME, &single(1));
+    town.network.ask(office, "", first, &[&owner(1)]);
+    let second = registration(single(1), Some(shows(1)));
+    let second = town.network.ask(office, NAME, second, &[&owner(1)]);
+    let held = |network: &Network| {
+        let tracked = network.follower(office).tracked().get(&second);
+        tracked.is_some_and(|tracked| tracked.is_held())
+    };
+    assert!(held(&town.network));
+    let shown = town.network.until(50, |network| !held(network));
+    assert!(shown.is_some_and(|epochs| epochs >= support::COMMIT_EPOCHS));
+    // Now Mallory reads the name, leads the next epoch, and is too late.
+    let stolen = mallory_runs_ahead(&mut town);
+    insist(&mut town, &[stolen]);
+    assert_eq!(town.record(NAME).owner, single(1));
 }
 
 #[test]

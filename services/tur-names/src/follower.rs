@@ -37,6 +37,16 @@
 //! not used until its time comes ([`FUTURE_EPOCHS`]). Deadlines are counted in
 //! the time of the ledger, and this keeps that time from running ahead.
 //!
+//! # Registering a name
+//!
+//! Whoever sees a registration knows the name. If the announcement is not yet
+//! on the ledger for long enough, a witness can announce the same name and be
+//! first. So a follower keeps a registration to itself until its announcement
+//! is final and old enough, and sends it then ([`Tracked::is_held`]). Both can
+//! be submitted at once. This is a rule for clients: the ledger cannot see
+//! whether somebody was too early. What is held is not stored; after a restart
+//! it has to be submitted again.
+//!
 //! # What the surrounding program does
 //!
 //! What [`crate::witness`] says about time, order and storing holds here as
@@ -56,7 +66,7 @@ use crate::op::{Action as Change, SignedOperation, Target, VerifiedOperation};
 use crate::owner::OwnerKey;
 use crate::record::{HistoryEntry, NameRecord};
 use crate::snapshot::Snapshot;
-use crate::state::{Below, Verdict};
+use crate::state::{Below, State, Verdict};
 use crate::wire::Message;
 use crate::witness::{Saved, Stored};
 
@@ -186,8 +196,17 @@ pub struct Tracked {
     operation: SignedOperation,
     verified: VerifiedOperation,
     sent: u64,
+    held: bool,
     /// The last thing a witness said about it. A hint, not a fact.
     pub witness_said: Option<NamesCode>,
+}
+
+impl Tracked {
+    /// Whether it was not sent to anybody yet, because it is a registration
+    /// whose announcement is not final or not old enough.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
 }
 
 /// A follower of a ledger.
@@ -287,9 +306,16 @@ impl Follower {
         }
         let epoch = self.epoch;
         let now = self.chain.genesis().time_of(epoch);
+        let state = self.chain.final_state();
         for tracked in self.tracked.values_mut() {
             let in_time = now <= tracked.verified.operation().valid_until;
-            if in_time && epoch >= tracked.sent.saturating_add(RESEND_EPOCHS) {
+            let due = if tracked.held {
+                may_be_seen(state, &tracked.verified, now)
+            } else {
+                epoch >= tracked.sent.saturating_add(RESEND_EPOCHS)
+            };
+            if in_time && due {
+                tracked.held = false;
                 tracked.sent = epoch;
                 for source in &self.sources {
                     actions.push(Action::Send {
@@ -406,13 +432,17 @@ impl Follower {
                 "too many operations are not decided",
             )));
         }
-        for source in &self.sources {
-            actions.push(Action::Send {
-                to: *source,
-                message: Message::Submit {
-                    operation: operation.clone(),
-                },
-            });
+        let now = self.chain.genesis().time_of(self.epoch);
+        let held = !may_be_seen(self.chain.final_state(), &verified, now);
+        if !held {
+            for source in &self.sources {
+                actions.push(Action::Send {
+                    to: *source,
+                    message: Message::Submit {
+                        operation: operation.clone(),
+                    },
+                });
+            }
         }
         self.tracked.insert(
             id,
@@ -420,6 +450,7 @@ impl Follower {
                 operation,
                 verified,
                 sent: self.epoch,
+                held,
                 witness_said: None,
             },
         );
@@ -614,6 +645,15 @@ impl Follower {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot::of(&self.chain)
     }
+}
+
+/// Whether an operation can be shown to a witness. A registration tells the
+/// name, so it waits until its announcement is final and old enough: from then
+/// on nobody can be first with an announcement of their own.
+fn may_be_seen(state: &State, operation: &VerifiedOperation, now: u64) -> bool {
+    let registers = matches!(operation.operation().action, Change::Register { .. });
+    let ready_at = state.ready_at(operation, now);
+    !registers || ready_at.is_some_and(|ready_at| now >= ready_at)
 }
 
 #[cfg(test)]

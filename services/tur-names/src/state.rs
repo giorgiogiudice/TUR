@@ -539,6 +539,23 @@ impl State {
         self.spent.get(operation).map(|one| one.height)
     }
 
+    /// From when on the announcement of a registration is old enough. `None`
+    /// if no announcement for it counts at this time, or if the operation is no
+    /// registration.
+    pub fn ready_at(&self, operation: &VerifiedOperation, at: u64) -> Option<u64> {
+        let operation = operation.operation();
+        let (Some(name), Action::Register { owner, salt, .. }) =
+            (&operation.name, &operation.action)
+        else {
+            return None;
+        };
+        let reveal = commitment(&self.rules.ledger, name, owner, salt);
+        self.committed
+            .get(&reveal)
+            .filter(|one| self.counts(one, at))
+            .map(|one| one.at.saturating_add(self.rules.min_commit_age_ms))
+    }
+
     /// The names below a name, by what a transfer of it includes, each list in
     /// the order of the names.
     pub fn below(&self, name: &Name) -> Below<'_> {

@@ -68,6 +68,9 @@ pub enum Behaviour {
     ServesNothing,
     /// It gives followers a block that only it signed, and claims to have many.
     ServesForgery,
+    /// The next time it leads, it puts its favourites ([`Network::favour`])
+    /// into its block and nothing else.
+    FrontRuns,
 }
 
 enum Engine {
@@ -125,6 +128,7 @@ pub struct Network {
     outcomes: BTreeMap<(NodeId, OpId), Outcome>,
     rejections: BTreeMap<NodeId, Vec<NamesCode>>,
     halted: BTreeSet<NodeId>,
+    favourites: BTreeMap<NodeId, SignedOperation>,
 }
 
 /// The key of a node.
@@ -277,6 +281,7 @@ impl Network {
             outcomes: BTreeMap::new(),
             rejections: BTreeMap::new(),
             halted: BTreeSet::new(),
+            favourites: BTreeMap::new(),
         };
         for number in 1..=witnesses {
             network.add_host(number, true);
@@ -308,6 +313,13 @@ impl Network {
     /// Makes a witness dishonest.
     pub fn corrupt(&mut self, id: NodeId, behaviour: Behaviour) {
         self.behaviours.insert(id, behaviour);
+    }
+
+    /// Makes a witness dishonest: its next block has this operation and nothing
+    /// else.
+    pub fn favour(&mut self, id: NodeId, operation: SignedOperation) {
+        self.corrupt(id, Behaviour::FrontRuns);
+        self.favourites.insert(id, operation);
     }
 
     // ----- Time and chance ----------------------------------------------
@@ -572,6 +584,16 @@ impl Network {
                     self.post(from, to, version.clone());
                 }
             }
+            (Some(Behaviour::FrontRuns), Message::Proposal { block })
+                if to.len() > 1 && self.is_own_block(from, block) =>
+            {
+                let favourite = self.favourites.remove(&from);
+                let other = favourite.and_then(|one| self.block_with(from, block, one));
+                let message = other.map_or_else(|| message.clone(), |block| Message::Proposal { block });
+                for to in to {
+                    self.post(from, to, message.clone());
+                }
+            }
             (Some(Behaviour::Withholds), Message::Vote { .. }) => {}
             (Some(Behaviour::Withholds), Message::Proposal { .. }) => {
                 if let Some(first) = to.first() {
@@ -675,6 +697,23 @@ impl Network {
         } else {
             content.ops.clear();
         }
+        content.state = state.hash();
+        SignedBlock::sign(&self.secret(from), &content).ok()
+    }
+
+    /// The block that has one operation in the place of all others.
+    fn block_with(
+        &self,
+        from: NodeId,
+        block: &SignedBlock,
+        operation: SignedOperation,
+    ) -> Option<SignedBlock> {
+        let mut content = content(block)?;
+        let mut state = self.chain(from)?.state_after(&content.parent)?.clone();
+        let verified = operation.verify().ok()?;
+        let at = self.genesis.time_of(content.epoch);
+        state.apply(&verified, at, content.height).ok()?;
+        content.ops = vec![operation];
         content.state = state.hash();
         SignedBlock::sign(&self.secret(from), &content).ok()
     }
@@ -822,6 +861,15 @@ impl Network {
         let operation_id = operation.id();
         self.follower_event(id, follower::Event::Submit(operation));
         operation_id
+    }
+
+    /// Sends an operation to every witness at once, as a client does that does
+    /// not care who sees it.
+    pub fn shout(&mut self, id: NodeId, operation: &SignedOperation) {
+        for witness in self.genesis.witnesses().to_vec() {
+            let operation = operation.clone();
+            self.post(id, witness, Message::Submit { operation });
+        }
     }
 
     /// Signs and submits an operation.

@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::block::CertifiedBlock;
-use crate::state::State;
 use crate::testing::{
     EPOCH_MS, announce, block_after, certify, genesis, name, note, owner, register, shows, sign,
     witness,
@@ -341,4 +340,41 @@ fn a_source_has_to_be_a_witness() {
     let stranger = vec![witness(9).node_id()];
     let error = Follower::new(genesis(4), stranger, &Saved::default()).expect_err("a stranger");
     assert_eq!(error.code, NamesCode::NotAWitness);
+}
+
+#[test]
+fn a_registration_is_kept_back_until_its_announcement_is_old_enough() {
+    let mut follower = fresh();
+    let empty = State::new(&genesis(4));
+    let action = announce(&empty, "example.tur", 1);
+    let announced = sign(&empty, "", action, &[&owner(1)]);
+    let mine = sign(&empty, "example.tur", register(1), &[&owner(1)]);
+    let shows_name = |actions: &[Action]| {
+        actions.iter().any(|action| {
+            matches!(
+                action,
+                Action::Send {
+                    message: Message::Submit { operation },
+                    ..
+                } if operation.id() == mine.id()
+            )
+        })
+    };
+    let actions = follower.handle(Event::Submit(mine.clone()), START * EPOCH_MS);
+    assert!(!shows_name(&actions));
+    assert!(follower.tracked()[&mine.id()].is_held());
+    for epoch in START + 1..START + 9 {
+        let actions = follower.handle(Event::Tick, epoch * EPOCH_MS);
+        assert!(!shows_name(&actions), "nobody announced it");
+    }
+    // The announcement is final now, and it was in a block long ago.
+    let blocks = blocks(ledger(announced));
+    let event = Event::Received {
+        from: witness(0).node_id(),
+        message: blocks,
+    };
+    follower.handle(event, (START + 9) * EPOCH_MS);
+    let actions = follower.handle(Event::Tick, (START + 10) * EPOCH_MS);
+    assert!(shows_name(&actions));
+    assert!(!follower.tracked()[&mine.id()].is_held());
 }
