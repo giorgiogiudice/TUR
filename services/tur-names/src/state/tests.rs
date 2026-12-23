@@ -4,7 +4,8 @@ use super::*;
 use crate::op::{Pin, Recovery, SignedOperation};
 use crate::owner::OwnerSecret;
 use crate::testing::{
-    DAY_MS as DAY, SALT, announce, genesis, last_moment, name, owner, register, shows, sign_at, signed, site,
+    DAY_MS as DAY, SALT, announce, genesis, last_moment, name, owner, register, shows, sign_at,
+    signed, site,
 };
 use tur_network::ContentId;
 
@@ -971,9 +972,15 @@ fn a_name_is_announced_long_enough_before() {
     let code = ledger.refused(NAME, register(1), &[&owner(1)]);
     assert_eq!(code, NamesCode::CommitmentTooYoung);
     assert!(code.may_pass());
-    // To repeat it, whoever does it, does not make it younger.
+    // The same announcement again is the same operation, whoever signs it.
     let code = ledger.refused("", action.clone(), &[&owner(2)]);
-    assert_eq!(code, NamesCode::CommitmentExists);
+    assert_eq!(code, NamesCode::CommitmentUsed);
+    // Another announcement of the same thing does not make it younger.
+    let again = sign_at(&ledger.state, ledger.at, "", action, DAY, &[&owner(2)])
+        .verify()
+        .expect("good signatures");
+    let error = ledger.apply(&again).expect_err("it is announced already");
+    assert_eq!(error.code, NamesCode::CommitmentExists);
     ledger.at = 6000;
     ledger.ok(NAME, register(1), &[&owner(1)]);
     // It is used up.
@@ -1397,7 +1404,11 @@ fn a_name_is_listed_with_what_a_transfer_includes_and_what_not() {
     };
     let below = ledger.state.below(&name(NAME));
     assert_eq!(names(&below.included), [CHILD]);
-    let others = ["eu.shop.example.tur", "mail.example.tur", "shop.example.tur"];
+    let others = [
+        "eu.shop.example.tur",
+        "mail.example.tur",
+        "shop.example.tur",
+    ];
     assert_eq!(names(&below.not_included), others);
     let below = ledger.state.below(&name("shop.example.tur"));
     assert_eq!(names(&below.included), ["eu.shop.example.tur"]);

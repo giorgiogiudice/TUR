@@ -1422,9 +1422,7 @@ fn op(command: &OpCommand, json: bool, out: &mut dyn Write) -> Result<(), Failur
             let action = Action::RecoveryStart { new_owner };
             (common, place(common, Bound::Version)?, action)
         }
-        OpCommand::Renew { common } => {
-            (common, place(common, Bound::Version)?, Action::Renew)
-        }
+        OpCommand::Renew { common } => (common, place(common, Bound::Version)?, Action::Renew),
         OpCommand::RecoveryCancel { common } => (
             common,
             place(common, Bound::Version)?,
@@ -1628,11 +1626,7 @@ fn below_lines(below: &Below<'_>) -> Vec<String> {
 fn print_names(snapshot: &ReadSnapshot, json: bool, out: &mut dyn Write) -> Result<(), Failure> {
     let ledger = snapshot.state.ledger();
     if json {
-        let names = snapshot
-            .state
-            .records()
-            .map(name_line)
-            .collect();
+        let names = snapshot.state.records().map(name_line).collect();
         let report = NamesReport {
             schema_version: SCHEMA_VERSION,
             kind: "names",

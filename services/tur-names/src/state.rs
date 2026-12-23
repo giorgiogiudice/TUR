@@ -1307,7 +1307,10 @@ impl State {
                 step.owner_or_recovery(&record)?;
                 let waits = |guarded: &Guarded| guarded.id == *change;
                 if !record.pending_guarded.as_ref().is_some_and(waits) {
-                    let known = record.history.iter().any(|entry| entry.operation == *change);
+                    let known = record
+                        .history
+                        .iter()
+                        .any(|entry| entry.operation == *change);
                     let code = if known {
                         NamesCode::GuardNotPending
                     } else {
@@ -1454,7 +1457,10 @@ impl State {
                 format!("recorded in block {}", known.height),
             );
         }
-        let longest = self.rules.max_commit_age_ms.saturating_add(COMMIT_MARGIN_MS);
+        let longest = self
+            .rules
+            .max_commit_age_ms
+            .saturating_add(COMMIT_MARGIN_MS);
         if operation.valid_until > step.at.saturating_add(longest) {
             return refuse(
                 NamesCode::CommitmentLasting,

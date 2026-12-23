@@ -150,7 +150,10 @@ fn saved_state(scratch: &Scratch, offered: bool) {
     if offered {
         for (child, mode) in [
             ("www.example.tur", SubnameMode::Delegated { manager: None }),
-            ("shop.example.tur", SubnameMode::Independent { owner: single(5) }),
+            (
+                "shop.example.tur",
+                SubnameMode::Independent { owner: single(5) },
+            ),
         ] {
             let child = support::name(child);
             let action = tur_names::Action::SubnameCreate { child, mode };

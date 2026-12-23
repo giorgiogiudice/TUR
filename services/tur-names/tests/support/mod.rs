@@ -591,7 +591,8 @@ impl Network {
             {
                 let favourite = self.favourites.remove(&from);
                 let other = favourite.and_then(|one| self.block_with(from, block, one));
-                let message = other.map_or_else(|| message.clone(), |block| Message::Proposal { block });
+                let message =
+                    other.map_or_else(|| message.clone(), |block| Message::Proposal { block });
                 for to in to {
                     self.post(from, to, message.clone());
                 }
