@@ -71,7 +71,7 @@ is on; without it P10 and P10b are left out.
 | File | |
 |---|---|
 | `run.py` | builds the network, runs the phases, writes the results |
-| `rehearsal.py` | a part of `run.py --self-test`: P10 with invented programs and an invented clock, once without a fault and once with each of five faults. It tests the harness and is no evidence about TUR. |
+| `rehearsal.py` | a part of `run.py --self-test`: P10 with invented programs and an invented clock, once without a fault and once with each of six faults. It tests the harness and is no evidence about TUR. |
 | `relay.rs` | the relay, `tur-test-relay`, built only with the feature `nat-test` |
 
 The daemon is built without any feature, so it is the program people get. The
@@ -170,7 +170,9 @@ tested.
 Alice's daemon is n1, Bob's is n2, and n3, behind the router that randomises
 ports, belongs to somebody who only reads. All three are started again as
 followers of a ledger that is made in the run. The witnesses w1 to w4 are four
-more daemons with keys and directories of their own.
+more daemons with keys and directories of their own. Each is made ready once with
+`names witness-init`, before its first start and not before a later one: without
+that a new witness is silent for 66 epochs.
 
 | Genesis | | Why |
 |---|---|---|
@@ -182,13 +184,13 @@ more daemons with keys and directories of their own.
 
 | Step | What happens | What is asserted |
 |---|---|---|
-| 0 | witnesses and followers start | each has its role |
+| 0 | each witness is made ready with `names witness-init`; witnesses and followers start | each has its role |
 | 1 | | a quorum confirms what each follower has |
 | 2 | Alice announces and registers `mycompany.ai` through n1 | final; n2 and n3 name the same owner |
 | 3 | it shows a site of hers, which n3 fetches | the gateway of n3 answers under the name: 404 before the fetch, then the exact bytes and the four `TUR-` headers |
 | 4 | **w4 is killed.** Alice offers the name to Bob | n2 lists the offer with both keys; all three still say Alice |
 | 5 | Bob accepts through n2 | all three say Bob, epoch 2 |
-| 9 | w3 is stopped too, and Bob appoints an administrator | undecided for 12 s, and no follower reports it; final once w3 is back; then w4 comes back and has the same height |
+| 9 | w3 is stopped too, and Bob appoints an administrator | undecided for 12 s, and no follower reports it; final once w3 is back; then w4 comes back, is not silent, and has the same height |
 | 6 | Alice hands in what she signed before the transfer, and something signed now | `TUR-NAMES-OP-003` and `TUR-NAMES-OWNER-003`; the record is unchanged |
 | 7 | Bob's own site | n3 serves the kept site in epoch 2, and Bob's after a fetch from n2 |
 | 8 | | the same history at n1, n2 and n3, with the six steps in order |

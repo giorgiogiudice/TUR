@@ -1954,6 +1954,9 @@ class Story:
 
             for number, witness in self.witnesses.items():
                 witness.names = [*ledger, "--names-witness", *contacts(number)]
+                # Only here: it has never voted. When one is started again, it
+                # has to go on with what it has stored.
+                witness.ask("names", "witness-init", *ledger, "--state-dir", str(witness.state), "--allow-root")
                 witness.start()
             for node in self.followers.values():
                 node.end(signal.SIGTERM)
@@ -2078,6 +2081,9 @@ class Story:
             self.recorded(second, waits, "what waited, from the start of w3", back)
             self.all_know("what waited is known", appointed, back)
             back = self.witnesses[4].start()
+            role = self.witnesses[4].ask("names", "status")["witness"]
+            self.check("w4 has kept its votes when it was killed, so it is not silent",
+                       role["running"] and role["silent_until"] is None, role)
 
             def heights() -> dict:
                 return {witness.name: witness.ask("names", "status")["freshness"]["height"]
@@ -2088,7 +2094,8 @@ class Story:
             self.measure("w4 caught up, from its start", time.time() - back)
             roles = {witness.name: witness.ask("names", "status")["witness"] for witness in self.witnesses.values()}
             self.check("all four vote again, and none saw another contradict itself",
-                       all(role["running"] and role["evidence"] == 0 for role in roles.values()), roles)
+                       all(role["running"] and role["silent_until"] is None and role["evidence"] == 0
+                           for role in roles.values()), roles)
             self.all_know("a quorum confirms again", self.standing, back, 60)
 
     def refused(self) -> None:

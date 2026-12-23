@@ -26,6 +26,7 @@ FAULTS = {
     "a daemon writes down the key of an owner": "a secret key outside its directory",
     "a follower asks another follower": "a packet of the ledger to somebody else",
     "three of four witnesses are not enough": None,
+    "a witness that was killed has lost its votes": None,
 }
 
 
@@ -75,6 +76,8 @@ class World:
         self.harness, self.fault = harness, fault
         self.clock = Clock(self)
         self.programs: dict = {}
+        # The witnesses with a record of their votes. The others are silent.
+        self.voters: set[str] = set()
         self.operations: dict[str, dict] = {}
         self.history: list[dict] = []
         self.record: dict | None = None
@@ -88,7 +91,7 @@ class World:
     # What happens by itself.
 
     def quorum(self) -> bool:
-        running = [name for name, program in self.programs.items() if name[0] == "w" and program.alive()]
+        running = [name for name in self.voters if self.programs[name].alive()]
         return len(running) >= (4 if self.fault == "three of four witnesses are not enough" else 3)
 
     def passed(self, seconds: float) -> None:
@@ -143,6 +146,9 @@ class World:
     def launch(self, program, *_command: str) -> None:
         program.process = Process()
         program.control.touch()
+        again = program.name in self.programs
+        if again and program.name == "w4" and self.fault == "a witness that was killed has lost its votes":
+            self.voters.discard("w4")
         self.programs[program.name] = program
         with program.log.open("a") as log:
             if program.kind == "n" and program.names:
@@ -223,6 +229,10 @@ class World:
         return {"id": operation["id"]}
 
     def daemon(self, name: str, arguments: list[str]) -> tuple[dict | None, int, str]:
+        if arguments[:2] == ["names", "witness-init"]:
+            assert name[0] == "w" and name not in self.programs and name not in self.voters, name
+            self.voters.add(name)
+            return {"node": f"id-{name}"}, 0, ""
         program = self.programs[name]
         assert program.alive(), name
         if arguments[0] == "names":
@@ -265,7 +275,7 @@ class World:
             told = {"operation": operation["id"], "state": operation["state"], "code": operation["code"]}
             return {"submission": told, "freshness": fresh}, int(operation["state"] != "final"), "not final"
         if word == "status":
-            role = {"running": True, "evidence": 0}
+            role = {"running": True, "evidence": 0, "silent_until": None if name in self.voters else 99}
             return {"role": "witness" if name[0] == "w" else "follower", "freshness": fresh,
                     "witness": role if name[0] == "w" else None}, 0, ""
         if word == "tracked":
