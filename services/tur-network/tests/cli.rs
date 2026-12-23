@@ -9,7 +9,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
+use tur_network::SiteSecret;
 use tur_network::files::StateLock;
+use tur_network::site::write_new_site_key;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tur-network");
 
@@ -486,9 +488,48 @@ fn what_must_not_be_published_is_named() {
     assert_eq!(shown["sites"][0]["seq"], Value::Null);
 }
 
-/// Before its first version only two things say that a site is sealed: the list
-/// of sealed sites, and what the daemon wrote beside the key of the site. With
-/// the second alone the site is still not published for everybody.
+/// The key of a sealed site takes along what it is, also to a computer that has
+/// nothing else of the site.
+#[test]
+fn a_site_key_that_is_exported_and_imported_still_says_sealed() {
+    let scratch = Scratch::new("site-key-sealed");
+    let secret = SiteSecret::of_sealed_site([5; 32]);
+    let site = secret.site_id().to_string();
+    // As the daemon writes it.
+    let written = scratch.path.join("written.key");
+    write_new_site_key(&written, &secret).expect("written");
+    let imported = scratch.json(&["site", "key", "import", &scratch.argument("written.key")]);
+    assert_eq!(text(&imported, "site"), site);
+    assert_eq!(imported["sealed"], true);
+
+    let carried = scratch.argument("carried.key");
+    let printed = scratch.ok(&["site", "key", "export", &site, &carried]);
+    assert!(printed.contains("sealed site"), "{printed}");
+    let bytes = |path: &Path| std::fs::read(path).expect("read");
+    assert_eq!(bytes(Path::new(&carried)), bytes(&written));
+
+    let other = Scratch::new("site-key-sealed-other");
+    let printed = other.ok(&["site", "key", "import", &carried]);
+    assert!(printed.contains("sealed site"), "{printed}");
+    let pages = other.path.join("pages");
+    std::fs::create_dir_all(&pages).expect("created");
+    std::fs::write(pages.join("index.html"), "<p>private").expect("written");
+    let pages = other.argument("pages");
+    other.refused(&["site", "publish", &site, &pages], "TUR-NETWORK-SEAL-006");
+    // Nothing of it was stored on the way.
+    assert_eq!(other.json(&["store", "status"])["blobs"], 0);
+
+    // The key of an open site says nothing of the kind.
+    let open = text(&other.json(&["site", "create"]), "site").to_owned();
+    let file = other.argument("open.key");
+    let exported = other.json(&["site", "key", "export", &open, &file]);
+    assert_eq!(exported["sealed"], Value::Null);
+    assert_eq!(other.json(&["site", "publish", &open, &pages])["seq"], 1);
+}
+
+/// Before its first version three things say that a site is sealed: its key, the
+/// list of sealed sites, and what the daemon wrote beside the key. With the last
+/// alone the site is still not published for everybody.
 #[test]
 fn a_site_that_is_marked_as_sealed_is_not_published_open() {
     let scratch = Scratch::new("site-marked");

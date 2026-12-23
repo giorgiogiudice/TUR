@@ -157,6 +157,9 @@ struct CreatedReport {
     schema_version: u32,
     kind: &'static str,
     site: SiteId,
+    /// Only where a key was moved, and only if it is that of a sealed site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sealed: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -352,8 +355,9 @@ impl Local<'_> {
     }
 
     /// Refuses to publish a sealed site as an open one, before anything of it
-    /// is stored.
-    fn check_open(&self, site: &SiteId) -> Result<(), NetworkError> {
+    /// is stored. `by_key` is whether the secret key of the site says that it is
+    /// sealed.
+    fn check_open(&self, site: &SiteId, by_key: bool) -> Result<(), NetworkError> {
         let path = self.directory.join(StateFile::SealedSites.as_str());
         let sealed = match read_optional(&path)? {
             Some(text) => SealedSites::from_json(&text)?.get(site).is_some(),
@@ -365,7 +369,8 @@ impl Local<'_> {
         let mark = sealed_mark_path(self.directory, site);
         let marked = !matches!(mark.try_exists(), Ok(false));
         let newest = self.book.newest(site);
-        if sealed || marked || newest.is_some_and(|(record, _)| record.sealed.is_some()) {
+        let recorded = newest.is_some_and(|(record, _)| record.sealed.is_some());
+        if by_key || sealed || marked || recorded {
             return Err(NetworkError::new(
                 NetworkCode::SealHistoryInvalid,
                 format!("{site} is sealed, and only the daemon publishes sealed sites"),
@@ -441,10 +446,44 @@ fn print_site(
                 schema_version: SCHEMA_VERSION,
                 kind,
                 site,
+                sealed: None,
             },
         );
     }
     emit(out, &format!("{site}\n"))
+}
+
+/// As [`print_site`], after the key of a site was moved. If the site is sealed,
+/// that is said.
+fn print_key(
+    kind: &'static str,
+    secret: &SiteSecret,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let site = secret.site_id();
+    if !secret.is_sealed() {
+        return print_site(kind, site, json, out);
+    }
+    if json {
+        return emit_json(
+            out,
+            &CreatedReport {
+                schema_version: SCHEMA_VERSION,
+                kind,
+                site,
+                sealed: Some(true),
+            },
+        );
+    }
+    emit(
+        out,
+        &format!(
+            "{site}\nThis is the key of a sealed site. It says so wherever it is taken, and only \
+             the daemon publishes with it. It opens nothing: who is to read the site needs a \
+             read key.\n"
+        ),
+    )
 }
 
 fn print_version(
@@ -511,8 +550,10 @@ fn publish(
     let now = now()?;
     let mut local = Local::load(directory)?;
     let site = local.book.resolve(site)?;
-    local.check_open(&site)?;
-    let secret = site_key(directory, &site)?;
+    let secret = site_key(directory, &site);
+    let by_key = secret.as_ref().is_ok_and(SiteSecret::is_sealed);
+    local.check_open(&site, by_key)?;
+    let secret = secret?;
     let files = files_below(source, directory)?;
     let mut builder = TreeBuilder::default();
     for (path, file) in &files {
@@ -966,7 +1007,7 @@ fn key_export(
     let site = local.book.resolve(site)?;
     let secret = site_key(directory, &site)?;
     write_new_site_key(file, &secret)?;
-    print_site("site-key-exported", site, json, out)
+    print_key("site-key-exported", &secret, json, out)
 }
 
 fn key_import(
@@ -984,7 +1025,7 @@ fn key_import(
         local.book.created(site, "");
         local.save_book()?;
     }
-    print_site("site-key-imported", site, json, out)
+    print_key("site-key-imported", &secret, json, out)
 }
 
 fn store_status(directory: &Path, json: bool, out: &mut dyn Write) -> Result<(), Failure> {

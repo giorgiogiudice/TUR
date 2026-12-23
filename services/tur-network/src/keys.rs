@@ -129,6 +129,8 @@ pub(crate) struct KeyKind {
     pub(crate) permissions: NetworkCode,
     pub(crate) format: NetworkCode,
     pub(crate) seed: NetworkCode,
+    /// Whether such a file may say that its key is that of a sealed site.
+    pub(crate) can_be_sealed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -137,6 +139,14 @@ struct KeyFile {
     schema_version: u32,
     kind: String,
     seed: String,
+    /// The key is that of a sealed site. Left out if it is not.
+    #[serde(default, skip_serializing_if = "is_false")]
+    sealed: bool,
+}
+
+/// The form `skip_serializing_if` asks for.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Drop for KeyFile {
@@ -145,10 +155,12 @@ impl Drop for KeyFile {
     }
 }
 
-/// Writes a key to a new file with mode 0600. A key is never replaced.
+/// Writes a key to a new file with mode 0600. A key is never replaced. `sealed`
+/// says that it is the key of a sealed site.
 pub(crate) fn write_new_key(
     path: &Path,
     key: &SigningKey,
+    sealed: bool,
     kind: &KeyKind,
 ) -> Result<(), NetworkError> {
     if let Some(directory) = path.parent() {
@@ -158,6 +170,7 @@ pub(crate) fn write_new_key(
         schema_version: SCHEMA_VERSION,
         kind: kind.kind.to_owned(),
         seed: hex_encode(&key.seed),
+        sealed,
     };
     let mut text = serde_json::to_string(&document).map_err(|error| {
         NetworkError::new(
@@ -205,8 +218,9 @@ fn key_unwritable(path: &Path, error: &io::Error) -> NetworkError {
     )
 }
 
-/// Reads a key from its file. A file that others can open is refused.
-pub(crate) fn load_key(path: &Path, kind: &KeyKind) -> Result<SigningKey, NetworkError> {
+/// Reads a key from its file, and whether it is that of a sealed site. A file
+/// that others can open is refused.
+pub(crate) fn load_key(path: &Path, kind: &KeyKind) -> Result<(SigningKey, bool), NetworkError> {
     let mut text = read_key_text(path, kind)?;
     let result = parse_key(&text, path, kind);
     text.zeroize();
@@ -249,7 +263,7 @@ fn read_key_text(path: &Path, kind: &KeyKind) -> Result<String, NetworkError> {
     Ok(text)
 }
 
-fn parse_key(text: &str, path: &Path, kind: &KeyKind) -> Result<SigningKey, NetworkError> {
+fn parse_key(text: &str, path: &Path, kind: &KeyKind) -> Result<(SigningKey, bool), NetworkError> {
     // The parser's own message can quote the text, so only the place is told.
     let document: KeyFile = serde_json::from_str(text).map_err(|error| {
         NetworkError::new(
@@ -263,6 +277,12 @@ fn parse_key(text: &str, path: &Path, kind: &KeyKind) -> Result<SigningKey, Netw
             format!("{} has another version or kind", path.display()),
         ));
     }
+    if document.sealed && !kind.can_be_sealed {
+        return Err(NetworkError::new(
+            kind.format,
+            format!("{} says that it is for a sealed site", path.display()),
+        ));
+    }
     let mut seed: [u8; 32] = hex_decode_array(&document.seed).ok_or_else(|| {
         NetworkError::new(
             kind.seed,
@@ -271,5 +291,5 @@ fn parse_key(text: &str, path: &Path, kind: &KeyKind) -> Result<SigningKey, Netw
     })?;
     let key = SigningKey::from_seed(seed);
     seed.zeroize();
-    Ok(key)
+    Ok((key, document.sealed))
 }

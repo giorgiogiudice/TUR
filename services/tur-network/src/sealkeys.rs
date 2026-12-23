@@ -695,7 +695,7 @@ mod tests {
     use crate::seal::SealRandom;
     use crate::sealed::{SealedBuilder, sign_sealed_version};
     use crate::site::SiteBook;
-    use crate::testing::{Scratch, secret, site_secret};
+    use crate::testing::{Scratch, sealed_secret, secret, site_secret};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -760,13 +760,13 @@ mod tests {
                 Some(entry) => entry.generation().clone(),
                 None => Generation::from_bytes([9; 16]),
             };
-            let mut builder = SealedBuilder::new(&site_secret(1), &generation);
+            let mut builder = SealedBuilder::new(&sealed_secret(1), &generation);
             builder.add_bytes(&mut self.store, "a", b"text")?;
             let content = builder.finish(&mut self.store)?;
             let previous = self.book.newest(&site()).map(|(_, envelope)| envelope);
             let (envelope, record) = sign_sealed_version(
                 &mut self.store,
-                &site_secret(1),
+                &sealed_secret(1),
                 &self.sites,
                 &self.keys,
                 previous,
@@ -892,7 +892,7 @@ mod tests {
     fn files_sealed_before_a_reseal_are_not_signed_after_it() {
         let mut publisher = Publisher::new();
         publisher.prepare(1).expect("prepared");
-        let mut builder = SealedBuilder::new(&site_secret(1), &Generation::from_bytes([1; 16]));
+        let mut builder = SealedBuilder::new(&sealed_secret(1), &Generation::from_bytes([1; 16]));
         builder
             .add_bytes(&mut publisher.store, "a", b"text")
             .expect("added");
@@ -902,7 +902,7 @@ mod tests {
         publisher.prepare(2).expect("prepared");
         let result = sign_sealed_version(
             &mut publisher.store,
-            &site_secret(1),
+            &sealed_secret(1),
             &publisher.sites,
             &publisher.keys,
             None,

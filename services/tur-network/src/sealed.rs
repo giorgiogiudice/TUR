@@ -983,7 +983,7 @@ mod tests {
 
     use super::*;
     use crate::blobstore::{MemoryStore, Walk};
-    use crate::testing::{Scratch, site_secret};
+    use crate::testing::{Scratch, sealed_secret, site_secret};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -1007,7 +1007,7 @@ mod tests {
         generation: &Generation,
         files: &[(&str, Vec<u8>)],
     ) -> SealedContent {
-        let mut builder = SealedBuilder::new(&site_secret(1), generation);
+        let mut builder = SealedBuilder::new(&sealed_secret(1), generation);
         for (path, bytes) in files {
             builder.add_bytes(store, path, bytes).expect("added");
         }
@@ -1017,7 +1017,7 @@ mod tests {
     /// Signs the first version of site 1 in epoch 1 with read key 1.
     fn sign(store: &mut MemoryStore, content: &SealedContent, title: &str) -> SiteRecord {
         let key = read_key(1);
-        let signed = sign_with_key(store, &site_secret(1), (1, &key), None, content, title, NOW);
+        let signed = sign_with_key(store, &sealed_secret(1), (1, &key), None, content, title, NOW);
         signed.expect("signed").1
     }
 
@@ -1191,7 +1191,7 @@ mod tests {
         change: impl FnOnce(&mut Vec<SealedFile>, &mut BTreeMap<ContentId, u64>),
     ) -> Result<(), NetworkError> {
         let mut store = MemoryStore::new();
-        let mut builder = SealedBuilder::new(&site_secret(1), &generation(1));
+        let mut builder = SealedBuilder::new(&sealed_secret(1), &generation(1));
         for (path, len) in [("a", 5), ("b", CHUNK_SIZE + 1)] {
             builder
                 .add_bytes(&mut store, path, &content(len))
@@ -1277,7 +1277,7 @@ mod tests {
             // Encrypted for the version it is found in, so that it opens.
             let root = store_root(&mut store, &keys, 1, &head, &sealed.lists)?;
             let part = Some(part.clone());
-            let (_, record) = sign_record(&site_secret(1), None, root, "", part, NOW)?;
+            let (_, record) = sign_record(&sealed_secret(1), None, root, "", part, NOW)?;
             SealedVersion::open(&store, &record, &key)
         };
         assert!(open(&|_| {}).is_ok());
@@ -1530,7 +1530,7 @@ mod tests {
     /// Seals these files as the reference did, and compares every byte.
     fn check_version(vectors: &Value, name: &str, files: &[(String, Vec<u8>)]) {
         let expected = &vectors[name];
-        let secret = SiteSecret::from_seed(bytes(vectors, "site_seed"));
+        let secret = SiteSecret::of_sealed_site(bytes(vectors, "site_seed"));
         let site = secret.site_id();
         assert_eq!(site.to_string(), text(vectors, "site"));
         let generation = Generation::from_bytes(bytes(expected, "gen"));

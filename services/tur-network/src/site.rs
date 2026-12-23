@@ -20,7 +20,9 @@
 //!
 //! The record of a site that only its readers can read has a [`SealedPart`],
 //! and its root is that of [`crate::sealed`]. A site is sealed from its first
-//! version or never, and every check of a chain here enforces that.
+//! version or never, and every check of a chain here enforces that. Before its
+//! first version there is no chain. So the secret key says it too, in its file
+//! and wherever that is copied to, and [`sign_version`] refuses such a key.
 //!
 //! # Names
 //!
@@ -80,6 +82,7 @@ const SITE_KEY: KeyKind = KeyKind {
     permissions: NetworkCode::SiteKeyPermissions,
     format: NetworkCode::SiteKeyFormat,
     seed: NetworkCode::SiteKeySeed,
+    can_be_sealed: true,
 };
 
 /// The identifier of a site: its Ed25519 public key.
@@ -149,15 +152,32 @@ impl<'de> Deserialize<'de> for SiteId {
 /// It cannot be cloned or serialised, and its debug form shows nothing.
 pub struct SiteSecret {
     key: SigningKey,
+    sealed: bool,
 }
 
 impl SiteSecret {
-    /// The key pair with this seed. The seed must come from the random
-    /// generator of the operating system.
+    /// The key pair of an open site with this seed. The seed must come from the
+    /// random generator of the operating system.
     pub fn from_seed(seed: [u8; 32]) -> SiteSecret {
         SiteSecret {
             key: SigningKey::from_seed(seed),
+            sealed: false,
         }
+    }
+
+    /// The key pair of a sealed site with this seed, which must come from the
+    /// same place. The keys are those of [`SiteSecret::from_seed`]. The
+    /// difference is that no open version is signed with them.
+    pub fn of_sealed_site(seed: [u8; 32]) -> SiteSecret {
+        SiteSecret {
+            key: SigningKey::from_seed(seed),
+            sealed: true,
+        }
+    }
+
+    /// Whether the key was made for a sealed site.
+    pub fn is_sealed(&self) -> bool {
+        self.sealed
     }
 
     /// The identifier of the site with this key.
@@ -193,14 +213,15 @@ pub fn sealed_mark_path(directory: &Path, site: &SiteId) -> PathBuf {
     site_key_path(directory, site).with_extension("sealed.json")
 }
 
-/// Writes the key to a new file that only its owner can open.
+/// Writes the key to a new file that only its owner can open. The file of a
+/// sealed site says that it is one.
 ///
 /// # Errors
 ///
 /// [`NetworkCode::SiteKeyExists`] if there is a file already: a key is never
 /// replaced. [`NetworkCode::StateUnwritable`] if it cannot be written.
 pub fn write_new_site_key(path: &Path, secret: &SiteSecret) -> Result<(), NetworkError> {
-    write_new_key(path, &secret.key, &SITE_KEY)
+    write_new_key(path, &secret.key, secret.sealed, &SITE_KEY)
 }
 
 /// Reads the key of a site from a file.
@@ -211,8 +232,8 @@ pub fn write_new_site_key(path: &Path, secret: &SiteSecret) -> Result<(), Networ
 /// [`NetworkCode::SiteKeyPermissions`] if its group or other users have
 /// access, [`NetworkCode::SiteKeyFormat`] and [`NetworkCode::SiteKeySeed`].
 pub fn load_site_key(path: &Path) -> Result<SiteSecret, NetworkError> {
-    let key = load_key(path, &SITE_KEY)?;
-    Ok(SiteSecret { key })
+    let (key, sealed) = load_key(path, &SITE_KEY)?;
+    Ok(SiteSecret { key, sealed })
 }
 
 /// The usable part of a title: without control characters and cut to
@@ -1080,7 +1101,8 @@ pub(crate) fn sign_record(
 ///
 /// Those of [`SiteRecord::open`] for the previous record;
 /// [`NetworkCode::SiteRecordInvalid`] if it is one of another site;
-/// [`NetworkCode::SealHistoryInvalid`] if the site is sealed.
+/// [`NetworkCode::SealHistoryInvalid`] if the site is sealed, by its key or by
+/// the previous record.
 pub fn sign_version(
     secret: &SiteSecret,
     previous: Option<&Envelope>,
@@ -1088,7 +1110,19 @@ pub fn sign_version(
     title: &str,
     now: u64,
 ) -> Result<(Envelope, SiteRecord), NetworkError> {
+    check_open_key(secret)?;
     sign_record(secret, previous, root, title, None, now)
+}
+
+/// Refuses the key of a sealed site for an open version.
+fn check_open_key(secret: &SiteSecret) -> Result<(), NetworkError> {
+    if secret.sealed {
+        return Err(NetworkError::new(
+            NetworkCode::SealHistoryInvalid,
+            format!("{} was made as a sealed site", secret.site_id()),
+        ));
+    }
+    Ok(())
 }
 
 /// Publishes a version of an open site: stores every file as chunks and
@@ -1106,6 +1140,8 @@ pub fn publish(
     title: &str,
     now: u64,
 ) -> Result<(Envelope, SiteRecord), NetworkError> {
+    // Before anything is stored that everybody can read.
+    check_open_key(secret)?;
     let mut builder = TreeBuilder::default();
     for (path, bytes) in files {
         builder.add_bytes(store, &path, &bytes)?;
@@ -1120,7 +1156,7 @@ mod tests {
 
     use super::*;
     use crate::blobstore::{MemoryStore, Walk};
-    use crate::testing::{Scratch, secret, site_secret};
+    use crate::testing::{Scratch, sealed_secret, secret, site_secret};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -1181,6 +1217,54 @@ mod tests {
         let open = std::fs::Permissions::from_mode(0o640);
         std::fs::set_permissions(&path, open).expect("mode set");
         assert_eq!(code(load_site_key(&path)), NetworkCode::SiteKeyPermissions);
+    }
+
+    #[test]
+    fn the_key_file_of_a_sealed_site_says_so_and_no_other_does() {
+        let scratch = Scratch::new("site-key-sealed");
+        let node_key = secret(1);
+        let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).expect("read");
+        let seed = "01".repeat(32);
+        let begin = format!(r#"{{"schema_version":1,"kind":"{SITE_KEY_KIND}","seed":"{seed}""#);
+
+        // That of an open site has the bytes it always had.
+        let open = scratch.path().join("open");
+        write_new_site_key(&open, &site_secret(1)).expect("written");
+        assert_eq!(read("open"), format!("{begin}}}\n"));
+        assert!(!load_site_key(&open).expect("read").is_sealed());
+
+        let sealed = scratch.path().join("sealed");
+        write_new_site_key(&sealed, &sealed_secret(1)).expect("written");
+        assert_eq!(read("sealed"), format!("{begin},\"sealed\":true}}\n"));
+        let secret = load_site_key(&sealed).expect("read");
+        assert!(secret.is_sealed());
+        assert_eq!(secret.site_id(), site_secret(1).site_id());
+
+        // A node is not sealed.
+        let node = scratch.path().join("node");
+        crate::identity::write_new(&node, &node_key).expect("written");
+        assert!(crate::identity::load(&node).is_ok());
+        let text = read("node").replace("\"}", "\",\"sealed\":true}");
+        std::fs::write(&node, text).expect("written");
+        let refused = crate::identity::load(&node).expect_err("refused");
+        assert_eq!(refused.code, NetworkCode::KeyFormat);
+    }
+
+    #[test]
+    fn an_open_version_is_never_signed_with_the_key_of_a_sealed_site() {
+        let refused = NetworkCode::SealHistoryInvalid;
+        let secret = sealed_secret(1);
+        // Nothing else says here that the site is sealed.
+        let signed = sign_version(&secret, None, root("x"), "", NOW);
+        assert_eq!(code(signed), refused);
+        let mut store = MemoryStore::new();
+        let files = [("a".to_owned(), b"private".to_vec())];
+        let published = publish(&mut store, &secret, None, files, "", NOW);
+        assert_eq!(code(published), refused);
+        assert!(store.ids().expect("listed").is_empty());
+        // A sealed one is.
+        let sealed = sign_record(&secret, None, root("x"), "", Some(part(1, "a")), NOW);
+        assert!(sealed.is_ok());
     }
 
     #[test]

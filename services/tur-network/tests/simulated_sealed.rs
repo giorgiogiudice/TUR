@@ -71,7 +71,7 @@ const TITLE: &str = "private letters";
 type Content = (String, Vec<(String, Vec<u8>)>);
 
 fn secret() -> SiteSecret {
-    SiteSecret::from_seed(SEED)
+    SiteSecret::of_sealed_site(SEED)
 }
 
 fn site() -> SiteId {

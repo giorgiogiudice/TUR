@@ -30,6 +30,7 @@ const NODE_KEY: KeyKind = KeyKind {
     permissions: NetworkCode::KeyPermissions,
     format: NetworkCode::KeyFormat,
     seed: NetworkCode::KeySeed,
+    can_be_sealed: false,
 };
 
 /// The identifier of a node: its Ed25519 public key.
@@ -149,7 +150,7 @@ pub fn verify(node: &NodeId, message: &[u8], signature: &[u8; 64]) -> bool {
 /// [`NetworkCode::KeyExists`] if there is a file already: a key is never
 /// replaced. [`NetworkCode::StateUnwritable`] if it cannot be written.
 pub fn write_new(path: &Path, secret: &NodeSecret) -> Result<(), NetworkError> {
-    write_new_key(path, &secret.key, &NODE_KEY)
+    write_new_key(path, &secret.key, false, &NODE_KEY)
 }
 
 /// Reads the key from its file.
@@ -162,7 +163,7 @@ pub fn write_new(path: &Path, secret: &NodeSecret) -> Result<(), NetworkError> {
 /// * [`NetworkCode::KeyFormat`]: it is not a key file of this version.
 /// * [`NetworkCode::KeySeed`]: the seed is not 64 hexadecimal digits.
 pub fn load(path: &Path) -> Result<NodeSecret, NetworkError> {
-    let key = load_key(path, &NODE_KEY)?;
+    let (key, _) = load_key(path, &NODE_KEY)?;
     Ok(NodeSecret { key })
 }
 

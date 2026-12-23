@@ -295,7 +295,7 @@ mod tests {
     use crate::sealed::{SealedBuilder, check_read_key, sign_sealed_version};
     use crate::sealkeys::SealedSites;
     use crate::site::publish;
-    use crate::testing::{Scratch, publish_sealed, site_secret};
+    use crate::testing::{Scratch, publish_sealed, sealed_secret, site_secret};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -493,7 +493,7 @@ mod tests {
         previous: &Envelope,
         number: u8,
     ) -> (Envelope, SiteRecord, ReadKey) {
-        let secret = site_secret(1);
+        let secret = sealed_secret(1);
         let site = secret.site_id();
         let newest = SiteRecord::open(previous, NOW).expect("a record");
         let random = SealRandom::from_bytes([number; 48]);

@@ -55,6 +55,11 @@ pub(crate) fn site_secret(number: u8) -> SiteSecret {
     SiteSecret::from_seed([number; 32])
 }
 
+/// The same key as that of a sealed site.
+pub(crate) fn sealed_secret(number: u8) -> SiteSecret {
+    SiteSecret::of_sealed_site([number; 32])
+}
+
 /// Seals some files as the first version of the site with this number, in
 /// epoch 1, and returns it with its read key.
 pub(crate) fn publish_sealed(
@@ -63,7 +68,7 @@ pub(crate) fn publish_sealed(
     files: &[(&str, &[u8])],
     title: &str,
 ) -> (Envelope, SiteRecord, ReadKey) {
-    let secret = site_secret(number);
+    let secret = sealed_secret(number);
     let site = secret.site_id();
     let random = SealRandom::from_bytes([number; 48]);
     let key = random.read_key();
