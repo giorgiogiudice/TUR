@@ -12,16 +12,16 @@ connections that are dialled by Ed25519 key. The key is that of the node, so
 the identity iroh proves is the node identifier.
 
 Status: an experiment, not in the image. It is written without a compiler
-(ADR-0005) and built by CI only. **Proven by** `exp-network` run 51255306781 at
-commit 05d20af: green as committed, 129 tests (100 unit, 7 with whole daemons on
-loopback, 12 with the ledger of names, 1 with a relay, 9 with sites and the
-gateway). Before the ledger of names: run 51234066928 at f56ae4f, 90 tests. The
+(ADR-0005) and built by CI only. **Proven by** `exp-network` run 51368267157 at
+commit 4f5d763: green as committed, 144 tests (109 unit, 7 with whole daemons on
+loopback, 13 with the ledger of names, 1 with a relay, 5 with sealed sites, 9 with
+sites and the gateway). Before sealed sites: run 51255306781 at 05d20af, 129 tests.
+Before the ledger of names: run 51234066928 at f56ae4f, 90 tests. The
 simulated routers of `tests/nat`: runs 51225103517, 51227722689, 51234890429,
 51263296689 and, with the ledger of names, 51265837835. The first and the fourth
 were red because of the harness; the others held in full. All of it on
 single CI machines, never between two real computers, and the gateway never with a
-browser. **Sealed sites came after those runs: what is said below about them is
-written, and not yet compiled or run.**
+browser. The experiment with routers has never had a sealed site.
 
 ## What it never does
 
@@ -151,9 +151,21 @@ Without `--state-dir`, the state is where `tur-network` has it.
 
 ## Sealed sites
 
-Status: **written, not yet compiled or run.** An experiment, for test data only, until
-a cryptographer has read the
-[design](../../docs/architecture/tur-network-private-data.md).
+Status: **an experiment, for test data only**, until a cryptographer has read the
+[design](../../docs/architecture/tur-network-private-data.md). Nobody has.
+
+**Shown** by run 51368267157 at commit 4f5d763, with up to four whole daemons in one
+process on loopback: two hosts without a key keep a site, and one of them is enough for a
+reader when the publisher is gone; no path, title, key or beginning of a file is in what the hosts were
+sent and stored, nor a key in a log; a reader who is taken away keeps the old version and
+does not get the new one; the gateway does not tell that a sealed site is here; nothing is
+sealed while the key cannot be written; a site stays sealed when the list of sealed sites
+is lost.
+
+**Not shown:** two computers, routers, a browser, speed, and that the construction is
+sound. The tests take what is sent where it is handed to the transport, so they say
+nothing about the wire. They use the control socket: of the commands below only `site
+read-key show`, `site read-key take` and `site unpin --yes` ran as typed commands.
 
 The files of a sealed site, their names and its title are encrypted before they are
 stored. Nodes that keep copies see how large it is, when it changes and who fetches it.

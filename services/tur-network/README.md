@@ -11,14 +11,14 @@ and writing its state files, site packages and stored
 blobs: time, random bytes and everything that happens on the network are passed
 in. `src/node.rs` is the place to begin.
 
-**Proven by** `exp-network` run 51228353618 at commit 7007a04: 214 tests, 43 of
-them with whole nodes on a simulated network, Clippy clean. That run was red for
-formatting only, which commit ede4121 repaired; the core's own checks have not been
-run again since. The daemon's run 51234066928 compiled this state.
+**Proven by** `exp-network` run 51369887810 at commit 4f5d763: 302 tests passed, 70 of
+them with whole nodes on a simulated network and 4 more on their budgets, Clippy clean.
+That run is red for formatting only. Commit 17c7933 is that patch, and no run has it. The
+daemon's green run 51368267157 compiled the core at 4f5d763. Before sealed sites: run
+51228353618 at 7007a04, 214 tests.
 
-**Sealed sites (below) are written, and not yet compiled or run.** No run above
-covers them, or the changes they made to the rest. Until a run is named here, read
-every statement about them as an intention.
+**All of this ran on one machine, and its network is simulated.** Sealed sites (below) are an experiment,
+for test data only: no cryptographer has read them.
 
 ## What is implemented
 
@@ -200,6 +200,13 @@ so are their names, the title and the list of them. A host fetches, counts, audi
 withdraws and packs the site from lists of ciphertext. It needs no key and is given
 none.
 
+**Shown** by run 51369887810, on a simulated network in one process: hosts keep and audit a
+sealed site without a key, and what they were sent and stored has no path, title or hash of
+plaintext in it; keys go only to who is entitled; the bytes are those of a second program
+that was written from the design alone. **Not shown:** that the construction is sound, how
+fast it is, and anything about real computers. The parsers are not fuzzed. The design,
+section 13, lists each test with its limits, and section 16 what is left to do.
+
 **A host still sees** the size of the site, roughly how many files there are and how
 large, when and how much it changes, when a new epoch began, and who fetches it.
 
@@ -227,16 +234,15 @@ everything again. It takes nothing back that was read.
 
 The commands here show, print, export and import a sealed site. Creating, publishing
 and sharing one takes a program around the node that asks it to. That is
-[`tur-networkd`](../tur-networkd/README.md#sealed-sites), whose part is written and
-**not yet compiled or run**.
+[`tur-networkd`](../tur-networkd/README.md#sealed-sites). No test reads a sealed site with
+`site cat` or `site show` of this program.
 
 `site publish` here refuses a site that the list of sealed sites, a record of the site,
 the file that the daemon writes beside its key (`sites/SITE.sealed.json`), or the key
 itself calls sealed. The key file of a sealed site has `"sealed":true`, and `site key
 export` and `site key import` carry it. The function that signs open versions refuses
 such a key with `TUR-NETWORK-SEAL-006`, so no program here can publish the site open
-with it. A key file from before 23 December 2026 does not say it. (Written, not yet
-compiled or run.)
+with it. A key file from before 23 December 2026 does not say it.
 
 A node does not give up a version it can read for one it cannot. While it has no key
 for a newer version, it keeps the older one, says so once and asks for the key. It
@@ -244,7 +250,7 @@ does so also if a blob of the older one is missing or damaged, for its key is st
 good. The newer one takes its place when it is here and opens. A package is held to the same
 rule: `site import` refuses it with `TUR-NETWORK-SEAL-001` if the version here can be
 read and there is no key for the one in the package. `--replace-readable` takes it
-anyway, and the readable version is then given up. (Written, not yet compiled or run.)
+anyway, and the readable version is then given up.
 
 | Code | Meaning |
 |---|---|
