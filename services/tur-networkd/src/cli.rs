@@ -567,9 +567,12 @@ fn ask(
                 confirm: !arguments.no_confirm,
             }))?;
             let confirm = !arguments.no_confirm;
-            show(out, arguments.output, value, |invitation: control::Invitation| {
-                invitation_text(invitation, confirm)
-            })
+            show(
+                out,
+                arguments.output,
+                value,
+                |invitation: control::Invitation| invitation_text(invitation, confirm),
+            )
         }
         Command::Join(arguments) => join(arguments, control, client, out),
         Command::Pairings(output) => {
@@ -757,9 +760,12 @@ fn site(command: SiteCommand, client: &mut Client, out: &mut impl Write) -> Resu
                 name: arguments.name,
                 title: arguments.title,
             }))?;
-            show(out, arguments.output, value, |made: control::SiteCreated| {
-                format!("{}\n", made.site)
-            })
+            show(
+                out,
+                arguments.output,
+                value,
+                |made: control::SiteCreated| format!("{}\n", made.site),
+            )
         }
         SiteCommand::Publish(arguments) => {
             let call = Call::SitePublish(control::SitePublish {

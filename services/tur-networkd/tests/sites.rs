@@ -93,7 +93,10 @@ async fn a_site_is_published_fetched_and_read_in_a_browser() {
     ] {
         assert_eq!(page.header(name), Some(value));
     }
-    assert!(page.header("ETag").is_some_and(|tag| tag.starts_with("\"b")));
+    assert!(
+        page.header("ETag")
+            .is_some_and(|tag| tag.starts_with("\"b"))
+    );
     let style = b.browse(site, "/css/style.css").await;
     assert_eq!(style.header("Content-Type"), Some("text/css"));
     let notes = b.browse(site, "/notes/").await;
@@ -290,10 +293,7 @@ async fn a_person_decides_who_is_trusted() {
     .await;
     // With another one open it can ask, and is told that its own is of no use.
     a.invite().expect("another ticket");
-    until("c was told", || {
-        events[2].pairing_failed(&a.id).is_some()
-    })
-    .await;
+    until("c was told", || events[2].pairing_failed(&a.id).is_some()).await;
     assert!(a.pairing(&c).is_none() && a.peer(&c).is_none() && c.peer(&a).is_none());
     // Only the one who invited can decide.
     let wrong = b.confirm(&a).expect_err("not here");
@@ -390,7 +390,10 @@ async fn a_large_site_arrives_and_nobody_is_kept_waiting() {
     assert_eq!(publish.kind, Work::Publish);
     quick(&a);
     assert_eq!(a.done(&publish).await, 1);
-    let total = files.iter().map(|(_, bytes)| bytes.len() as u64).sum::<u64>();
+    let total = files
+        .iter()
+        .map(|(_, bytes)| bytes.len() as u64)
+        .sum::<u64>();
     let publish = a.operation(publish.id);
     assert_eq!((publish.files, publish.bytes), (5, total));
     assert_eq!(publish.total_bytes, Some(total));

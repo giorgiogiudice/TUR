@@ -647,8 +647,7 @@ async fn may_report(
     progress: &mut watch::Receiver<Flow>,
     end: &mut watch::Receiver<bool>,
 ) -> bool {
-    let ready =
-        |flow: &Flow| flow.handled >= reported && (flow.ended || flow.waiting <= WRITE_LOW);
+    let ready = |flow: &Flow| flow.handled >= reported && (flow.ended || flow.waiting <= WRITE_LOW);
     tokio::select! {
         waited = progress.wait_for(ready) => waited.is_ok(),
         _ = end.changed() => false,

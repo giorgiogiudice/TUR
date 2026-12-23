@@ -48,7 +48,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1468,7 +1467,10 @@ impl Daemon {
         };
         let fields = [
             ("operation", Field::Number(id)),
-            ("code", Field::Text(operation.code.as_deref().unwrap_or("-"))),
+            (
+                "code",
+                Field::Text(operation.code.as_deref().unwrap_or("-")),
+            ),
         ];
         self.logger.write(level, "operation_ended", &fields);
         if let Ok(data) = control::to_value(&operation) {
@@ -1710,7 +1712,10 @@ impl Daemon {
     fn peers(&self) -> control::Peers {
         let trust = &self.node.state().trust;
         control::Peers {
-            peers: trust.iter().map(|entry| self.describe_peer(entry)).collect(),
+            peers: trust
+                .iter()
+                .map(|entry| self.describe_peer(entry))
+                .collect(),
         }
     }
 

@@ -250,9 +250,7 @@ impl Status {
     /// What a person reads.
     const fn message(self) -> &'static str {
         match self {
-            Status::NotFound => {
-                "This computer has no such site, or there is no such file in it.\n"
-            }
+            Status::NotFound => "This computer has no such site, or there is no such file in it.\n",
             Status::Misdirected => {
                 "The gateway answers only for http://<site identifier>.localhost with its own \
                  port.\n"
@@ -927,7 +925,9 @@ mod tests {
             let first = format!("GET / {version}");
             assert_eq!(request(&first, &[&line]), Err(Status::WrongVersion));
         }
-        for method in ["POST", "PUT", "DELETE", "OPTIONS", "CONNECT", "TRACE", "get"] {
+        for method in [
+            "POST", "PUT", "DELETE", "OPTIONS", "CONNECT", "TRACE", "get",
+        ] {
             let first = format!("{method} / HTTP/1.1");
             assert_eq!(request(&first, &[&line]), Err(Status::MethodNotAllowed));
         }
