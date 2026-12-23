@@ -11,7 +11,9 @@
 # Development machines have no Rust toolchain (ADR-0005), so this workflow
 # is also where the component is compiled while it is being written: one
 # run answers with the lockfile, rustfmt's patch, Clippy's output and the
-# tests' output, all in one artifact, whether or not they passed.
+# tests' output, all in one artifact, whether or not they passed. One run
+# checks one component (the input `component`); each has its own lockfile
+# and its own cache.
 name: exp-network
 
 on:
@@ -25,6 +27,11 @@ on:
         type: choice
         options: [check]
         default: check
+      component:
+        description: "Which component of services/ to compile and test."
+        type: choice
+        options: [tur-network, tur-networkd]
+        default: tur-network
 
 permissions:
   contents: read
@@ -36,13 +43,16 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
-  COMPONENT: services/tur-network
+  NAME: ${{ inputs.component || 'tur-network' }}
+  COMPONENT: services/${{ inputs.component || 'tur-network' }}
 
 jobs:
   check:
     name: Compile and test the component
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # The daemon's dependency tree (QUIC, TLS) is compiled twice on a cold
+    # cache, once for Clippy and once for the tests.
+    timeout-minutes: 75
     outputs:
       ok: ${{ steps.verdict.outputs.ok }}
     steps:
@@ -57,14 +67,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
 
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        timeout-minutes: 10
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ${{ env.COMPONENT }}/target
-          key: exp-network-${{ hashFiles('rust-toolchain.toml', 'services/tur-network/Cargo.toml', 'services/tur-network/Cargo.lock') }}
-          restore-keys: exp-network-
+          key: exp-network-${{ env.NAME }}-${{ hashFiles('rust-toolchain.toml', format('{0}/Cargo.toml', env.COMPONENT), format('{0}/Cargo.lock', env.COMPONENT)) }}
+          restore-keys: exp-network-${{ env.NAME }}-
 
       # The same step as the `rust` workflow's: CI computes the lockfile and
       # rustfmt's output, uploads what had to change, and the checks below
@@ -90,7 +101,7 @@ jobs:
 
       - name: Clippy
         id: clippy
-        timeout-minutes: 20
+        timeout-minutes: 25
         working-directory: ${{ env.COMPONENT }}
         run: |
           set -o pipefail
@@ -99,7 +110,7 @@ jobs:
       - name: Test
         id: test
         if: ${{ !cancelled() && steps.fix.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 30
         working-directory: ${{ env.COMPONENT }}
         run: |
           set -o pipefail
@@ -126,6 +137,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/out"; mkdir -p "$out"
           {
+            echo "component: $COMPONENT"
             echo "commit: $GITHUB_SHA"
             echo "lockfile and formatting step: $FIX"
             echo "clippy: $CLIPPY"
@@ -143,8 +155,9 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
+        timeout-minutes: 5
         with:
-          name: exp-network-check
+          name: exp-network-check-${{ env.NAME }}
           path: ${{ runner.temp }}/out/
           if-no-files-found: warn
 
@@ -154,4 +167,4 @@ jobs:
         env:
           OK: ${{ steps.verdict.outputs.ok }}
         run: |
-          [ "$OK" = true ] || { echo "Not everything passed as committed: see the artifact exp-network-check."; exit 1; }
+          [ "$OK" = true ] || { echo "Not everything passed as committed: see the artifact exp-network-check-$NAME."; exit 1; }
