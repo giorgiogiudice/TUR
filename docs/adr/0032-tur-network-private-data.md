@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # ADR-0032: TUR Network private data — sealed sites that hosts keep and cannot read, and a person's key above their nodes
 
-- **Status:** Accepted for stage 1 (23 December 2026); stages 2 to 4 remain proposed
+- **Status:** Accepted for stage 1 by the owner on 23 December 2026, with the answers
+  1a, 2a, 3a, 6a and 12a; stages 2 to 4 remain proposed. Stage 1 is an experiment, for
+  test data only
 - **Date:** 2026-12-23
 - **Specification sections:** none describes storage between computers; §12.1
   (host security), §29.3 (error code registry); `AGENTS.md` (an ADR for anything
   that affects an interface or security; new dependencies and their licences)
 - **Related:** [ADR-0030](0030-tur-network.md) (its position P5 on encryption is
-  replaced here, if this record is accepted); [ADR-0031](0031-tur-names.md) (owner
+  replaced here); [ADR-0031](0031-tur-names.md) (owner
   keys of names stay separate from the person's key); design
   [tur-network-private-data.md](../architecture/tur-network-private-data.md);
   the layer below, [tur-network.md](../architecture/tur-network.md), sections
@@ -28,13 +30,14 @@ milestone is: "One participant uploads encrypted personal files. Other nodes ret
 encrypted replicas. Only authorized identities can decrypt the files. Verify
 integrity, access restrictions, key rotation, and recovery behavior."
 
-What exists (commit `51c1c4e`, branch `feat/tur-networkd`):
+What existed before this record (commit `51c1c4e`, branch `feat/tur-networkd`):
 
 - **Sites, copies on other nodes, audits and quotas are built**, in
   `services/tur-network/` and `services/tur-networkd/`. They have run on single CI
   machines only.
 - **Nothing that is stored is encrypted.** A host, and anybody with its disk, reads
-  what it holds (tur-network.md 10.4, item 24). Keys are plain files of mode 0600.
+  what it holds. *Since stage 1 that is true of open sites only.*
+  Keys are plain files of mode 0600.
   Messages that wait are plain text on disk (weakness W4).
 - **A person is not a thing in the code.** "Own node" is a mark that each node keeps
   for each other node. A stolen own node can revoke the others first, and "to prevent
@@ -136,9 +139,10 @@ is off unless switched on.
 
 ## Decision
 
-If TUR Network gets private data, it is by option 2, built in the four stages of the
-design, each behind its own tests. Option 1 stays what a person has until stage 1 is
-accepted, and remains the advice for a person's own disks afterwards. Option 3 is the
+Private data in TUR Network is done by option 2, built in the four stages of the
+design, each behind its own tests. Option 1 stays what a person has for
+real data until point 10 is met, and remains the advice for a person's own disks
+afterwards. Option 3 is the
 retreat if a review faults the chunk construction.
 
 In detail:
@@ -233,9 +237,9 @@ Harder, and what must now be true elsewhere:
 - **Revocation between own nodes changes meaning in stage 2**: a node's revocation
   becomes a suspension that the person's key confirms or lifts. A thief can freeze
   the passing of keys until the person fetches the paper.
-- **tur-network.md 4.17, 10.4, 11.2 and ADR-0030 P5 describe another design** and have
-  to be rewritten if this is accepted. So do the roadmap's step 6 and the threat
-  model's rows on stored content. This change touches none of them.
+- **tur-network.md 4.17, 10.4 and 11.2, ADR-0030 P5, the roadmap's step 6 and the
+  threat model's rows on stored content described another design.** They follow this
+  record since stage 1 ran.
 - **The site record gains a property, and the trust list an ability.** Nothing was
   released, so no version number changes.
 - A new family of error codes, `TUR-NETWORK-SEAL-*`.
@@ -244,32 +248,40 @@ Harder, and what must now be true elsewhere:
 
 ## Verification
 
-Stage 1 was written on 23 December 2026 without a compiler. The tests of the core ran
-in CI at commit `ca1d094` (run 51355800700, 294 tests): "ran" below means that, and
-nothing more. The daemon's part and its tests were written after that run; "written"
-means that the test exists as text and has never been compiled. Each stage is verified
-in CI, by the workflow that runs the network's tests today, and by nothing else. The
-test names are those of the design, section 13, which also says where a test is less
-than what was asked.
+Stage 1 was written on 23 December 2026 without a compiler, and then ran in CI, by the
+workflow `exp-network`:
+
+- **C**, run 51369887810, commit `4f5d763`: the core. 302 tests passed, Clippy clean. Red
+  for formatting; commit `17c7933` is that patch, and no run has it. An earlier run,
+  51355800700 at `ca1d094`, passed 294.
+- **D**, run 51368267157, commit `4f5d763`: the daemon. Green as committed, 144 tests: 5 in
+  `tests/sealed.rs` and one in `tests/names.rs` are whole daemons with sealed sites. The
+  run before it, 51361624617 at `565ec95`, passed the same six and was red for an older
+  test about names and for formatting.
+
+**Both are one process on one GitHub machine**: C on a simulated network, D over the
+loopback interface. The test names are those of the design, section 13, which also says
+where a test is less than what was asked.
 
 | To be shown | By | State |
 |---|---|---|
-| The primitives are called correctly | RFC 8439 §2.8.2, RFC 5869 A.1 (T1, T2); from stage 3, RFC 9180 A.2 | T1, T2 ran |
-| The formats are unambiguous | An independent reference in Python, written from the document alone, gives the same bytes (T8) | The reference runs and checks itself against the RFCs; a third program written from the document reproduces its vectors; the Rust code gave the same bytes in CI. The document had to be made exact about how JSON is written |
-| No chunk key meets two plaintexts | T3, T4, T10; review of the one sealing function | Ran. Read by the design's author: one sealing function, and no way in for a key or a hash from outside |
-| A host works without a key, and is given nothing that names content | Three daemons, the host blind (T12); a search of everything it was sent and stored for paths, the title, plaintext and plaintext hashes (T13) | Ran for simulated nodes of the core. Written for four daemons on loopback, never compiled; the design says what that search cannot find |
-| Hosts refuse what the format forbids | T14 to T16 | Ran |
-| Keys go only to the entitled, and wrong keys are never stored | T21 to T26 | Ran for simulated nodes. Written for daemons, with their logs, never compiled |
-| Rotation closes later content, and only that | T27 and T29; **and T28, which shows that a removed reader still reads what did not change** | Ran, with T27 changed as the design asked: the removed reader keeps the version it had |
-| A sealed site stays sealed; an epoch never goes back | T31 | Ran. That a sealed site whose key was moved to another node stays sealed there: written, never compiled (design, 14) |
-| A lying publisher is refused | T35 to T37; fuzzing of the four new parsers | T35 to T37 ran, T37 also with a key that comes after the broken version. Fuzzing not started |
-| The gateway serves no sealed site | T20 | A sealed site is left out of what the gateway is given, with a test of that choice. The test through a running gateway is written, never compiled |
-| Nothing is lost by a crash while publishing | T11 | Ran for the node's requests. For the daemon that publishes: written, never compiled, and only for a key file that cannot be written before the sealing |
+| The primitives are called correctly | RFC 8439 §2.8.2, RFC 5869 A.1 (T1, T2); from stage 3, RFC 9180 A.2 | Passed (C) |
+| The formats are unambiguous | An independent reference in Python, written from the document alone, gives the same bytes (T8) | Passed (C). The reference checks itself against the RFCs, and a third program written from the document reproduces its vectors; both ran by hand, not in CI. The document had to be made exact about how JSON is written |
+| No chunk key meets two plaintexts | T3, T4, T10; review of the one sealing function | Passed (C), for the inputs tried. Read by the design's author: one sealing function, and no way in for a key or a hash from outside. **Not a proof** |
+| A host works without a key, and is given nothing that names content | Hosts without a key (T12); a search of everything it was sent and stored for paths, the title, plaintext and plaintext hashes (T13) | Passed for simulated nodes (C) and for four daemons, two of them hosts (D). With daemons hashes of plaintext are not searched for. Frames are taken at the hand-over to the transport, so **neither shows the wire** |
+| Hosts refuse what the format forbids | T14 to T16 | Passed (C) |
+| Keys go only to the entitled, and wrong keys are never stored | T21 to T26 | Passed (C). With daemons (D): the hosts have no key, the logs have none, and a removed reader does not get the new one |
+| Rotation closes later content, and only that | T27 and T29; **and T28, which shows that a removed reader still reads what did not change** | Passed (C), with T27 changed as the design asked: the removed reader keeps the version it had. The same with daemons (D), but for T28 |
+| A sealed site stays sealed; an epoch never goes back | T31 | Passed (C). Also that a key that was moved still says so and signs no open version (C), and that a daemon that lost its list, or its entry as well, publishes sealed (D) |
+| A lying publisher is refused | T35 to T37; fuzzing of the four new parsers | T35 to T37 passed (C), T37 also with a key that comes after the broken version. Fuzzing not started |
+| The gateway serves no sealed site | T20 | Passed (D), by identifier and by name, on the publisher's node, with an HTTP client of the tests. No browser. Time was not measured |
+| Nothing is lost by a crash while publishing | T11 | Passed for the node's requests (C). For the daemon (D) only for a key file that cannot be written before the sealing. No daemon was killed while it published a sealed site |
 | The cost | One benchmark in CI, reported and not enforced | Not started |
 | A stolen node cannot act for the person; a suspension can be lifted | Stage 2 tests | Not started |
 | Recovery from the words alone | Stage 3: every state directory destroyed, a fourth node recovers through the host | Not started |
 | A locked node hosts and reads nothing | Stage 4 tests | Not started |
-| The construction is sound | A reading by a cryptographer from outside | Not arranged |
+| **The construction is sound** | A reading by a cryptographer from outside | **Not arranged. Until then: test data only** |
+| It works behind routers | The router experiment with a sealed site | Not started |
 | It works between separate computers | Roadmap, as for everything else in TUR Network | Not possible with what the project has |
 
 Failure looks like: T8 cannot be made to agree; T13 finds a path, a title or a hash

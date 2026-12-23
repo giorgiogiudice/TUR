@@ -1,24 +1,31 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # TUR Network: private data, and a person above their nodes
 
-> **Status, 23 December 2026: stage 1 is written. Nothing here protects anybody yet.**
-> The core of stage 1 was compiled and tested by CI at commit `ca1d094` (run
-> 51355800700). **What the daemon adds, and the rule for imported packages, were
-> written after that and have not been compiled or run.** Stages 2 to 4 are a design on
-> paper: no key above a node exists.
+> **Status, 23 December 2026: stage 1 is written and passes its tests in CI. It is an
+> experiment, for test data only, until a cryptographer has read sections 5 and 6.**
+> Nobody has, and nobody outside the project has read the code.
+>
+> - **The core**: run 51369887810, commit `4f5d763`: 302 tests passed, Clippy clean. Red
+>   for formatting only; commit `17c7933` is that patch, and no run has it.
+> - **The daemon**: run 51368267157, same commit: green as committed, 144 tests, 6 of
+>   them whole daemons with sealed sites.
+>
+> **All of it ran in one process on one GitHub machine**, on a simulated network or
+> over the loopback interface. No sealed site has been on two computers, behind a
+> router, or in a browser. Stages 2 to 4 are a design on paper: no key above a node
+> exists.
 >
 > The decision is recorded in
 > [ADR-0032](../adr/0032-tur-network-private-data.md): **accepted for stage 1 on
 > 23 December 2026**, with the owner's answers to questions 1, 2, 3, 6 and 12
-> (section 19); **stages 2 to 4 remain proposed.** Stage 1 is an experiment. It holds
-> test data only, until a cryptographer has read sections 5 and 6.
+> (section 19); **stages 2 to 4 remain proposed.**
 >
 > The code this design had to fit is `services/tur-network/` and
 > `services/tur-networkd/` at commit `51c1c4e` of branch `feat/tur-networkd`; where
 > a sentence says **built**, it means that code and names the file. Stage 1 was
 > written on top of it, in `src/seal.rs`, `src/sealed.rs`, `src/sealkeys.rs` and
 > `src/node/sites/sealed.rs` of the core. The commands that create, publish and share a
-> sealed site are in the daemon (7.7): **written, not yet compiled or run.**
+> sealed site are in the daemon (7.7).
 >
 > The author of this design read the code against it twice on that day: the core at
 > commit `f9e36d9`, and the daemon's part at `565ec95`. The first reading changed
@@ -42,13 +49,14 @@ Labels in this document:
 | Label | Meaning |
 |---|---|
 | **built** | In committed code before this design, compiled and tested in CI. The file is named. This design relies on it and does not change it unless it says so |
-| **written** | In committed code of stage 1. Unless the sentence says that CI compiled and tested it, it has not been compiled or run, and it may not do what its text says. It protects nobody today in either case |
+| **ran** | In committed code of stage 1, and a test that passed in CI uses it: in one process, on one machine. For the core that is run 51369887810, for the daemon run 51368267157. Section 13 names the tests and says what they cannot show |
+| **written** | In committed code of stage 1. CI compiled it, and no test was found that shows what the sentence says |
 | **designed** | Decided here, on paper only. It protects nobody today |
 | **unknown** | Not measured, not checked, or not decided by anybody |
 
 Every section below is **designed** unless a sentence carries another label. For
-stage 1, "designed" now mostly means **written**: section 16 says which parts are
-and which are not.
+stage 1 the formats and rules of sections 5 to 8 are also in the code; section 13 says
+which of them a test shows, and section 16 what is left.
 
 Words: a computer that takes part is a **node**; another node is a **peer**; a
 person's other computers are their **own nodes**. A **host** keeps a site for
@@ -77,9 +85,9 @@ is built today. A **sealed site** is the subject of this document.
    assembly itself is not a published, analysed scheme** (section 5.4). Nobody
    outside has reviewed it. It should be reviewed before anybody keeps data here
    that exists nowhere else.
-6. **Nothing here is new, and nothing here has been used.** The core of stage 1 has
-   run in the tests of CI and nowhere else. The daemon's part of it was never
-   compiled. The rest is paper.
+6. **Nothing here is new, and nothing here has been used.** Stage 1 has run in the
+   tests of CI and nowhere else, each time in one process on one machine. The rest is
+   paper.
 
 ## 1. What it is, and what it is not
 
@@ -115,7 +123,7 @@ person's, and it is the only thing that can say so.
 | "Users should control: their identities, their cryptographic keys, … their trusted devices." | brief §5 | The person's key is made on the person's node and shown to nobody. It signs the list of the person's nodes | 2 |
 | "Secure key management. Revocation mechanisms." | brief §16 | Sections 9 and 10. Key files stay as they are in stage 1; a lock for them is stage 4 | 1, 2, 4 |
 | "One participant uploads encrypted personal files. Other nodes retain encrypted replicas. Only authorized identities can decrypt the files. Verify integrity, access restrictions, key rotation, and recovery behavior." | addendum §22, milestone 3 | Stage 1 shows the first four, and recovery only from another own node or a printed key. Stage 3 shows recovery after every node is lost | 1, 3 |
-| "Prioritize security over convenience." "Do not expose personal data by default." "Measure performance rather than guessing." "Distinguish implemented features from planned features." | brief §22, rules 3, 12, 16, 17 | Everything starts switched off. The figures in section 15 are estimates and are marked so. This document claims nothing built | all |
+| "Prioritize security over convenience." "Do not expose personal data by default." "Measure performance rather than guessing." "Distinguish implemented features from planned features." | brief §22, rules 3, 12, 16, 17 | Everything starts switched off. The figures in section 15 are estimates and are marked so. What ran and what did not is labelled | all |
 
 ### 1.2 Non-goals
 
@@ -253,10 +261,9 @@ stage.
 
 `tur-network.md` 4.17 and position P5 of ADR-0030 describe encryption as "a random
 key for each file … keys wrapped to recipients with HPKE and the wraps signed … no
-convergent encryption". The evaluation (part 2 B) recommended the same with random
-nonces and 1 MiB chunks. This design keeps their aims and changes four things. If
-ADR-0032 is accepted, those two texts need rewriting; this change does not touch
-them.
+convergent encryption", before stage 1 was accepted. The evaluation (part 2 B)
+recommended the same with random nonces and 1 MiB chunks. This design keeps their aims and changes four things. Both
+texts now point here.
 
 | Earlier position | Here | Why |
 |---|---|---|
@@ -716,7 +723,7 @@ of its epoch is signed and held, because a grant needs such a record (6.8).
 
 A key leaves the file when no version that this node keeps uses its epoch any more.
 That is the only deletion by "destroying the key" that one node can do alone. In
-detail, as **written** (`prune_keys`, `src/node/sites/sealed.rs`): whenever the kept
+detail (`prune_keys`, `src/node/sites/sealed.rs`): whenever the kept
 versions of a site change, the node deletes the keys of that site for epochs that no
 kept version uses, if they are lower than the highest epoch in use. A key for a
 later epoch stays, because it may have come before its version. On the publisher's
@@ -971,7 +978,7 @@ generation is due.
 
 The core's node does not hold the site's signing key and does not read files; the
 program around it does both (**built** division). So publishing is a conversation
-between the two, and this is the order as **written**:
+between the two, in this order:
 
 1. **Prepare.** The program asks the node to prepare the next version, with 48 fresh
    random bytes. If `rotate` is set, or there is no usable key for the site, the
@@ -1001,11 +1008,13 @@ why the key is written in step 1 and the record is signed in step 4. **The progr
 must not go on to step 4 if the key file could not be written.** The node asks for
 the file to be written and cannot see whether that worked; the program can.
 
-In the daemon (**written, not yet compiled or run**) this is `prepare_sealed`
+In the daemon this is `prepare_sealed`
 (`services/tur-networkd/src/daemon.rs`). It is called before the files are sealed and
 again before the version is signed. Each time it tries once more to write what could
 not be written before, because the node asks for the writing of a key only once. If
-that fails, the command fails and nothing is published.
+that fails, the command fails and nothing is published. **Ran** for the first call, with
+a key file that cannot be written. That the second call stops the signing is
+**written**.
 
 Two more duties of the program, because the core cannot do them:
 
@@ -1013,21 +1022,21 @@ Two more duties of the program, because the core cannot do them:
   directory and the title, when the site is created. It refuses to publish as open a
   site that either its own entry or `sealed-sites.json` calls sealed. Without this,
   losing `sealed-sites.json` before the first version would let one command send the
-  plaintext to every host (6.7). **Written, not yet compiled or run**: the daemon's
+  plaintext to every host (6.7). **Ran**: the daemon's
   entry is a file beside the key of the site, `sites/<site>.sealed.json`, so that it
   goes where the key goes. It is written before the key. If it cannot be read, nothing
   is published. If only this file says that a site without a version is sealed, the
   daemon tells the node again. The command line of the core can publish open sites
   while the daemon is stopped; it refuses a site that has this file, whatever is in
-  it, and also when it cannot tell whether the file is there (`check_open`,
-  `src/cli/sites.rs`).
+  it (`check_open`, `src/cli/sites.rs`), and also when it cannot tell whether the file is
+  there (that last case: **written**).
 - The key of a sealed site says that the site is sealed, so that the fact goes
   wherever the key goes and the function that signs an open version can refuse it
-  (14). **Written, not yet compiled or run**: `SiteSecret` carries it, `sign_version`
+  (14). **Ran**: `SiteSecret` carries it, `sign_version`
   refuses it, and the daemon (`is_sealed`) and the command line of the core
   (`check_open`) ask for it before anything is stored.
 
-As **written**, the order holds in the daemon (`publish_sealed`, `seal`, `sign_sealed`,
+By a reading of the code, the order holds in the daemon (`publish_sealed`, `seal`, `sign_sealed`,
 `publish_content`, `rotate_site`): the open path is left before anything is stored if
 the entry, the list or the newest record calls the site sealed; only sealed chunks are
 stored; the key is on the disk, or the command has failed, before the sealing and
@@ -1069,8 +1078,8 @@ for open sites). For a sealed site that is safe only if the newer one opens:
 | The node | A newer version arrives | |
 |---|---|---|
 | keeps no version of the site, or one it has no key for | It is fetched and kept, with or without a key | Nothing readable is lost |
-| can read what it keeps, and holds the key of the newer epoch | It is fetched and opened: the head and the manifest are decrypted and checked against the lists. If that works, it takes the place of the old one. If not, the old one stays and the person is told (12). A file chunk that does not open is found only when the file is read | **written** |
-| can read what it keeps, and holds no key for the newer epoch | **The old version stays.** The node notes that a newer one exists, tells its person once, and asks for the key (6.8). When the key comes, the row above applies | **written** |
+| can read what it keeps, and holds the key of the newer epoch | It is fetched and opened: the head and the manifest are decrypted and checked against the lists. If that works, it takes the place of the old one. If not, the old one stays and the person is told (12). A file chunk that does not open is found only when the file is read | **ran** |
+| can read what it keeps, and holds no key for the newer epoch | **The old version stays.** The node notes that a newer one exists, tells its person once, and asks for the key (6.8). When the key comes, the row above applies | **ran** |
 
 The last row answers a fault that a reading of the code found: the code as first
 written fetched the newer version, dropped the one it could read, and deleted the old
@@ -1080,7 +1089,7 @@ was removed lost its copy in the same way, which the person did not ask for: a p
 who wants a copy gone withdraws or asks, and this design never promised that a key can
 be taken away.
 
-As **written** (`must_wait`, `wait_for_key` and `key_arrived`,
+In the code (`must_wait`, `wait_for_key` and `key_arrived`,
 `src/node/sites/sealed.rs`):
 
 - "Can read" means that the head and the manifest of the kept version open with the
@@ -1088,7 +1097,8 @@ As **written** (`must_wait`, `wait_for_key` and `key_arrived`,
   the place of another, because a key can go in between.
 - A kept version counts as readable also if its root, a list, its head or its manifest
   is missing, damaged or cannot be read from the disk (`is_worth_keeping`,
-  `src/sealed.rs`: **written, not yet compiled or run**). Its key is still good, and
+  `src/sealed.rs`: **ran** for a damaged blob; for a disk that gives an error,
+  **written**). Its key is still good, and
   what is missing can be fetched again. A version that is here as a whole and does not
   open is worth nothing and is replaced.
 - One newer version is remembered for a site, the newest. It counts when a further
@@ -1113,7 +1123,7 @@ nodes it could be fetched from are peers. What costs something is the question "
 read": it opens the head and the manifest of the kept version each time a newer record
 is told, by any trusted node. **Not measured.**
 
-Two limits, as **written**:
+Two limits:
 
 - **The rule holds in memory, not across a stop.** When a key arrives, the node asks
   for `sealed-keys.json` to be written and does not wait to hear that it was. A
@@ -1125,8 +1135,8 @@ Two limits, as **written**:
   import --replace-readable`, and `settings set sealed_keys false`. The daemon says what
   is lost before it does the first or the last (7.7); the second is itself the word.
 
-**Importing a package keeps the same rule** (`check_readable`, `src/package.rs`: written,
-not yet compiled or run). The import is refused if the kept version opens and the one in
+**Importing a package keeps the same rule** (`check_readable`, `src/package.rs`: **ran**,
+in the core and through a daemon). The import is refused if the kept version opens and the one in
 the package does not. The person can take it anyway with a word of its own.
 What is kept only for others is no obstacle, as above.
 
@@ -1155,10 +1165,10 @@ owner's answer is that it is.
 **Narrowing the setting deletes.** When `hosting_sealed` is changed so that it
 excludes a node, the sealed sites kept for that node are given up at once and their
 blobs are collected, exactly as when hosting is switched off or the node loses
-`blob-store` (**built** rule, extended as **written**). The publisher learns it at
+`blob-store` (**built** rule, extended; **ran** with a daemon). The publisher learns it at
 its next audit. A person who narrows the setting by mistake has destroyed copies that
 others relied on, so the command that changes it has to say so first (`settings set
-hosting_sealed`, 7.7: **written, not yet compiled or run**).
+hosting_sealed`, 7.7: **ran**).
 
 ### 7.5 Withdrawal, deletion and packages
 
@@ -1196,8 +1206,8 @@ reader's node that is the fact that its person reads it. The price is paid by th
 person who owns the node: the browser says that there is no such site, and the reason
 is in the log and in `site status`.
 
-As **written** (`browsable` in `services/tur-networkd/src/sites.rs`; `note_sealed` in
-`gateway.rs`, not yet compiled or run): a sealed site is left out of what the daemon
+In the code (`browsable` in `services/tur-networkd/src/sites.rs`; `note_sealed` in
+`gateway.rs`; **ran** on the publisher's node): a sealed site is left out of what the daemon
 hands to the gateway, by the mark on the pin and by the record, on a node with the
 key as on one without. When a request finds no site, the gateway looks in a separate
 list of the sealed sites that are known here, only to write the line in the log, at
@@ -1219,8 +1229,13 @@ design.
 
 In outline; the daemon's `control.rs` and `cli_sealed.rs` are the reference.
 
-**The commands of stage 1 in this table are written in the daemon, and not yet compiled
-or run.** The core's node takes eight requests from the program around it
+**The commands of stage 1 in this table are in the daemon.** The tests give most of them
+through the control socket, as the command line does. As a program, typed with its
+arguments, only `site read-key show`, `site read-key take` and `site unpin --yes` **ran**
+for a sealed site. `site cat` of a sealed site, `settings set sealed_keys false` with keys
+to delete, and `--replace-readable` through the daemon are **written**.
+
+The core's node takes eight requests from the program around it
 (`SealedCommand`, `src/node.rs`): create, prepare, share, unshare, rotate, re-seal, take
 a printed key, and set the two settings. The daemon passes all of them on. Where the
 commands are more exact than the table:
@@ -1246,7 +1261,7 @@ commands are more exact than the table:
   stage 1 the printed key is the only way back after every node is lost, so a key
   that was printed once and has gone stale is a loss that nobody notices in time.
 - `site read-key take` reads one line from the standard input and takes no argument
-  (**written, not yet compiled or run**). An argument would stand in the list of
+  (**ran**). An argument would stand in the list of
   processes, which every user of the computer can read, and in the history of the shell.
 - `site open` writes into a directory that it makes itself, of mode 0700, with files
   of mode 0600. It refuses a directory that exists, also where a symbolic link has
@@ -1257,7 +1272,7 @@ commands are more exact than the table:
   it can cost the site: the key comes back only from the publisher's node, if that still
   exists and still gives this node keys, or from a printed key. So when the kept version
   can be read here in the sense of 7.2, it is refused without `--yes`, and the refusal
-  says this (**written, not yet compiled or run**). On the publisher's own node nothing
+  says this (**ran**). On the publisher's own node nothing
   is asked, because the keys stay. `site unpin` of the core's program asks nothing; it
   leaves the key file as it is, and the daemon deletes the keys the next time the kept
   versions of the site change.
@@ -1548,7 +1563,7 @@ So in stages 1 to 3 **a sealed site is safe from other people's computers and ex
 as safe as the disk on one's own.** For one's own computers the answer stays the one
 tur-network.md gives for W4: encrypt the whole disk, and say so.
 
-**In memory**, as **written**: the daemon holds every read key of the node for as long
+**In memory** the daemon holds every read key of the node for as long
 as it runs. The types that hold a key clear it when they are dropped. The texts
 around them are not cleared: a frame that carried a grant, and the JSON of `site
 read-key show` and `take`, in the daemon and in the command line program. Whoever can
@@ -1652,7 +1667,7 @@ first: a chunk keeps its key for as long as the generation lasts (5.2), so a par
 that was in any version the node could read, left the site, and comes back, opens for
 that node again. The node knows that part already. It learns that it is back.
 
-As **written** the command refuses without `--yes` and says these words in the
+The command refuses without `--yes` (**ran**) and says these words in the
 refusal (`READER_REMOVED`, `services/tur-networkd/src/sealed.rs`). For a node of the
 same person that has `seal-keys` it adds that the node still gets every key until
 that ability is taken away. `site reseal`, `settings set sealed_keys false` and a
@@ -1673,7 +1688,7 @@ goes on serving it ciphertext until its own person changes that.
 | A reader loses `sealed-keys.json` | It holds ciphertext and asks again | Nothing, if a source is reachable |
 | The publisher loses `sealed-keys.json` | It cannot open its own site from the store. It still has the files and the site key, so the next version gets a new epoch and every reader asks again | Publish again |
 | The publisher loses `sealed-sites.json` | The readers and the generation are gone. No node is given a key (6.8, rule 1) until the next version is prepared, which makes a new entry. The next version is a re-seal under a new epoch, without readers. An own node with `seal-keys` that asks meanwhile is answered `none`, and the publisher's person is told that a key was refused | Publish again; name the readers again |
-| The publisher loses `sealed-sites.json` before the first version | Nothing on the node says that the site is sealed (6.7) | The daemon's own entry for the site says it, and the daemon makes the entry of the node again (7.1; written, not yet compiled or run) |
+| The publisher loses `sealed-sites.json` before the first version | Nothing on the node says that the site is sealed (6.7) | The daemon's own entry for the site says it, and the daemon makes the entry of the node again (7.1; **ran**) |
 | The site key is lost, a read key is not | The site can be read and never changed (**built** limit) | A new site |
 | A reader is away while the epoch changes | It sees the record, lacks the key, **keeps the version it can read** (7.2), and asks when a source is connected. Stage 1: the only source is the publisher's node | Nothing, if the publisher's node comes back. If not: the printed key of the new epoch |
 | The publisher's node is gone for good | Stage 1: readers that hold the key go on reading what hosts have; nobody new can be given it, except by the printed key. Stage 2: any listed node that holds it gives it. Stage 3: the wraps are with the site | Stage 1: keep a printed key |
@@ -1694,23 +1709,36 @@ the rest, and not before. The core's tests need no network, as today; the end-to
 ones run in the three-daemon harness that exists (**built**,
 `services/tur-networkd/tests/`).
 
-**As of 23 December 2026 every test of 13.1 to 13.4 is written.** Those of the core ran
-at commit `ca1d094`. **Those of the daemon (`services/tur-networkd/tests/`) have not
-been compiled or run**, and neither has the test of the core for imported packages,
-nor what was written on the same day after the second reading: the rows with (new)
-below.
+**Every test of 13.1 to 13.4 ran and passed on 23 December 2026, but for the fuzzing and
+the benchmark, which are not written.** T20 and the tests of the daemon ran in run
+51368267157, all others in run 51369887810, both at commit `4f5d763`. Each name in this
+section was looked up in the output of those runs. Most of the core's tests had passed
+before, at `ca1d094` (run 51355800700, 294 tests), and the five of the daemon's
+`tests/sealed.rs` at `565ec95` (run 51361624617, which was red for another test). The
+rows with (new) came after a second reading of the code.
+
+**What none of them can show**, because each run is one process on one machine:
+
+- that it works between two computers, over a real network, or behind a router: the
+  router experiment has never had a sealed site;
+- that the construction of 5.4 is sound. The tests show that the code does what the
+  document says, not that the document is right;
+- that the wire is encrypted. Frames are taken where they are handed to the transport;
+- how fast it is;
+- what a stranger who tries can do. Nobody has.
+
 Where each is, and where it is less than this section asks:
 
 | Tests | Where | Less than asked |
 |---|---|---|
-| T1 to T6, T10 | `src/seal.rs` | |
-| T7 to T9, T24, T35, T36; T14 and T15 for the lists | `src/sealed.rs` | T8 has no vector for a site with more than one list |
-| T14, T16 | `src/fetch.rs` | |
+| T1 to T6, T10 | `src/seal.rs` | T3 and T10 try chosen inputs. That no key ever meets two plaintexts is an argument (5.4), not a result |
+| T7 to T9, T24, T35, T36; T14 and T15 for the lists | `src/sealed.rs` | T8 has no vector for a site with more than one list. The Rust code is compared with the vectors in the repository. CI does not run the Python program that made them |
+| T14, T16 | `src/fetch.rs` | Without a node or a connection |
 | T11, T34 | `src/sealkeys.rs` | T11 shows the order of the node's requests. That the daemon stops when the key file cannot be written is `nothing_is_sealed_while_the_key_cannot_be_written` in the daemon's `tests/sealed.rs`; it shows this before the sealing, and not between sealing and signing |
-| T17 | `src/package.rs` | |
+| T17 | `src/package.rs` | No disk was carried anywhere |
 | T31 | `src/site.rs` | |
-| T12, T13, T18, T19, T21 to T23, T25 to T30, T32, T33, T37 | `tests/simulated_sealed.rs`: nodes of the core that exchange the real frames, with no daemon, no socket and no log | |
-| T12, T13, T26 once more, with four daemons on loopback | `a_sealed_site_outlives_its_publisher_on_hosts_that_cannot_read_it` in the daemon's `tests/sealed.rs`. It searches all frames, the whole state directories and the logs | See below |
+| T12, T13, T18, T19, T21 to T23, T25 to T30, T32, T33, T37 | `tests/simulated_sealed.rs`: nodes of the core that exchange the real frames, with no daemon, no socket and no log | T12: three hosts on that network. T26: "a log" is the debug form of what the node hands to the program around it |
+| T12, T13, T26 once more, with four daemons on loopback | `a_sealed_site_outlives_its_publisher_on_hosts_that_cannot_read_it` in the daemon's `tests/sealed.rs`. It searches all frames, the whole state directories and the logs | **It does not search for hashes of plaintext.** Only the core's T13 does. More below |
 | T20 | `the_gateway_does_not_serve_a_sealed_site` in the daemon's `tests/sealed.rs`, and `a_name_does_not_open_a_sealed_site_for_browsers` in its `tests/names.rs` | No browser. By identifier the answer is compared with that for an unknown site in status, head and body; by name in status and words. Time is not compared (7.6). Only the publisher's node is asked; that a reader's or a host's copy is left out is shown by a test of `browsable` without a gateway, and nothing tests the line in the log for such a copy |
 | The first duty of 7.1, in the daemon | `nothing_is_sealed_while_the_key_cannot_be_written` in the daemon's `tests/sealed.rs` | Before the sealing only, not between sealing and signing. `sealed-sites.json` is never the file that cannot be written. `site rotate` is not tried |
 | The second duty of 7.1 | `a_site_stays_sealed_when_the_list_of_sealed_sites_is_lost` in the daemon's `tests/sealed.rs`; `a_site_that_is_marked_as_sealed_is_not_published_open` in the core's `tests/cli.rs` | |
@@ -1732,7 +1760,9 @@ against the question whether it would pass on code that leaks.
   key in any other form would not be found. For the generation and the chunk keys
   nothing shows that the search would find them; they are in the manifest, and a
   manifest in the clear would be found by the paths in it.
-- Of each file the first 24 bytes are searched, not all of it.
+- Of each file the first 24 bytes are searched, not all of it. The SHA-256 of a file or a
+  chunk, and the site's secret key, are not searched. The core's T13 searches for all of
+  these on the simulated network.
 - **The frames are taken where the daemon hands them to the transport, and where it
   gets them from it.** What the transport sends by itself is not searched: its
   handshake, the addresses, what goes to a relay. Nothing here shows that the wire is
@@ -1766,7 +1796,7 @@ The rule of 7.2 is tested by T27, T32 and T37 and by these beside them, all in
 | T5 | `the_same_chunk_seals_to_the_same_blob_and_a_changed_one_does_not` | Deduplication, and its limit |
 | T6 | `a_chunk_of_another_site_with_the_same_plaintext_has_another_identifier` | Nothing is equal across sites |
 | T7 | `a_reseal_changes_every_identifier` | The generation |
-| T8 | `sealing_vectors_match_the_independent_reference` | A second implementation, in Python, written from this document alone, gives the same bytes for a fixed seed, generation and file set. As **written** it uses the standard library only, with ChaCha20, Poly1305 and the Ed25519 public key written out from their RFCs and checked against the RFCs' vectors: nothing to install, and nothing borrowed from a library that the first implementation could share a fault with. `tests/vectors/sealing_reference.py` prints `tests/vectors/sealing.json` |
+| T8 | `sealing_vectors_match_the_independent_reference` | A second implementation, in Python, written from this document alone, gives the same bytes for a fixed seed, generation and file set. It uses the standard library only, with ChaCha20, Poly1305 and the Ed25519 public key written out from their RFCs and checked against the RFCs' vectors: nothing to install, and nothing borrowed from a library that the first implementation could share a fault with. `tests/vectors/sealing_reference.py` prints `tests/vectors/sealing.json` |
 | T9 | `a_sealed_site_reads_back_byte_for_byte` | With empty files, files of 1 byte, of exactly one chunk, of one chunk and one byte, and a manifest of more than one chunk |
 | T10 | `a_second_attempt_at_one_version_number_never_reuses_a_head_key` | The salt of the head |
 | T11 | `a_crash_between_storing_the_key_and_signing_loses_nothing` | The order of 7.1 |
@@ -1775,7 +1805,7 @@ The rule of 7.2 is tested by T27, T32 and T37 and by these beside them, all in
 
 | | Test | Shows |
 |---|---|---|
-| T12 | `a_host_stores_and_audits_a_sealed_site_without_a_key` | End to end, three daemons, the host with `sealed_keys` off. As **written**: three hosts on the simulated network |
+| T12 | `a_host_stores_and_audits_a_sealed_site_without_a_key` | End to end, three daemons, the host with `sealed_keys` off. What ran: three hosts on the simulated network, and two with daemons |
 | T13 | `nothing_a_host_is_given_contains_a_path_a_title_or_a_plaintext_hash` | Every byte sent to the host and stored by it is searched for the paths, the title, pieces of the files, and the SHA-256 of every plaintext chunk and file |
 | T14 | `sealed_sizes_that_no_padding_gives_are_refused_by_a_host` | `-SEAL-005` |
 | T15 | `a_list_that_is_not_sorted_or_names_a_blob_twice_is_refused` | 6.4 |
@@ -1870,8 +1900,8 @@ limit). For a sealed site the damage would be worse if the key did not say what 
 the files could go out in the clear under the site's name to any host that has not seen
 the sealed records. That was so until 23 December 2026.
 
-**The key file carries the mark** (**written, not yet compiled or run**; the last duty of
-7.1). Exactly:
+**The key file carries the mark** (**ran**, but not with a daemon that publishes after an
+import; the last duty of 7.1). Exactly:
 
 - The key file of a site gains an optional property, `"sealed": true` (`src/keys.rs`,
   `src/site.rs`). It is left out for an open site, so every key file that exists
@@ -2003,46 +2033,56 @@ The smallest part that is useful and safe on its own.
   any more code. *23 December 2026: the reference was written from this document and
   its vectors were reproduced by a third program written from this document by its
   author, with a library for the primitives. All three had to assume how JSON is
-  written, which the document did not say; section 6 says it now. Whether the Rust
-  code gives the same bytes is not known until it runs.*
+  written, which the document did not say; section 6 says it now. The Rust code gives
+  the same bytes (T8, runs 51355800700 and 51369887810).*
 - **A review finds a fault in the chunk construction** (5.4). Turn to random chunk
   keys, kept by the publisher in a local table from plaintext hash to key. Formats,
   hosts and readers do not change; only the publisher's derivation does. This is why
   chunk keys travel in the manifest and are not derived by readers.
 - **Sealing is slower than 50 MiB/s on the CI machine**, or uses more than one chunk
-  of memory for each file. Measure before changing anything.
+  of memory for each file. Measure before changing anything. *Not measured.*
 - **T13 finds plaintext or a plaintext hash in what a host is given.** Nothing ships
-  until it does not.
+  until it does not. *It found none, within the limits of section 13.*
 - **The owner decides that hosts must be able to inspect what they hold.** Then
   sealed sites stay with own nodes only (`hosting_sealed` fixed at `own-nodes`), which
   is still a use.
 
 #### Stage 1 as written, 23 December 2026
 
-Written, compiled and tested by CI at commit `ca1d094`: the sealing and the formats (`src/seal.rs`,
-`src/sealed.rs`); the key file, the publisher's entries and the printed key
-(`src/sealkeys.rs`); `tur/key/1`, the grants and the rotation
-(`src/node/sites/sealed.rs`); the record's `sealed` part and its rules
-(`src/site.rs`); the walk, the download, packages and hosting for sealed versions;
-the codes; the tests of 13 as listed there; the reference and its vectors.
+**Done, and ran in CI in one process** (runs 51369887810 and 51368267157, commit
+`4f5d763`): the sealing and the formats (`src/seal.rs`, `src/sealed.rs`); the key file, the
+publisher's entries and the printed key (`src/sealkeys.rs`); `tur/key/1`, the grants and
+the rotation (`src/node/sites/sealed.rs`); the record's `sealed` part and its rules
+(`src/site.rs`); the walk, the download, packages and hosting for sealed versions; the
+codes; the daemon's commands of 7.7, its duties of 7.1 and the log line of 7.6; the tests of
+13; the reference and its vectors. The labels in sections 7, 10 and 14 say where a part is
+written and no test shows it.
 
-Written, not yet compiled or run: the commands of 7.7, and with them the daemon's path
-that seals files and signs; the program's duties of 7.1; the log
-line of 7.6; the rule of 7.2 for packages; the tests with daemons; and what the second
-reading changed in the code, which is the refusal of the core's command line where the
-daemon's entry is (7.1), and rows 4 to 9 below.
+How it got there: the core compiled at the first attempt (run 51355800700, 294 tests) and
+so did the daemon's part (run 51361624617). In that second run one older test about names,
+`a_node_that_is_cut_off_says_so`, failed because a daemon "ended at once". The likely
+cause is that the lock of the state directory outlived its owner for a moment; the output
+does not say so. The lock is now released explicitly, and the test passed in the next
+run. **It passed once. That does not prove the cause.**
 
-**Not written, and to be written before stage 1 is called finished.** It does not stand
-in the way of compiling and testing what is there: the two switches for tests are to be
-compiled only with a feature, because one of them keeps every key that is sent or
-received (10.1).
+**Left before stage 1 is finished**
 
-Not written, and able to wait: the fuzz targets; the benchmark; the line in the log
-after the answer of the gateway, if a measurement asks for it (7.6); a reader's node
-that waits for its key file before it lets go of a version (7.2).
+| | What is left | Needed before |
+|---|---|---|
+| 1 | **A cryptographer reads sections 5 and 6.** Not arranged | any real data |
+| 2 | **The two switches for tests are compiled only with a feature.** Today they are in every build, and one keeps every key that is sent or received (10.1) | any real data |
+| 3 | A reader's node waits for its key file before one version replaces another (7.2). Today a file that cannot be written, and then a stop, can cost it both | a reader whose copy matters |
+| 4 | The texts around a key are wiped from memory: frames, and the request and answer lines of `site read-key` (10.1) | the lock of stage 4 |
+| 5 | The fuzz targets for the four parsers | nodes one does not trust |
+| 6 | The benchmark. Every figure of section 15 is an estimate | any statement about speed |
+| 7 | The router experiment with a sealed site | real machines |
+| 8 | Two real computers. The project has none for this | any statement that it works |
+| 9 | A run of the core's checks at a commit that is formatted. `17c7933` has the patch and has not run | nothing; it closes a gap in the evidence |
+| 10 | The line in the log after the answer of the gateway, if a measurement asks for it (7.6) | nothing yet |
 
-Where the code differed from this document. The changes are written and not yet compiled
-or run:
+Where the code differed from this document. Each change is in the code, and a test that
+ran uses it. The tests do not reach all of it: not every word of rows 4 and 5, not the
+second question of the daemon in row 1, and not the packages of row 9:
 
 | | This document | The code before | What was changed |
 |---|---|---|---|
@@ -2523,10 +2563,10 @@ exists nowhere else. (b) Ship as an experiment and seek review later. **Recommen
 
 - Whether the construction of 5.4 is sound. It was argued, not proved, and not
   reviewed.
-- **Whether the code of stage 1 compiles, and whether it does what this document
-  says.** It was written without a compiler and read by the author of this document,
-  who ran the Python reference and nothing else. A reading finds what a reader thinks
-  of. The tests of section 13 have found nothing yet, because they have not run.
+- **What the tests of stage 1 did not think of.** The code was written without a
+  compiler, and the author of this document read it twice and found faults both times.
+  The tests found none in the sealing. They were written by the project, from this
+  document, and share its blind spots. They ran in one process, on one machine.
 - Every figure in section 15.
 - What the new crates bring into the core's tree.
 - Whether people can live with a paper key.
