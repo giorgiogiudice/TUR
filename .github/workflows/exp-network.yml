@@ -11,7 +11,15 @@
 # Development machines have no Rust toolchain (ADR-0005), so this workflow
 # is also where the component is compiled while it is being written: one
 # run answers with the lockfile, rustfmt's patch, Clippy's output and the
-# tests' output, all in one artifact, whether or not they passed.
+# tests' output, all in one artifact, whether or not they passed. One run
+# checks one component (the input `component`); each has its own lockfile
+# and its own cache.
+#
+# The scope `nat` is another kind of run: hypothesis N3, whole daemons behind
+# simulated home routers, in network namespaces of one runner
+# (services/tur-networkd/tests/nat/README.md). It ignores `component`, checks
+# nothing else, and is red if an assertion failed, if the harness failed or if
+# a phase did not run; results.json in its artifact says which.
 name: exp-network
 
 on:
@@ -21,10 +29,15 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "check = lockfile, rustfmt, Clippy, tests."
+        description: "check = lockfile, rustfmt, Clippy, tests. nat = daemons behind simulated home routers."
         type: choice
-        options: [check]
+        options: [check, nat]
         default: check
+      component:
+        description: "Which component of services/ to compile and test."
+        type: choice
+        options: [tur-network, tur-networkd, tur-names]
+        default: tur-network
 
 permissions:
   contents: read
@@ -36,13 +49,18 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
-  COMPONENT: services/tur-network
+  NAME: ${{ inputs.component || 'tur-network' }}
+  COMPONENT: services/${{ inputs.component || 'tur-network' }}
 
 jobs:
   check:
     name: Compile and test the component
+    # A push has no inputs, and checks.
+    if: ${{ github.event_name == 'push' || inputs.scope == 'check' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # The daemon's dependency tree (QUIC, TLS) is compiled twice on a cold
+    # cache, once for Clippy and once for the tests.
+    timeout-minutes: 75
     outputs:
       ok: ${{ steps.verdict.outputs.ok }}
     steps:
@@ -57,14 +75,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
 
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        timeout-minutes: 10
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ${{ env.COMPONENT }}/target
-          key: exp-network-${{ hashFiles('rust-toolchain.toml', 'services/tur-network/Cargo.toml', 'services/tur-network/Cargo.lock') }}
-          restore-keys: exp-network-
+          key: exp-network-${{ env.NAME }}-${{ hashFiles('rust-toolchain.toml', format('{0}/Cargo.toml', env.COMPONENT), format('{0}/Cargo.lock', env.COMPONENT)) }}
+          restore-keys: exp-network-${{ env.NAME }}-
 
       # The same step as the `rust` workflow's: CI computes the lockfile and
       # rustfmt's output, uploads what had to change, and the checks below
@@ -90,7 +109,7 @@ jobs:
 
       - name: Clippy
         id: clippy
-        timeout-minutes: 20
+        timeout-minutes: 25
         working-directory: ${{ env.COMPONENT }}
         run: |
           set -o pipefail
@@ -99,7 +118,7 @@ jobs:
       - name: Test
         id: test
         if: ${{ !cancelled() && steps.fix.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 30
         working-directory: ${{ env.COMPONENT }}
         run: |
           set -o pipefail
@@ -126,6 +145,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/out"; mkdir -p "$out"
           {
+            echo "component: $COMPONENT"
             echo "commit: $GITHUB_SHA"
             echo "lockfile and formatting step: $FIX"
             echo "clippy: $CLIPPY"
@@ -143,8 +163,9 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
+        timeout-minutes: 5
         with:
-          name: exp-network-check
+          name: exp-network-check-${{ env.NAME }}
           path: ${{ runner.temp }}/out/
           if-no-files-found: warn
 
@@ -154,4 +175,163 @@ jobs:
         env:
           OK: ${{ steps.verdict.outputs.ok }}
         run: |
-          [ "$OK" = true ] || { echo "Not everything passed as committed: see the artifact exp-network-check."; exit 1; }
+          [ "$OK" = true ] || { echo "Not everything passed as committed: see the artifact exp-network-check-$NAME."; exit 1; }
+
+  nat:
+    name: Daemons behind simulated home routers
+    if: ${{ inputs.scope == 'nat' }}
+    runs-on: ubuntu-24.04
+    # More than the steps should need together: a job that runs into this
+    # limit uploads nothing, and a cold build alone may take 15 minutes.
+    timeout-minutes: 60
+    env:
+      # Debug information would double the time to link and the cache.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HARNESS: services/tur-networkd/tests/nat/run.py
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        timeout-minutes: 3
+
+      # First what fails fast: the tools, the harness itself, and whether this
+      # runner can simulate the network at all.
+      - name: Tools
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/nat" "$RUNNER_TEMP/bin"
+          sudo timeout 120 apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive timeout 150 apt-get install -y -q --no-install-recommends \
+            nftables conntrack tcpdump iproute2 iputils-ping
+
+      - name: Check the harness
+        timeout-minutes: 1
+        run: /usr/bin/python3 "$HARNESS" --self-test
+
+      - name: Can this runner simulate the network?
+        timeout-minutes: 3
+        run: sudo timeout -k 20 150 /usr/bin/python3 "$HARNESS" --phases P0 --output "$RUNNER_TEMP/nat/before-the-build"
+
+      - name: Toolchain
+        timeout-minutes: 5
+        working-directory: services/tur-networkd
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version; cargo --version
+
+      # Restored and saved apart: the action that does both saves only after a
+      # green run, and here a red one is often a result.
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: cache
+        timeout-minutes: 5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            services/tur-network/target
+            services/tur-networkd/target
+          key: exp-network-nat-${{ hashFiles('rust-toolchain.toml', 'services/tur-network/Cargo.lock', 'services/tur-networkd/Cargo.toml', 'services/tur-networkd/Cargo.lock') }}
+          restore-keys: exp-network-nat-
+
+      # As in the job `check`: a lockfile that does not fit is computed and
+      # uploaded, and the run goes on with it.
+      - name: Lockfiles
+        timeout-minutes: 3
+        run: |
+          for name in tur-network tur-networkd; do
+            manifest="services/$name/Cargo.toml"
+            if ! cargo metadata --locked --format-version 1 --manifest-path "$manifest" >/dev/null 2>&1; then
+              cargo metadata --format-version 1 --manifest-path "$manifest" >/dev/null
+              cp "services/$name/Cargo.lock" "$RUNNER_TEMP/nat/$name.Cargo.lock"
+              echo "::warning::the Cargo.lock of $name was missing or stale"
+            fi
+          done
+
+      # The daemon is built without any feature, so it is the program people
+      # get. Only the relay is built with `nat-test`; that is a second build
+      # because the feature changes how iroh itself is compiled.
+      - name: Build
+        timeout-minutes: 15
+        run: |
+          (cd services/tur-network && cargo build --locked --bin tur-network)
+          cp services/tur-network/target/debug/tur-network "$RUNNER_TEMP/bin/"
+          cd services/tur-networkd
+          cargo build --locked --bin tur-networkd
+          cp target/debug/tur-networkd "$RUNNER_TEMP/bin/"
+          cargo build --locked --features nat-test --bin tur-test-relay
+          cp target/debug/tur-test-relay "$RUNNER_TEMP/bin/"
+
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            services/tur-network/target
+            services/tur-networkd/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # iroh writes a warning when it is told not to check certificates. The
+      # code for it, and so the text, is compiled only with `test-utils`.
+      - name: The daemon cannot be told to trust any certificate
+        timeout-minutes: 2
+        run: |
+          daemon="$RUNNER_TEMP/bin/tur-networkd"
+          "$daemon" run --help > "$RUNNER_TEMP/help.txt"
+          grep -q -- '--relay-ca' "$RUNNER_TEMP/help.txt"
+          if grep -i -E 'insecure|skip|testing' "$RUNNER_TEMP/help.txt"; then
+            echo "there is an option for tests"; exit 1
+          fi
+          # A text that has to be there, so that finding nothing means something.
+          grep -a -q 'there is no certificate in it' "$daemon"
+          if grep -a -q 'certificates will be trusted without verification' "$daemon"; then
+            echo "the daemon contains the switch that turns the check of certificates off"; exit 1
+          fi
+          (cd services/tur-networkd && cargo tree --locked --edges normal --prefix none) > "$RUNNER_TEMP/nat/daemon-dependencies.txt"
+          grep -q '^iroh v' "$RUNNER_TEMP/nat/daemon-dependencies.txt"
+          if grep '^rcgen v' "$RUNNER_TEMP/nat/daemon-dependencies.txt"; then
+            echo "the daemon is built with what only the relay for tests needs"; exit 1
+          fi
+
+      # The harness ends what it started. If it is killed itself, the trap does.
+      - name: The experiment
+        timeout-minutes: 17
+        run: |
+          clean() {
+            for namespace in $(ip netns list | awk '$1 ~ /^tur-/ {print $1}'); do
+              sudo ip netns pids "$namespace" | xargs -r sudo kill -9 || true
+              sudo ip netns del "$namespace" || true
+            done
+          }
+          trap clean EXIT
+          sudo timeout -k 30 900 /usr/bin/python3 "$HARNESS" --output "$RUNNER_TEMP/nat/run" \
+            --daemon "$RUNNER_TEMP/bin/tur-networkd" --core "$RUNNER_TEMP/bin/tur-network" \
+            --relay "$RUNNER_TEMP/bin/tur-test-relay"
+
+      - name: Summary
+        if: ${{ always() }}
+        timeout-minutes: 1
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/nat" || true
+          if [ -s "$RUNNER_TEMP/nat/run/summary.md" ]; then
+            cat "$RUNNER_TEMP/nat/run/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -s "$RUNNER_TEMP/nat/before-the-build/summary.md" ]; then
+            { echo "The experiment did not run. The check before the build:"; echo; cat "$RUNNER_TEMP/nat/before-the-build/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "There are no results." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ always() }}
+        timeout-minutes: 5
+        with:
+          name: exp-network-nat
+          path: ${{ runner.temp }}/nat/
+          if-no-files-found: warn
+
+      - name: Fail unless every selected phase did its work and every assertion held
+        if: ${{ always() }}
+        timeout-minutes: 1
+        run: /usr/bin/python3 "$HARNESS" --verdict "$RUNNER_TEMP/nat/run"
