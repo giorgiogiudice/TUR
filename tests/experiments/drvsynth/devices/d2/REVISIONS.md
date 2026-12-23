@@ -3,6 +3,20 @@
 
 > **Solvers: do not read this file.**
 
+## Revision 0 (entry added on 23 December 2026, after the fact)
+
+- Commitment: `357e0c59824a7ee2e7022b580be2c1b6f38e5a6e856fbddba89e242e443892e7`
+- The first seal, in commit d2b9aea. Used for capture run 51208232366,
+  which failed.
+- Replaced by revision 1 in commit 1e1a259, **before any trial**; no
+  candidate existed then. The reason, from that commit: the Windows program
+  took the end of a refused data phase for a success, as Wine reports it,
+  and then waited for something the device never sends. It now asks the
+  device for the result first. The emulator, scorer, sessions and reference
+  did not change.
+
+This entry was missing when revisions 1 and 2 were recorded below.
+
 ## Revision 1
 
 - Commitment: `628e6f95753de35db0e8bcac8e6ffd76895aebc05b41bb98bd177561dcb4ee65`
