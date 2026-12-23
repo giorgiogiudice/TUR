@@ -1,0 +1,1473 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
+"""Whole TUR Network daemons behind simulated home routers.
+
+    sudo /usr/bin/python3 run.py --output DIR --daemon FILE --core FILE --relay FILE
+    sudo /usr/bin/python3 run.py --output DIR --phases P0
+    python3 run.py --verdict DIR
+    python3 run.py --self-test
+
+README.md in this directory says what is measured and what it does not show.
+The first form is the whole experiment. The second checks only that this
+machine can simulate the network, and needs no program that has to be compiled.
+The third reads the results of a run again and answers with its exit code; the
+fourth checks the parts of this file that need no network.
+
+Exit code: 0 if every selected phase ran and every assertion held, 1 if an
+assertion failed (a result), 2 if the harness failed (no result), 3 if a
+selected phase did not run.
+
+Python 3.12, standard library only. Needs root, and ip, nft, conntrack and
+tcpdump.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from collections import Counter
+
+# ----- What is simulated ---------------------------------------------------
+
+PREFIX = "tur-"
+INET = PREFIX + "inet"
+RELAY_NS = PREFIX + "relay"
+RELAY = "203.0.113.10"
+RELAY_URL = f"https://{RELAY}/"
+RELAY_PORT = 443
+# Two hosts on the "internet" that the harness itself speaks from.
+HOST_A = "203.0.113.100"
+HOST_B = "203.0.113.101"
+NUMBERS = (1, 2, 3, 4)
+ROUTERS = {f"203.0.113.{number}": f"r{number}" for number in NUMBERS}
+# What r2 is renumbered to in P7.
+SECOND_ADDRESS = "203.0.113.22"
+ROUTERS[SECOND_ADDRESS] = "r2"
+TEST_ADDRESSES = {RELAY, HOST_A, HOST_B, *ROUTERS}
+RANDOMISING = {3}
+# Nobody has this address, and no router has a route to it: whoever asks for a
+# name is seen in the counter `outside` of the router.
+NOWHERE = "198.51.100.53"
+
+ROUTER_KIND = {
+    "preserving": "source NAT with `masquerade`: keeps the source port when it is free, and the "
+                  "same one for every destination; lets in only what answers something that went "
+                  "out to exactly that address and port",
+    "randomising": "source NAT with `masquerade random`: a new random port for each destination "
+                   "(\"symmetric\"); filters like the others",
+}
+
+CAPTURE_PACKETS = 150_000
+SNAP = 96
+DEFAULT_DELAY_MS = 20
+TOTAL_SECONDS = 13 * 60
+
+RELAY_CONTACT = "node-relay"
+DIRECT = "router-router"
+HARNESS = "harness"
+STRANGER = "stranger"
+
+
+def router(number: int) -> str:
+    return f"{PREFIX}r{number}"
+
+
+def node_ns(number: int) -> str:
+    return f"{PREFIX}n{number}"
+
+
+def inside_address(number: int) -> str:
+    return f"192.168.{number}.10"
+
+
+def outside_address(number: int) -> str:
+    return f"203.0.113.{number}"
+
+
+NAMESPACES = [INET, RELAY_NS, *map(router, NUMBERS), *map(node_ns, NUMBERS)]
+
+
+def ruleset(number: int) -> str:
+    """The rules of a home router. A new packet from outside is dropped in
+    `input` and not only in `forward`: it is addressed to the router itself,
+    and if it were accepted there, connection tracking would remember it and
+    give the answer of the node behind it another port. Home routers drop it
+    as well."""
+    masquerade = "masquerade random" if number in RANDOMISING else "masquerade"
+    return f"""table inet tur {{
+    counter outside {{
+    }}
+    counter unsolicited {{
+    }}
+    set outside_addresses {{
+        type ipv4_addr
+        flags dynamic
+        size 1024
+        timeout 1h
+    }}
+    chain watching {{
+        type filter hook prerouting priority raw; policy accept;
+        iifname "lan" ip daddr != {{ 192.168.0.0/16, 203.0.113.0/24 }} counter name "outside" add @outside_addresses {{ ip daddr }}
+    }}
+    chain to_router {{
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        iifname "lan" accept
+        counter name "unsolicited" drop
+    }}
+    chain through_router {{
+        type filter hook forward priority filter; policy drop;
+        ct state established,related accept
+        iifname "lan" oifname "wan" accept
+        counter name "unsolicited" drop
+    }}
+    chain leaving {{
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "wan" {masquerade}
+    }}
+}}
+"""
+
+
+# ----- What can go wrong ---------------------------------------------------
+
+
+class HarnessError(Exception):
+    """The experiment itself did not work. Says nothing about the daemon."""
+
+
+class PhaseTimeout(BaseException):
+    """A phase used up its time. Not an Exception, so that nothing that
+    handles errors on the way swallows it."""
+
+
+class NotRun(Exception):
+    """A phase that has nothing to work on."""
+
+
+# ----- Running programs ----------------------------------------------------
+
+TICKET = re.compile(r"tur-pair:[^\s\"',]+")
+
+
+def redact(text: str) -> str:
+    """Tickets are secrets until they are used."""
+    return TICKET.sub("tur-pair:REDACTED", text)
+
+
+def run(*command: str, text: str | None = None, seconds: float = 15,
+        check: bool = True, environment: dict | None = None) -> subprocess.CompletedProcess:
+    """Runs a program to its end. If it fails, the error names the command and
+    what it said on standard error, never what it printed."""
+    shown = redact(" ".join(command))
+    try:
+        done = subprocess.run(command, input=text, capture_output=True, text=True,
+                              timeout=seconds, env=environment,
+                              stdin=subprocess.DEVNULL if text is None else None)
+    except FileNotFoundError as error:
+        raise HarnessError(f"{command[0]} is not installed") from error
+    except subprocess.TimeoutExpired as error:
+        raise HarnessError(f"no end after {seconds} s: {shown}") from error
+    if check and done.returncode != 0:
+        raise HarnessError(f"exit code {done.returncode}: {shown}: {redact(done.stderr).strip()[:600]}")
+    return done
+
+
+def within(namespace: str, *command: str, **options) -> subprocess.CompletedProcess:
+    return run("ip", "netns", "exec", namespace, *command, **options)
+
+
+def poll(seconds: float, look, interval: float = 0.5):
+    """The first true value of `look`, or None when the time is over."""
+    end = time.monotonic() + seconds
+    while True:
+        value = look()
+        if value:
+            return value
+        if time.monotonic() >= end:
+            return None
+        time.sleep(interval)
+
+
+def await_or_fail(what: str, seconds: float, look, interval: float = 0.5):
+    value = poll(seconds, look, interval)
+    if not value:
+        raise HarnessError(f"after {seconds} s still not: {what}")
+    return value
+
+
+# ----- Sockets in other namespaces -----------------------------------------
+
+
+@contextlib.contextmanager
+def entered(namespace: str):
+    """This thread is in the namespace. A socket stays in the one it was
+    created in."""
+    here = os.open("/proc/thread-self/ns/net", os.O_RDONLY)
+    try:
+        there = os.open(f"/run/netns/{namespace}", os.O_RDONLY)
+        try:
+            os.setns(there, os.CLONE_NEWNET)
+            try:
+                yield
+            finally:
+                os.setns(here, os.CLONE_NEWNET)
+        finally:
+            os.close(there)
+    finally:
+        os.close(here)
+
+
+def udp(namespace: str, address: str, port: int) -> socket.socket:
+    with entered(namespace):
+        made = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    made.bind((address, port))
+    return made
+
+
+def receive_all(listener: socket.socket, seconds: float, enough: int = 1000) -> list[tuple[bytes, tuple]]:
+    """What arrives within this time, or until there is enough."""
+    end = time.monotonic() + seconds
+    got: list[tuple[bytes, tuple]] = []
+    while len(got) < enough:
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        listener.settimeout(left)
+        try:
+            got.append(listener.recvfrom(2048))
+        except TimeoutError:
+            break
+    return got
+
+
+def send_to(sender: socket.socket, data: bytes, target: tuple) -> None:
+    """An address nothing leads to is one of the things that are measured."""
+    with contextlib.suppress(OSError):
+        sender.sendto(data, target)
+
+
+def tcp_answers(namespace: str, address: str, port: int) -> bool:
+    with entered(namespace):
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    with probe:
+        probe.settimeout(3)
+        try:
+            probe.connect((address, port))
+        except OSError:
+            return False
+        return True
+
+
+# ----- The capture ---------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Packet:
+    """A line of the capture. `length` is the whole packet, not what was
+    kept of it."""
+    time: float
+    protocol: str
+    source: str
+    target: str
+    length: int
+
+
+IP_PROTOCOLS = {1: "icmp", 6: "tcp", 17: "udp"}
+
+
+def dotted(raw: bytes) -> str:
+    return ".".join(str(byte) for byte in raw)
+
+
+def parse_frame(when: float, frame: bytes, length: int) -> Packet:
+    kind = struct.unpack("!H", frame[12:14])[0] if len(frame) >= 14 else 0
+    if kind == 0x0800 and len(frame) >= 34:
+        protocol = IP_PROTOCOLS.get(frame[23], f"ip-{frame[23]}")
+        return Packet(when, protocol, dotted(frame[26:30]), dotted(frame[30:34]), length)
+    if kind == 0x0806 and len(frame) >= 42:
+        return Packet(when, "arp", dotted(frame[28:32]), dotted(frame[38:42]), length)
+    return Packet(when, f"ethernet-{kind:04x}", "?", "?", length)
+
+
+def parse_capture(raw: bytes) -> list[Packet]:
+    """Reads a pcap file. The last record may be incomplete, because tcpdump
+    may be writing it."""
+    if len(raw) < 24:
+        return []
+    for order in "<", ">":
+        if struct.unpack(order + "I", raw[:4])[0] == 0xA1B2C3D4:
+            break
+    else:
+        raise HarnessError("the capture is not a pcap file with microseconds")
+    if struct.unpack(order + "I", raw[20:24])[0] & 0xFFFF != 1:
+        raise HarnessError("the capture is not one of Ethernet")
+    packets = []
+    place = 24
+    while place + 16 <= len(raw):
+        seconds, micros, kept, length = struct.unpack(order + "IIII", raw[place:place + 16])
+        place += 16
+        if place + kept > len(raw):
+            break
+        packets.append(parse_frame(seconds + micros / 1e6, raw[place:place + kept], length))
+        place += kept
+    return packets
+
+
+def classify(packet: Packet) -> str:
+    """Who speaks with whom, from the point of view of the internet."""
+    ends = {packet.source, packet.target}
+    # A host looks whether its own address is taken with the source 0.0.0.0.
+    if packet.protocol == "arp":
+        ends.discard("0.0.0.0")
+    if not ends <= TEST_ADDRESSES:
+        return STRANGER
+    if packet.protocol == "arp" or ends & {HOST_A, HOST_B}:
+        return HARNESS
+    if RELAY in ends:
+        return RELAY_CONTACT
+    return DIRECT
+
+
+def pairs(packets: list[Packet]) -> list[dict]:
+    """Packets and bytes for each pair of addresses."""
+    count: Counter = Counter()
+    size: Counter = Counter()
+    for packet in packets:
+        key = (classify(packet), packet.protocol, packet.source, packet.target)
+        count[key] += 1
+        size[key] += packet.length
+    return [
+        {"class": key[0], "protocol": key[1], "from": key[2], "to": key[3],
+         "packets": count[key], "bytes": size[key]}
+        for key in sorted(count)
+    ]
+
+
+def way_of(direct: int, relayed: int, payload: int) -> str:
+    """Which way messages of `payload` bytes went, given the bytes between the
+    two routers and those between the two routers and the relay. Messages that
+    go through the relay are seen there twice."""
+    if direct >= payload and relayed < payload / 2:
+        return "direct"
+    if relayed >= 2 * payload and direct < payload / 2:
+        return "relayed"
+    return "mixed"
+
+
+class Capture:
+    """tcpdump on the bridge that is the internet, for the whole run."""
+
+    def __init__(self, directory: pathlib.Path):
+        # The profile of AppArmor for tcpdump lets it write only such names.
+        self.file = directory / "internet.pcap"
+        self.log = directory / "tcpdump.log"
+        self.process: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        with self.log.open("ab") as log:
+            self.process = subprocess.Popen(
+                ["ip", "netns", "exec", INET, "tcpdump", "-i", "br0", "-n", "-U", "-s", str(SNAP),
+                 "-B", "8192", "-c", str(CAPTURE_PACKETS), "-Z", "root", "-w", str(self.file)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+        def ready() -> bool:
+            if self.process.poll() is not None:
+                raise HarnessError(f"tcpdump ended: {self.log.read_text(errors='replace')[:400]}")
+            return self.file.exists() and self.file.stat().st_size >= 24
+
+        await_or_fail("tcpdump captures", 10, ready, 0.2)
+
+    def between(self, start: float, end: float) -> list[Packet]:
+        # tcpdump gets the packets of up to a second at once.
+        wait = end + 1.5 - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        return [packet for packet in self.all() if start <= packet.time <= end]
+
+    def all(self) -> list[Packet]:
+        return parse_capture(self.file.read_bytes()) if self.file.exists() else []
+
+    def stop(self) -> dict:
+        """Ends the capture and says whether it is complete."""
+        time.sleep(1.5)
+        ended_early = self.process.poll() is not None
+        if not ended_early:
+            self.process.send_signal(signal.SIGINT)
+            try:
+                self.process.wait(10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(5)
+        text = self.log.read_text(errors="replace")
+        dropped = re.search(r"(\d+) packets? dropped by kernel", text)
+        return {"ended_early": ended_early,
+                "dropped_by_kernel": int(dropped.group(1)) if dropped else None}
+
+
+# ----- Programs under test -------------------------------------------------
+
+
+def clean_environment(home: pathlib.Path) -> dict:
+    """Nothing of the runner reaches the programs, such as a proxy."""
+    return {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": str(home), "LANG": "C.UTF-8"}
+
+
+def json_lines(path: pathlib.Path) -> list[dict]:
+    found = []
+    if path.exists():
+        for line in path.read_text(errors="replace").splitlines():
+            with contextlib.suppress(ValueError):
+                value = json.loads(line)
+                if isinstance(value, dict):
+                    found.append(value)
+    return found
+
+
+class Program:
+    """A program in a namespace that runs in the background."""
+
+    def __init__(self, namespace: str, log: pathlib.Path, home: pathlib.Path):
+        self.namespace = namespace
+        self.log = log
+        self.home = home
+        self.process: subprocess.Popen | None = None
+
+    def launch(self, *command: str) -> None:
+        with self.log.open("ab") as log:
+            # `ip netns exec` replaces itself, so this is the program itself.
+            self.process = subprocess.Popen(
+                ["ip", "netns", "exec", self.namespace, *command],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                env=clean_environment(self.home), start_new_session=True)
+
+    def alive(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def end(self, how: signal.Signals, seconds: float = 15) -> None:
+        if not self.alive():
+            return
+        self.process.send_signal(how)
+        try:
+            self.process.wait(seconds)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(5)
+
+    def events(self, since: float = 0) -> list[dict]:
+        return [line for line in json_lines(self.log) if line.get("time_ms", 0) >= since * 1000]
+
+
+class Relay(Program):
+    """The relay of this experiment, and the only server there is."""
+
+    def __init__(self, lab: Lab):
+        home = lab.work / "relay"
+        home.mkdir(mode=0o700)
+        super().__init__(RELAY_NS, lab.output / "relay.log", home)
+        self.binary = str(lab.options.relay)
+        run(self.binary, "certificate", "--address", RELAY, "--directory", str(home),
+            environment=clean_environment(home))
+        self.certificate = home / "relay-certificate.pem"
+
+    def start(self) -> float:
+        began = time.time()
+        self.launch(self.binary, "serve", "--address", RELAY, "--directory", str(self.home))
+
+        def ready():
+            if not self.alive():
+                raise HarnessError("the relay ended; see relay.log")
+            return any(line["event"] == "ready" for line in self.events(began) if "event" in line)
+
+        await_or_fail("the relay is ready", 20, ready, 0.2)
+        return began
+
+    def clients(self, since: float) -> set[str]:
+        """The fingerprints of the nodes that connected since then."""
+        return {line["node"] for line in self.events(since) if line.get("event") == "client_connected"}
+
+
+class Node(Program):
+    """One daemon with a state directory of its own. It is asked and told
+    things only through the program's own commands."""
+
+    def __init__(self, lab: Lab, number: int, life: int):
+        self.name = f"n{number}" if life == 1 else f"n{number}-{life}"
+        home = lab.work / self.name
+        home.mkdir(mode=0o700)
+        super().__init__(node_ns(number), lab.output / f"{self.name}.log", home)
+        self.lab = lab
+        self.number = number
+        self.binary = str(lab.options.daemon)
+        self.state = home / "state"
+        self.control = home / "run" / "control.sock"
+        self.control.parent.mkdir(mode=0o700)
+        self.id = ""
+        self.fingerprint = ""
+        # How many messages the others have sent to it.
+        self.expected = 0
+        self.core("identity", "init")
+        for setting, value in ("enabled", "true"), ("listen", "true"), ("relays", RELAY_URL):
+            self.core("settings", "set", setting, value)
+
+    def core(self, *arguments: str) -> None:
+        run(str(self.lab.options.core), "--state-dir", str(self.state), *arguments,
+            environment=clean_environment(self.home))
+
+    def start(self) -> float:
+        began = time.time()
+        self.launch(self.binary, "run", "--state-dir", str(self.state), "--control", str(self.control),
+                    "--label", self.name, "--allow-root", "--relay-ca", str(self.lab.relay.certificate))
+
+        def answers():
+            if not self.alive():
+                raise HarnessError(f"the daemon {self.name} ended; see its log")
+            return self.control.exists() and self.ask("status", check=False)
+
+        status = await_or_fail(f"the daemon {self.name} answers", 20, answers, 0.2)
+        self.id = status["node"]
+        self.fingerprint = status["fingerprint"]
+        return began
+
+    def ask(self, *arguments: str, text: str | None = None, check: bool = True):
+        done = run(self.binary, "--control", str(self.control), *arguments, "--json", text=text,
+                   check=check, environment=clean_environment(self.home))
+        if done.returncode != 0:
+            return None
+        try:
+            return json.loads(done.stdout)
+        except ValueError as error:
+            raise HarnessError(f"{self.name}: the answer to {arguments[0]} is not JSON") from error
+
+    def status(self) -> dict:
+        return self.ask("status")
+
+    def peer(self, other: Node) -> dict:
+        """What it says about its connection with the other node."""
+        for peer in self.status()["peers"]:
+            if peer["node"] == other.id:
+                return peer
+        return {}
+
+    def path(self, other: Node) -> str:
+        peer = self.peer(other)
+        return peer.get("path") or "none" if peer.get("link") == "connected" else "none"
+
+    def mailbox(self) -> list[dict]:
+        answer = self.ask("mailbox", "--limit", "1000")
+        if answer["remaining"]:
+            raise HarnessError(f"{self.name}: there are more messages than can be read")
+        return answer["messages"]
+
+    def about(self, other: Node, since: float) -> list[dict]:
+        """The lines of its log that name the other node."""
+        return [line for line in self.events(since) if line.get("peer") == other.fingerprint]
+
+
+@dataclasses.dataclass
+class Sent:
+    """A message that was handed to a daemon."""
+    id: str
+    sender: Node
+    receiver: Node
+    body: str
+    phase: str
+
+
+# ----- The experiment ------------------------------------------------------
+
+
+class Lab:
+    """The network, the programs in it and the results."""
+
+    def __init__(self, options: argparse.Namespace):
+        self.options = options
+        self.output = pathlib.Path(options.output).resolve()
+        self.output.mkdir(parents=True, exist_ok=True)
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix="tur-nat-"))
+        self.began = time.monotonic()
+        self.relay: Relay | None = None
+        self.capture: Capture | None = None
+        self.nodes: dict[int, Node] = {}
+        self.programs: list[Program] = []
+        self.sent: list[Sent] = []
+        # When n1 and n2 used their last ticket.
+        self.paired_at = 0.0
+        self.phase = ""
+        self.record: dict = {}
+        self.results = {
+            "experiment": "N3, simulated home routers",
+            "evidence": "one machine, one kernel, network namespaces; not independent machines",
+            "ip_version": "IPv4 only; IPv6 is switched off in every namespace",
+            "routers": {f"r{number}": ROUTER_KIND["randomising" if number in RANDOMISING else "preserving"]
+                        for number in NUMBERS},
+            "left_out": ["r4 and n4 only start and find their address: own nodes that tell each "
+                         "other about a third are not tested"],
+            "environment": {},
+            "selected": options.phases,
+            "phases": [],
+        }
+        self.save()
+
+    def save(self) -> None:
+        path = self.output / "results.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(redact(json.dumps(self.results, indent=2, ensure_ascii=False)) + "\n")
+        temporary.replace(path)
+
+    def left(self) -> float:
+        return TOTAL_SECONDS - (time.monotonic() - self.began)
+
+    # What a phase writes down.
+
+    def check(self, name: str, held: bool, measured=None) -> bool:
+        """An assertion of the experiment. That it fails is a result."""
+        self.record["assertions"].append({"name": name, "held": bool(held), "measured": measured})
+        print(f"  {'held  ' if held else 'FAILED'} {name}" + ("" if held else f": {redact(str(measured))}"),
+              flush=True)
+        self.save()
+        return bool(held)
+
+    def measure(self, name: str, value) -> None:
+        self.record["measurements"][name] = value
+        self.save()
+
+    # The network.
+
+    def build(self) -> None:
+        for namespace in NAMESPACES:
+            run("ip", "netns", "add", namespace)
+            for family in "all", "default":
+                within(namespace, "sysctl", "-q", "-w", f"net.ipv6.conf.{family}.disable_ipv6=1", check=False)
+            run("ip", "-n", namespace, "link", "set", "lo", "up")
+            # `ip netns exec` shows this file as /etc/resolv.conf.
+            resolver = pathlib.Path("/etc/netns") / namespace
+            resolver.mkdir(parents=True, exist_ok=True)
+            (resolver / "resolv.conf").write_text(f"nameserver {NOWHERE}\n")
+        run("ip", "-n", INET, "link", "add", "br0", "type", "bridge", "stp_state", "0", "forward_delay", "0")
+        # Exists only if something loaded br_netfilter.
+        within(INET, "sysctl", "-q", "-w", "net.bridge.bridge-nf-call-iptables=0", check=False)
+        for address in HOST_A, HOST_B:
+            run("ip", "-n", INET, "addr", "add", f"{address}/24", "dev", "br0")
+        run("ip", "-n", INET, "link", "set", "br0", "up")
+        self.plug(RELAY_NS, "eth0", "p-relay", RELAY)
+        for number in NUMBERS:
+            self.plug(router(number), "wan", f"p-r{number}", outside_address(number))
+            run("ip", "link", "add", "eth0", "netns", node_ns(number), "type", "veth",
+                "peer", "name", "lan", "netns", router(number))
+            run("ip", "-n", router(number), "addr", "add", f"192.168.{number}.1/24", "dev", "lan")
+            run("ip", "-n", router(number), "link", "set", "lan", "up")
+            run("ip", "-n", node_ns(number), "addr", "add", f"{inside_address(number)}/24", "dev", "eth0")
+            run("ip", "-n", node_ns(number), "link", "set", "eth0", "up")
+            run("ip", "-n", node_ns(number), "route", "add", "default", "via", f"192.168.{number}.1")
+            within(router(number), "sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+            within(router(number), "nft", "-f", "-", text=ruleset(number))
+
+    def plug(self, namespace: str, name: str, port: str, address: str) -> None:
+        """Connects a namespace to the internet."""
+        run("ip", "link", "add", name, "netns", namespace, "type", "veth",
+            "peer", "name", port, "netns", INET)
+        run("ip", "-n", INET, "link", "set", port, "master", "br0")
+        run("ip", "-n", INET, "link", "set", port, "up")
+        run("ip", "-n", namespace, "addr", "add", f"{address}/24", "dev", name)
+        run("ip", "-n", namespace, "link", "set", name, "up")
+
+    def delay(self) -> str:
+        """Every packet that leaves a router or the relay is late. Not every
+        kernel of the runners has the module; the experiment works without."""
+        milliseconds = self.options.delay_ms
+        if milliseconds == 0:
+            return "none"
+        for namespace, name in [(RELAY_NS, "eth0"), *((router(number), "wan") for number in NUMBERS)]:
+            done = within(namespace, "tc", "qdisc", "add", "dev", name, "root", "netem",
+                          "delay", f"{milliseconds}ms", check=False)
+            if done.returncode != 0:
+                if namespace != RELAY_NS:
+                    raise HarnessError(f"the delay works only in some places: {done.stderr.strip()}")
+                return f"none: {done.stderr.strip()[:200]}"
+        return f"{milliseconds} ms on leaving each router and the relay, one way"
+
+    def remove(self) -> None:
+        """Ends everything. Nothing here may keep the rest from being done."""
+        processes = [program.process for program in self.programs]
+        if self.capture:
+            processes.append(self.capture.process)
+        for process in processes:
+            if process is not None and process.poll() is None:
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    process.kill()
+                    process.wait(5)
+        remove_network()
+        shutil.rmtree(self.work, ignore_errors=True)
+
+    def evidence(self) -> None:
+        """The state of every router after a phase."""
+        directory = self.output / self.phase
+        directory.mkdir(exist_ok=True)
+        for number in NUMBERS:
+            for name, command in ("nft", ["nft", "list", "ruleset"]), ("conntrack", ["conntrack", "-L"]):
+                done = within(router(number), *command, check=False)
+                (directory / f"r{number}.{name}.txt").write_text(done.stdout + done.stderr)
+
+    # Nodes and messages.
+
+    def add_node(self, number: int, life: int = 1) -> Node:
+        node = Node(self, number, life)
+        self.programs.append(node)
+        self.nodes[number] = node
+        node.start()
+        return node
+
+    def await_addresses(self, node: Node, seconds: float = 30) -> tuple[bool, bool, list[str]]:
+        """Whether it has the relay, and the address its router gives it."""
+        own = outside_address(node.number) + ":"
+
+        def known():
+            addresses = node.status()["addresses"]
+            return (RELAY_URL in addresses, any(address.startswith(own) for address in addresses), addresses)
+
+        poll(seconds, lambda: all(known()[:2]))
+        return known()
+
+    def pair(self, inviter: Node, joiner: Node) -> float:
+        """Pairs two nodes. The driver carries the ticket, as two people would.
+        Returns when it was used."""
+        ticket = inviter.ask("invite", "--role", "peer")["ticket"]
+        used = time.time()
+        joiner.ask("join", "-", "--role", "peer", text=ticket)
+        del ticket
+
+        def paired():
+            sides = inviter.peer(joiner), joiner.peer(inviter)
+            return all(side.get("trusted") and side.get("link") == "connected" for side in sides)
+
+        done = poll(30, paired)
+        self.check(f"{inviter.name} and {joiner.name} are paired and connected within 30 s", done,
+                   {"seconds": round(time.time() - used, 1)})
+        if not done:
+            raise NotRun("the two nodes did not pair")
+        codes = [next((entry["short_code"] for entry in one.ask("peers")["peers"]
+                       if entry["node"] == other.id), None)
+                 for one, other in ((inviter, joiner), (joiner, inviter))]
+        self.check("both show the same code", codes[0] is not None and codes[0] == codes[1])
+        return used
+
+    def send(self, sender: Node, receiver: Node, size: int = 40) -> Sent:
+        number = len(self.sent) + 1
+        body = f"{self.phase} {sender.name} to {receiver.name} number {number} ".ljust(size, ".")
+        answer = sender.ask("send", receiver.id, "-", text=body)
+        sent = Sent(answer["message_id"], sender, receiver, body, self.phase)
+        self.sent.append(sent)
+        receiver.expected += 1
+        return sent
+
+    def arrived(self, messages: list[Sent], seconds: float) -> bool:
+        """Waits until the mailboxes hold as many messages as were sent."""
+        receivers = {id(sent.receiver): sent.receiver for sent in messages}.values()
+        return bool(poll(seconds, lambda: all(node.status()["mailbox"] >= node.expected
+                                              for node in receivers)))
+
+    def delivery(self, messages: list[Sent]) -> dict:
+        """How often each message is in the mailbox it was sent to."""
+        boxes = {}
+        for sent in messages:
+            boxes.setdefault(id(sent.receiver), sent.receiver.mailbox())
+        missing, repeated, altered = 0, 0, 0
+        for sent in messages:
+            found = [message for message in boxes[id(sent.receiver)] if message["id"] == sent.id]
+            missing += not found
+            repeated += len(found) > 1
+            altered += any(message["body"] != sent.body or message["from"] != sent.sender.id
+                           for message in found)
+        return {"sent": len(messages), "missing": missing, "repeated": repeated, "altered": altered}
+
+    def check_delivery(self, name: str, messages: list[Sent], seconds: float) -> bool:
+        self.arrived(messages, seconds)
+        found = self.delivery(messages)
+        return self.check(name, not (found["missing"] or found["repeated"] or found["altered"]), found)
+
+    def exchange(self, one: Node, other: Node, count: int, size: int, pause: float = 0,
+                 seconds: float = 30) -> dict:
+        """Sends `count` messages each way and finds out from the capture which
+        way they went."""
+        start = time.time()
+        messages = []
+        for _ in range(count):
+            messages.append(self.send(one, other, size))
+            messages.append(self.send(other, one, size))
+            time.sleep(pause)
+        self.check_delivery(f"{count} messages each way between {one.name} and {other.name} arrive exactly once",
+                            messages, seconds)
+        end = time.time()
+        packets = self.capture.between(start, end)
+        routers = {outside_address(one.number), outside_address(other.number)}
+        direct = sum(packet.length for packet in packets if {packet.source, packet.target} == routers)
+        relayed = sum(packet.length for packet in packets
+                      if RELAY in (packet.source, packet.target)
+                      and routers & {packet.source, packet.target})
+        payload = 2 * count * size
+        return {"message_bytes": payload, "bytes_between_routers": direct, "bytes_with_relay": relayed,
+                "way_by_capture": way_of(direct, relayed, payload),
+                "seconds": round(end - start, 1),
+                "path_by_status": [one.path(other), other.path(one)]}
+
+    def need_pair(self) -> tuple[Node, Node]:
+        one, other = self.nodes.get(1), self.nodes.get(2)
+        if not (one and other and one.alive() and other.alive()
+                and one.peer(other).get("link") == "connected"):
+            raise NotRun("n1 and n2 are not connected")
+        return one, other
+
+
+def remove_network() -> None:
+    listed = subprocess.run(["ip", "netns", "list"], capture_output=True, text=True, timeout=15, check=False)
+    present = {line.split()[0] for line in listed.stdout.splitlines() if line.strip()}
+    for namespace in NAMESPACES:
+        if namespace in present:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(["ip", "netns", "del", namespace], timeout=15, check=False)
+        shutil.rmtree(pathlib.Path("/etc/netns") / namespace, ignore_errors=True)
+
+
+# ----- P0: the network -----------------------------------------------------
+
+
+def links_in_use(namespace: str) -> set[str]:
+    """The interfaces that are up or have an address. A new namespace can hold
+    interfaces such as tunl0 that are neither."""
+    found = set()
+    for link in json.loads(run("ip", "-n", namespace, "-j", "addr", "show").stdout or "[]"):
+        if link and ("UP" in link.get("flags", []) or link.get("addr_info")):
+            found.add(link["ifname"])
+    return found
+
+
+def check_isolation(lab: Lab) -> None:
+    """No namespace has a way out of the test."""
+    expected = {INET: {"lo", "br0", "p-relay", *(f"p-r{number}" for number in NUMBERS)},
+                RELAY_NS: {"lo", "eth0"}}
+    for number in NUMBERS:
+        expected[router(number)] = {"lo", "lan", "wan"}
+        expected[node_ns(number)] = {"lo", "eth0"}
+    found = {namespace: links_in_use(namespace) for namespace in NAMESPACES}
+    lab.check("no namespace has another interface than those of the test", found == expected,
+              {name: sorted(names) for name, names in found.items() if names != expected[name]})
+    routes = {}
+    for namespace in NAMESPACES:
+        shown = run("ip", "-n", namespace, "route", "show", "default").stdout.split()
+        routes[namespace] = shown[2] if len(shown) > 2 else None
+    wanted = {namespace: None for namespace in NAMESPACES}
+    wanted.update({node_ns(number): f"192.168.{number}.1" for number in NUMBERS})
+    lab.check("only the nodes have a default route, and it ends at their router", routes == wanted, routes)
+    blocked = [run("ip", "-n", router(number), "route", "get", NOWHERE, check=False).returncode != 0
+               for number in NUMBERS]
+    lab.check("no router knows a way to an address outside the test", all(blocked), blocked)
+
+
+def classify_router(lab: Lab, number: int) -> dict:
+    """What the router does with one port of its node, by measurement."""
+    port = 40000 + number
+    with (udp(node_ns(number), inside_address(number), port) as node,
+          udp(node_ns(number), inside_address(number), port + 1000) as silent,
+          udp(INET, HOST_A, 5000) as first, udp(INET, HOST_B, 6000) as second,
+          udp(INET, HOST_A, 5001) as other_port, udp(INET, HOST_B, 6001) as other_host):
+        seen = []
+        for target, listener in ((HOST_A, 5000), first), ((HOST_B, 6000), second):
+            send_to(node, b"out", target)
+            got = receive_all(listener, 3, 1)
+            if not got:
+                raise HarnessError(f"nothing gets out through r{number}")
+            seen.append(got[0][1])
+        send_to(first, b"answer", seen[0])
+        send_to(other_port, b"other port", seen[0])
+        send_to(other_host, b"other host", seen[0])
+        # A port through which nothing went out yet.
+        send_to(other_host, b"unasked", (outside_address(number), port + 1000))
+        let_in = sorted(data.decode() for data, _ in receive_all(node, 1.5))
+        unasked = len(receive_all(silent, 0.2))
+    return {"inside_port": port, "outside": [f"{address}:{port}" for address, port in seen],
+            "keeps_port": all(outside[1] == port for outside in seen),
+            "same_for_both_destinations": seen[0] == seen[1],
+            "let_in": let_in, "unasked_let_in": unasked}
+
+
+def punch(one: int, other: int) -> dict:
+    """What hole punching does, with bare UDP: both nodes send to the address
+    the other one was seen with, more than once."""
+    ports = 42000 + one, 42000 + other
+    with (udp(node_ns(one), inside_address(one), ports[0]) as left,
+          udp(node_ns(other), inside_address(other), ports[1]) as right,
+          udp(INET, HOST_A, 5002) as meeting):
+        seen = []
+        for sender in left, right:
+            send_to(sender, b"here", (HOST_A, 5002))
+            got = receive_all(meeting, 3, 1)
+            if not got:
+                raise HarnessError("a node does not reach the meeting point")
+            seen.append(got[0][1])
+        for _ in range(3):
+            send_to(left, b"punch", seen[1])
+            send_to(right, b"punch", seen[0])
+            time.sleep(0.2)
+        return {"arrived": [len(receive_all(right, 0.5)), len(receive_all(left, 0.5))]}
+
+
+def p0(lab: Lab) -> None:
+    tools = {}
+    for name, command in {"kernel": ["uname", "-r"], "nft": ["nft", "--version"], "ip": ["ip", "-V"],
+                          "conntrack": ["conntrack", "--version"], "tcpdump": ["tcpdump", "--version"]}.items():
+        done = run(*command, check=False)
+        tools[name] = ((done.stdout or done.stderr).splitlines() or ["?"])[0]
+    lab.results["environment"] = tools
+    # Most of them load by themselves or are built in.
+    for module in "veth", "bridge", "nf_conntrack", "nf_nat", "nf_tables", "nft_masq", "nft_ct", "sch_netem":
+        run("modprobe", "-q", module, check=False)
+    remove_network()
+    lab.build()
+    tools["delay"] = lab.delay()
+    lab.capture = Capture(lab.output)
+    lab.capture.start()
+    began = time.time()
+
+    check_isolation(lab)
+    answer = within(node_ns(1), "ping", "-c", "1", "-W", "3", RELAY, check=False)
+    lab.check("n1 reaches the address of the relay", answer.returncode == 0, answer.stdout[-300:])
+    with (udp(node_ns(1), inside_address(1), 43001) as one, udp(node_ns(2), inside_address(2), 43002) as two):
+        for _ in range(3):
+            send_to(one, b"private", (inside_address(2), 43002))
+        got = len(receive_all(two, 1.5))
+    lab.check("n1 does not reach the private address of n2", got == 0, got)
+
+    routers = {number: classify_router(lab, number) for number in NUMBERS}
+    lab.measure("routers", {f"r{number}": found for number, found in routers.items()})
+    tracked = within(router(1), "conntrack", "-C", check=False)
+    if tracked.returncode != 0 or not tracked.stdout.strip().isdigit() or int(tracked.stdout) == 0:
+        raise HarnessError(f"nf_conntrack is not available in a namespace: {tracked.stdout} {tracked.stderr}")
+    for number, found in routers.items():
+        if number in RANDOMISING:
+            lab.check(f"r{number} uses another port for another destination",
+                      not found["same_for_both_destinations"], found["outside"])
+        else:
+            lab.check(f"r{number} keeps the port, for both destinations",
+                      found["keeps_port"] and found["same_for_both_destinations"], found["outside"])
+        lab.check(f"r{number} lets in the answer and nothing else",
+                  found["let_in"] == ["answer"] and found["unasked_let_in"] == 0,
+                  {"let_in": found["let_in"], "unasked": found["unasked_let_in"]})
+    plain = punch(1, 2)
+    lab.check("bare UDP gets through r1 and r2 when both sides send", all(plain["arrived"]), plain)
+    lab.measure("bare_udp_between_r1_and_r3", punch(1, 3))
+    # Proof that the capture sees what one port of the bridge sends another.
+    seen = {frozenset((packet.source, packet.target)) for packet in lab.capture.between(began, time.time())}
+    lab.check("the capture sees packets between two routers and to the relay",
+              frozenset((outside_address(1), outside_address(2))) in seen
+              and frozenset((outside_address(1), RELAY)) in seen)
+
+
+# ----- P1 to P8 ------------------------------------------------------------
+
+
+def p1(lab: Lab) -> None:
+    if not lab.capture:
+        raise NotRun("there is no network")
+    lab.relay = Relay(lab)
+    lab.programs.append(lab.relay)
+    began = lab.relay.start()
+    lab.check("n1 reaches the relay", tcp_answers(node_ns(1), RELAY, RELAY_PORT))
+    for number in NUMBERS:
+        lab.add_node(number)
+    found = {}
+    for node in lab.nodes.values():
+        has_relay, has_outside, addresses = lab.await_addresses(node)
+        found[node.name] = addresses
+        lab.check(f"{node.name} has the relay as its home relay", has_relay, addresses)
+        lab.check(f"{node.name} learned its address outside from the relay", has_outside, addresses)
+    lab.measure("addresses", found)
+    wanted = {node.fingerprint for node in lab.nodes.values()}
+    here = poll(20, lambda: wanted <= lab.relay.clients(began))
+    lab.check("the relay has a connection with every node", here, sorted(lab.relay.clients(began)))
+
+
+def two_nodes(lab: Lab) -> tuple[Node, Node]:
+    one, other = lab.nodes.get(1), lab.nodes.get(2)
+    if not (one and other and one.alive() and other.alive()):
+        raise NotRun("n1 and n2 do not run")
+    return one, other
+
+
+def p2(lab: Lab) -> None:
+    one, other = two_nodes(lab)
+    lab.paired_at = lab.pair(one, other)
+    messages = []
+    for _ in range(3):
+        messages += [lab.send(one, other), lab.send(other, one)]
+    lab.check_delivery("3 messages each way arrive exactly once", messages, 20)
+    lab.measure("path_by_status", [one.path(other), other.path(one)])
+
+
+def direct_after(node: Node, other: Node, since: float) -> float | None:
+    """Seconds from the first connection to the first direct path, by the log
+    of the daemon, which looks once a second."""
+    connected = None
+    for line in node.about(other, since):
+        if line["event"] == "connected" and connected is None:
+            connected = line["time_ms"]
+        if line.get("path") == "direct" and connected is not None:
+            return round((line["time_ms"] - connected) / 1000, 2)
+    return None
+
+
+def p3(lab: Lab) -> None:
+    lab.need_pair()
+    outcomes = []
+    lab.measure("each_time", "after the first, both nodes start again with new keys and new state "
+                             "directories, and are paired again; the routers stay as they are")
+    for time_number in 1, 2, 3:
+        if time_number > 1:
+            for number in 1, 2:
+                lab.nodes[number].end(signal.SIGTERM)
+            for number in 1, 2:
+                lab.add_node(number, time_number)
+            for number in 1, 2:
+                has_relay, _, addresses = lab.await_addresses(lab.nodes[number])
+                if not has_relay:
+                    raise HarnessError(f"n{number} did not find the relay again: {addresses}")
+            lab.paired_at = lab.pair(lab.nodes[1], lab.nodes[2])
+        one, other = lab.nodes[1], lab.nodes[2]
+        left = max(1.0, lab.paired_at + 30 - time.time())
+        direct = poll(left, lambda: one.path(other) == other.path(one) == "direct")
+        outcome = {"direct": bool(direct),
+                   "seconds_to_direct": [direct_after(one, other, lab.paired_at),
+                                         direct_after(other, one, lab.paired_at)]}
+        lab.check(f"time {time_number}: both sides report a direct path within 30 s", direct,
+                  [one.path(other), other.path(one)])
+        # What the change of the path left on its way is not counted.
+        time.sleep(2)
+        outcome |= lab.exchange(one, other, 20, 8000)
+        lab.check(f"time {time_number}: the messages went from router to router, not through the relay",
+                  outcome["way_by_capture"] == "direct", outcome)
+        outcomes.append(outcome)
+        lab.measure("outcomes", outcomes)
+    count = sum(outcome["direct"] for outcome in outcomes)
+    lab.measure("direct_paths", f"{count} of 3")
+    lab.measure("kill_criterion_met", count == 0)
+
+
+def p4(lab: Lab) -> None:
+    one, other = lab.need_pair()
+    if not (one.path(other) == other.path(one) == "direct"):
+        raise NotRun("n1 and n2 have no direct connection that could survive")
+    before = [one.peer(other)["since_ms"], other.peer(one)["since_ms"]]
+    start = time.time()
+    lab.relay.end(signal.SIGKILL)
+    try:
+        lab.check("nothing answers at the address of the relay",
+                  not tcp_answers(node_ns(1), RELAY, RELAY_PORT))
+        # Longer than 30 s, after which the transport gives a silent path
+        # through a relay up.
+        found = lab.exchange(one, other, 20, 1000, pause=2.0)
+        lab.measure("exchange", found)
+        lab.check("messages were exchanged for at least 30 s without the relay",
+                  not lab.relay.alive() and found["seconds"] >= 30, found["seconds"])
+        after = [one.peer(other).get("since_ms"), other.peer(one).get("since_ms")]
+        lab.check("it is still the same connection on both sides", before == after,
+                  {"before": before, "after": after})
+        lab.check("it is still direct", found["path_by_status"] == ["direct", "direct"],
+                  found["path_by_status"])
+        lab.measure("daemon_logs", {node.name: node.events(start)[:40] for node in lab.nodes.values()
+                                    if node.alive()})
+    finally:
+        again = lab.relay.start()
+    wanted = {node.fingerprint for node in lab.nodes.values()}
+    back = poll(60, lambda: wanted <= lab.relay.clients(again))
+    lab.measure("all_nodes_back_at_the_relay_after_seconds",
+                round(time.time() - again, 1) if back else None)
+
+
+def p5(lab: Lab) -> None:
+    one, third = lab.nodes.get(1), lab.nodes.get(3)
+    if not (one and third and one.alive() and third.alive()):
+        raise NotRun("n1 and n3 do not run")
+    paired = lab.pair(one, third)
+    # As long as in P3, so that a direct path would have had the same chance.
+    poll(paired + 30 - time.time(), lambda: one.path(third) == third.path(one) == "direct")
+    time.sleep(2)
+    found = lab.exchange(one, third, 20, 8000)
+    lab.measure("exchange", found)
+    lab.measure("predicted", "relayed")
+    lab.measure("as_predicted", found["way_by_capture"] == "relayed")
+    lab.check("both sides report the path the capture shows",
+              found["path_by_status"] == [found["way_by_capture"]] * 2, found)
+
+
+def p6(lab: Lab) -> None:
+    one, other = lab.need_pair()
+    other.end(signal.SIGKILL)
+    messages = [lab.send(one, other) for _ in range(3)]
+    time.sleep(5)
+    began = other.start()
+    connected = poll(120, lambda: other.peer(one).get("link") == "connected", 0.25)
+    lab.check("n2 is connected again within 120 s, without a command", connected)
+    lab.measure("seconds_to_connection", round(time.time() - began, 1) if connected else None)
+    lab.check_delivery("the 3 messages sent while it was gone arrive exactly once", messages, 90)
+    lab.measure("seconds_to_the_last_message", round(time.time() - began, 1))
+    order = [message["id"] for message in other.mailbox() if message["id"] in {sent.id for sent in messages}]
+    lab.check("they arrive in their order", order == [sent.id for sent in messages])
+    poll(30, lambda: one.path(other) == other.path(one) == "direct")
+    lab.measure("path_afterwards", [one.path(other), other.path(one)])
+    lab.measure("seconds_to_direct", [direct_after(one, other, began), direct_after(other, one, began)])
+
+
+def p7(lab: Lab) -> None:
+    one, other = lab.need_pair()
+    lab.measure("kind", "only measured: nothing is asserted about how fast it is, or whether")
+    before = one.peer(other).get("since_ms")
+    lab.measure("path_before", [one.path(other), other.path(one)])
+    run("ip", "-n", router(2), "addr", "del", f"{outside_address(2)}/24", "dev", "wan")
+    run("ip", "-n", router(2), "addr", "add", f"{SECOND_ADDRESS}/24", "dev", "wan")
+    within(router(2), "conntrack", "-F")
+    moved = time.time()
+    messages = [lab.send(one, other), lab.send(other, one)]
+    done = lab.arrived(messages, 150)
+    lab.measure("seconds_until_messages_arrive_both_ways", round(time.time() - moved, 1) if done else None)
+    if done:
+        direct = poll(60, lambda: one.path(other) == other.path(one) == "direct")
+        lab.measure("seconds_until_direct_again", round(time.time() - moved, 1) if direct else None)
+    lab.measure("path_afterwards", [one.path(other), other.path(one)])
+    lab.measure("same_connection", one.peer(other).get("since_ms") == before)
+    lab.measure("daemon_logs", {node.name: node.events(moved)[:40] for node in (one, other)})
+
+
+def p8(lab: Lab) -> None:
+    if not lab.capture:
+        raise NotRun("there is no network")
+    # Also what an acknowledgement that was lost would have repeated by now.
+    running = [sent for sent in lab.sent if sent.receiver.alive()]
+    if running:
+        found = lab.delivery(running)
+        late = lab.delivery([sent for sent in running if sent.phase == "P7"])["missing"]
+        lab.measure("messages_of_the_whole_run", found | {"of_nodes_that_were_replaced": len(lab.sent) - len(running),
+                                                          "missing_only_since_P7": late})
+        lab.check("no message of the whole run is lost, repeated or altered",
+                  found["missing"] == late and not found["repeated"] and not found["altered"], found)
+    check_isolation(lab)
+    outside = {}
+    for number in NUMBERS:
+        text = within(router(number), "nft", "list", "counter", "inet", "tur", "outside").stdout
+        count = re.search(r"packets (\d+)", text)
+        if not count:
+            raise HarnessError("the counter of a router cannot be read")
+        entry = {"packets": int(count.group(1))}
+        if entry["packets"]:
+            entry["addresses"] = within(router(number), "nft", "list", "set", "inet", "tur",
+                                        "outside_addresses").stdout
+        outside[f"n{number}"] = entry
+    lab.check("no node tried to reach an address outside the test",
+              all(entry["packets"] == 0 for entry in outside.values()), outside)
+    ended = lab.capture.stop()
+    lab.measure("capture", ended)
+    if ended["ended_early"]:
+        raise HarnessError("the capture ended before the test, so it proves nothing")
+    lab.check("the capture is complete", ended["dropped_by_kernel"] == 0, ended)
+    packets = lab.capture.all()
+    lab.measure("packets", len(packets))
+    strangers = pairs([packet for packet in packets if classify(packet) == STRANGER])
+    lab.check("every packet on the internet has two ends that belong to the test",
+              packets and not strangers, strangers[:20])
+
+
+# ----- Phases --------------------------------------------------------------
+
+# Name, what it is, its limit in seconds, and what it does.
+PHASES = [
+    ("P0", "the network", 90, p0),
+    ("P1", "start", 120, p1),
+    ("P2", "pair n1 and n2", 70, p2),
+    ("P3", "direct path, three times", 270, p3),
+    ("P4", "loss of the relay", 170, p4),
+    ("P5", "a router that randomises ports", 130, p5),
+    ("P6", "restart of a node", 270, p6),
+    ("P7", "another address outside (optional)", 270, p7),
+    ("P8", "silence", 60, p8),
+]
+# How long the last phase needs. The others leave it that much.
+RESERVE = 40
+
+HELD, FAILED, HARNESS_ERROR, NOT_RUN = "assertions held", "assertion failed", "harness error", "not run"
+
+
+def on_alarm(_number, _frame):
+    raise PhaseTimeout
+
+
+def on_terminate(_number, _frame):
+    raise SystemExit("terminated from outside")
+
+
+def run_phase(lab: Lab, name: str, title: str, limit: int, work) -> None:
+    lab.phase = name
+    lab.record = {"phase": name, "title": title, "status": "running", "outcome": None,
+                  "start": round(time.time(), 3), "end": None, "assertions": [], "measurements": {}}
+    lab.results["phases"].append(lab.record)
+    lab.save()
+    print(f"{name} {title}", flush=True)
+    record = lab.record
+    left = lab.left() - (0 if name == "P8" else RESERVE)
+    try:
+        if left < 10:
+            raise NotRun("the time for the whole test is used up")
+        signal.setitimer(signal.ITIMER_REAL, min(limit, left))
+        try:
+            work(lab)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        record["status"] = "ran"
+        held = all(entry["held"] for entry in record["assertions"])
+        record["outcome"] = HELD if held else FAILED
+    except NotRun as reason:
+        record["status"] = f"not run: {reason}"
+        # That two nodes did not pair is a result as well.
+        failed = any(not entry["held"] for entry in record["assertions"])
+        record["outcome"] = FAILED if failed else NOT_RUN
+    except (Exception, PhaseTimeout) as error:
+        record["status"] = "failed"
+        record["outcome"] = HARNESS_ERROR
+        text = "the phase used up its time" if isinstance(error, PhaseTimeout) else str(error)
+        record["error"] = redact(f"{type(error).__name__}: {text}")
+        record["where"] = redact("".join(traceback.format_tb(error.__traceback__)[-4:]))
+        print(f"  HARNESS ERROR {record['error']}", flush=True)
+    record["end"] = round(time.time(), 3)
+    try:
+        if lab.capture:
+            lab.evidence()
+            record["traffic"] = pairs([packet for packet in lab.capture.all()
+                                       if record["start"] <= packet.time <= record["end"]])
+    except (HarnessError, OSError) as error:
+        record["evidence_error"] = redact(str(error))
+    print(f"  {record['status']}; {record['outcome']}", flush=True)
+    lab.save()
+
+
+def verdict(results: dict) -> tuple[int, str]:
+    """The exit code for these results, and why."""
+    phases = {record["phase"]: record for record in results.get("phases", [])}
+    selected = results.get("selected") or []
+    if not selected:
+        return 2, "harness error: no phase was selected"
+    outcomes = {name: phases.get(name, {}).get("outcome") for name in selected}
+    # One that is still running was ended from outside.
+    broken = [name for name, outcome in outcomes.items()
+              if outcome == HARNESS_ERROR or phases.get(name, {}).get("status") == "running"]
+    failed = [name for name, outcome in outcomes.items() if outcome == FAILED]
+    absent = [name for name in selected if phases.get(name, {}).get("status") != "ran"
+              and name not in broken and name not in failed]
+    # A phase that ran without an assertion has to be one that only measures.
+    empty = [name for name in selected if outcomes[name] == HELD
+             and not phases[name]["assertions"] and name != "P7"]
+    if results.get("secret_found"):
+        return 2, "harness error: a ticket was in the evidence (it was removed)"
+    if broken or empty:
+        return 2, f"harness error in {', '.join(broken + empty)}: no result there"
+    if failed:
+        return 1, f"assertion failed in {', '.join(failed)}: a result against the hypothesis"
+    if absent:
+        return 3, f"not run: {', '.join(absent)}"
+    return 0, "every selected phase ran and every assertion held"
+
+
+def cell(value) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text.replace("|", "\\|").replace("\n", " ")[:300]
+
+
+def summary(results: dict) -> str:
+    """A table for people."""
+    shown = {
+        "P1": ["addresses"], "P2": ["path_by_status"], "P3": ["direct_paths", "kill_criterion_met"],
+        "P4": ["all_nodes_back_at_the_relay_after_seconds"], "P5": ["predicted", "as_predicted"],
+        "P6": ["seconds_to_connection", "seconds_to_the_last_message", "path_afterwards"],
+        "P7": ["seconds_until_messages_arrive_both_ways", "seconds_until_direct_again", "path_afterwards"],
+        "P8": ["packets", "capture"],
+    }
+    lines = ["| Phase | Status | Outcome | Numbers |", "|---|---|---|---|"]
+    details = []
+    for record in results.get("phases", []):
+        measured = record["measurements"]
+        numbers = [f"{key}: {cell(measured[key])}" for key in shown.get(record["phase"], []) if key in measured]
+        for outcome in measured.get("outcomes", []):
+            numbers.append(f"seconds to direct {outcome['seconds_to_direct']}, "
+                           f"way by capture {outcome['way_by_capture']}")
+        if "exchange" in measured:
+            numbers.append(f"way by capture {measured['exchange']['way_by_capture']}")
+        lines.append(f"| {record['phase']} {record['title']} | {cell(record['status'])} "
+                     f"| {record['outcome']} | {'<br>'.join(numbers)} |")
+        details += [f"- {record['phase']}: **assertion failed**: {entry['name']}: {cell(entry['measured'])}"
+                    for entry in record["assertions"] if not entry["held"]]
+        if record.get("error"):
+            details.append(f"- {record['phase']}: **harness error**: {cell(record['error'])}")
+    code, reason = verdict(results)
+    lines += ["", *details, "", f"Verdict: {reason} (exit code {code}).", "",
+              f"Delay: {results.get('environment', {}).get('delay', 'unknown')}. "
+              f"Evidence: {results.get('evidence')}."]
+    return "\n".join(lines) + "\n"
+
+
+def remove_secrets(directory: pathlib.Path) -> bool:
+    """No ticket may be in what is published. Returns whether one was."""
+    found = False
+    for path in directory.rglob("*"):
+        if path.is_file() and path.suffix != ".pcap":
+            text = path.read_text(errors="replace")
+            if TICKET.search(text.replace("tur-pair:REDACTED", "")):
+                found = True
+                path.write_text(redact(text))
+    return found
+
+
+def experiment(options: argparse.Namespace) -> int:
+    if os.geteuid() != 0:
+        print("This needs root.", file=sys.stderr)
+        return 2
+    os.umask(0o022)
+    signal.signal(signal.SIGALRM, on_alarm)
+    signal.signal(signal.SIGTERM, on_terminate)
+    lab = Lab(options)
+    try:
+        for name, title, limit, work in PHASES:
+            if name in options.phases:
+                run_phase(lab, name, title, limit, work)
+    finally:
+        lab.remove()
+        lab.results["secret_found"] = remove_secrets(lab.output)
+        lab.save()
+        (lab.output / "summary.md").write_text(redact(summary(lab.results)))
+    code, reason = verdict(lab.results)
+    print(reason, flush=True)
+    return code
+
+
+# ----- Checks of this file -------------------------------------------------
+
+
+def self_test() -> int:
+    """What can be checked without a network, so that a mistake costs seconds
+    and not the time to compile the programs."""
+    def raw(address: str) -> bytes:
+        return bytes(int(part) for part in address.split("."))
+
+    def ip_frame(source: str, target: str, protocol: int) -> bytes:
+        header = bytes(9) + bytes([protocol]) + bytes(2) + raw(source) + raw(target)
+        return bytes(12) + b"\x08\x00" + header + bytes(20)
+
+    def arp_frame(source: str, target: str) -> bytes:
+        return bytes(12) + b"\x08\x06" + bytes(14) + raw(source) + bytes(6) + raw(target)
+
+    frames = [ip_frame("203.0.113.1", "203.0.113.2", 17), ip_frame(RELAY, "203.0.113.3", 6),
+              arp_frame("203.0.113.1", RELAY), arp_frame("203.0.113.1", "203.0.113.53"),
+              ip_frame("203.0.113.1", "192.0.2.1", 17), bytes(12) + b"\x86\xdd" + bytes(40)]
+    file = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, SNAP, 1)
+    for number, frame in enumerate(frames):
+        file += struct.pack("<IIII", 100 + number, 500_000, len(frame), 1000) + frame
+    packets = parse_capture(file + b"\x00" * 7)
+    assert packets == parse_capture(file)
+    assert packets[0] == Packet(100.5, "udp", "203.0.113.1", "203.0.113.2", 1000), packets[0]
+    assert [classify(packet) for packet in packets] == [
+        DIRECT, RELAY_CONTACT, HARNESS, STRANGER, STRANGER, STRANGER]
+    assert packets[2].protocol == "arp" and packets[5].protocol == "ethernet-86dd"
+    assert len(parse_capture(file[:-1])) == len(frames) - 1
+    assert pairs(packets[:1] * 2) == [{"class": DIRECT, "protocol": "udp", "from": "203.0.113.1",
+                                       "to": "203.0.113.2", "packets": 2, "bytes": 2000}]
+
+    assert way_of(1100, 100, 1000) == "direct"
+    assert way_of(100, 2200, 1000) == "relayed"
+    assert way_of(1100, 2200, 1000) == way_of(0, 0, 1000) == "mixed"
+
+    assert redact('{"ticket": "tur-pair:abc.DEF-_1", "x": 1}') == '{"ticket": "tur-pair:REDACTED", "x": 1}'
+    assert "masquerade random" in ruleset(3) and "random" not in ruleset(1)
+    assert ruleset(1).count("{") == ruleset(1).count("}")
+
+    def record(name: str, status: str, outcome: str | None, held: bool = True) -> dict:
+        return {"phase": name, "title": "", "status": status, "outcome": outcome, "measurements": {},
+                "assertions": [{"name": "a", "held": held, "measured": None}]}
+
+    good = record("P0", "ran", HELD)
+    for others, code in [([], 3), ([record("P1", "ran", HELD)], 0),
+                         ([record("P1", "ran", FAILED, False)], 1),
+                         ([record("P1", "failed", HARNESS_ERROR)], 2),
+                         ([record("P1", "running", None)], 2),
+                         ([record("P1", "not run: x", NOT_RUN)], 3),
+                         ([record("P1", "ran", HELD) | {"assertions": []}], 2)]:
+        results = {"selected": ["P0", "P1"], "phases": [good, *others]}
+        assert verdict(results)[0] == code, (others, verdict(results))
+        assert "Verdict" in summary(results)
+    assert verdict({})[0] == 2
+
+    with tempfile.TemporaryDirectory() as directory:
+        place = pathlib.Path(directory)
+        (place / "a.log").write_text('{"event":"x","time_ms":5}\nno JSON\n')
+        assert json_lines(place / "a.log") == [{"event": "x", "time_ms": 5}]
+        assert not remove_secrets(place)
+        (place / "b.log").write_text("tur-pair:secret and more")
+        assert remove_secrets(place)
+        assert (place / "b.log").read_text() == "tur-pair:REDACTED and more"
+        assert not remove_secrets(place)
+    assert poll(0, lambda: 3) == 3 and poll(0, lambda: 0) is None
+    print("self-test: all checks held")
+    return 0
+
+
+# ----- Command line --------------------------------------------------------
+
+
+def main() -> int:
+    names = [name for name, *_ in PHASES]
+    parser = argparse.ArgumentParser(description="TUR Network behind simulated home routers.")
+    parser.add_argument("--output", help="where the evidence goes")
+    parser.add_argument("--phases", default=",".join(names), help=f"which phases, of {','.join(names)}")
+    parser.add_argument("--daemon", type=pathlib.Path, help="the program tur-networkd")
+    parser.add_argument("--core", type=pathlib.Path, help="the program tur-network")
+    parser.add_argument("--relay", type=pathlib.Path, help="the program tur-test-relay")
+    parser.add_argument("--delay-ms", type=int, default=DEFAULT_DELAY_MS,
+                        help="how late packets are that leave a router or the relay")
+    parser.add_argument("--verdict", metavar="DIR", type=pathlib.Path, help="only read the results there")
+    parser.add_argument("--self-test", action="store_true", help="only check this file")
+    options = parser.parse_args()
+    if options.self_test:
+        return self_test()
+    if options.verdict:
+        try:
+            results = json.loads((options.verdict / "results.json").read_text())
+        except (OSError, ValueError) as error:
+            print(f"harness error: there are no results: {error}")
+            return 2
+        code, reason = verdict(results)
+        print(reason)
+        return code
+    options.phases = options.phases.split(",")
+    if not options.output or not set(options.phases) <= set(names):
+        parser.error("--output is needed, and --phases takes the names of phases")
+    if options.phases != ["P0"]:
+        for name in "daemon", "core", "relay":
+            program = getattr(options, name)
+            if program is None or not os.access(program, os.X_OK):
+                parser.error(f"--{name} does not name a program")
+            setattr(options, name, program.resolve())
+    return experiment(options)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
