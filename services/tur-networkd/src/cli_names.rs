@@ -2,7 +2,8 @@
 
 //! The commands under `names`.
 //!
-//! Each of them ends with a line that says how fresh the answer is. Making and
+//! Each of them asks the daemon and ends with a line that says how fresh the
+//! answer is, but for `names witness-init`, which needs no daemon. Making and
 //! signing operations is not here: that is the program `tur-names`, which needs
 //! no daemon and should have the key where the person wants it.
 
@@ -19,16 +20,19 @@ use tur_names::snapshot::Snapshot;
 use tur_names::{NamesCode, NamesError};
 use tur_network::files::{read_optional, write_atomic};
 
-use crate::cli::{OutputArgs, POLL, pin_text, read, show};
+use crate::cli::{OutputArgs, POLL, pin_text, read, show, state_directory};
 use crate::client::Client;
+use crate::config::{effective_uid, refuse_root};
 use crate::control::{self, Call, Nothing};
 use crate::control_names::{
     AddContact, AskHistory, AskOffers, AskOperation, AskState, Below, ContactList, Decision,
     Freshness, NameHistory, NameOnly, NamesStatus, Offer, Offers, Party, RemoveContact, Resolved,
-    SavedState, Shown, Submission, SubmitName, TrackedList, states,
+    SavedState, Shown, Submission, SubmitName, TrackedList, WitnessRole, silence, states,
 };
 use crate::errors::{Failure, ShellCode};
 use crate::log::utc;
+use crate::names::store::NAMES_DIRECTORY;
+use crate::names::{WitnessMade, init_witness};
 
 /// How many seconds `names wait` waits unless told otherwise.
 const DEFAULT_TIMEOUT: u64 = 60;
@@ -65,6 +69,41 @@ pub enum NamesCommand {
         #[command(subcommand)]
         command: ContactCommand,
     },
+    /// Make a node ready to be a witness that HAS NEVER VOTED on this ledger
+    ///
+    /// Run it once on each witness of a new ledger, before its first start with
+    /// "run --names-witness". The daemon must not run. The witness then votes at
+    /// once.
+    ///
+    /// By running it you say: this node has never voted on this ledger. Nothing
+    /// here can check that. If it is not true, for example because the state
+    /// directory was lost, the witness can vote twice in the same epoch and help
+    /// to make two histories final. Other witnesses that see two such votes keep
+    /// them as a proof, with the signatures of this node.
+    ///
+    /// If you are not sure, do not run it. Without it a witness is silent at
+    /// first: it votes after 66 epochs, and when enough other witnesses have said
+    /// how far they are.
+    ///
+    /// It is refused if a witness of this ledger has left anything here.
+    WitnessInit(WitnessInitArgs),
+}
+
+/// Options of `names witness-init`.
+#[derive(Debug, Args)]
+pub struct WitnessInitArgs {
+    /// The genesis document of the ledger. This node has to be a witness in it
+    #[arg(long, value_name = "GENESIS_FILE")]
+    pub names_ledger: PathBuf,
+    /// The state directory [default: $XDG_STATE_HOME/tur-network]
+    #[arg(long, value_name = "DIR")]
+    pub state_dir: Option<PathBuf>,
+    /// Run even as root. For tests in network namespaces
+    #[arg(long)]
+    pub allow_root: bool,
+    /// How to print
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 /// The commands under `names state`.
@@ -265,7 +304,31 @@ pub(crate) fn ask(
             let value = client.call(&call)?;
             show(out, output, value, |list: ContactList| contacts_text(&list))
         }
+        // Handled before there is a client.
+        NamesCommand::WitnessInit(_) => Ok(()),
     }
+}
+
+/// Makes a node ready to be a witness that has never voted. Needs no daemon.
+pub(crate) fn witness_init(
+    arguments: WitnessInitArgs,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    // As the daemon, which could not read what root has written.
+    refuse_root(effective_uid()?, arguments.allow_root)?;
+    let state_dir = state_directory(arguments.state_dir)?;
+    let made = init_witness(&state_dir, &arguments.names_ledger)?;
+    let value = control::to_value(&made)?;
+    show(out, arguments.output, value, |made: WitnessMade| {
+        format!(
+            "Node {}\nis ready to be a witness of the ledger {}.\nYou have said that it has never \
+             voted on this ledger. If that is not so, delete the directory \"witness\" of the \
+             ledger in {} before the daemon is started.\n",
+            made.node,
+            made.ledger,
+            made.state_dir.join(NAMES_DIRECTORY).display()
+        )
+    })
 }
 
 /// Writes the state the daemon has verified to a file.
@@ -482,6 +545,40 @@ fn offer_text(offer: &Offer) -> String {
     text
 }
 
+/// Whether the witness here votes, and if not, why.
+fn voting_text(role: &WitnessRole, status: &NamesStatus) -> String {
+    if let Some(code) = &role.code {
+        return format!("THE WITNESS HERE DOES NOT VOTE: {code}\n");
+    }
+    let Some(last) = role.silent_until else {
+        return format!(
+            "The witness here votes. {} operations wait, {} others are connected.\n",
+            role.waiting, role.guests
+        );
+    };
+    let others = (status.witnesses.len() as u64).saturating_sub(1);
+    let enough = status.quorum.min(others);
+    let mut text = "THE WITNESS HERE IS SILENT and does not vote yet: it was started without a \
+                    record of its votes.\n"
+        .to_owned();
+    if role.silent_for.as_deref() == Some(silence::WINDOW) {
+        let epochs = last.saturating_add(1).saturating_sub(status.epoch);
+        let seconds = epochs.saturating_mul(status.epoch_ms).div_ceil(1_000);
+        let _ = writeln!(
+            text,
+            "  It waits until epoch {last} is over, in about {seconds} seconds. After that \
+             {enough} other witnesses have to say how far they are."
+        );
+    } else {
+        let _ = writeln!(
+            text,
+            "  Epoch {last} is over. It waits until {enough} other witnesses have said how far \
+             they are, and until it has all that they have."
+        );
+    }
+    text
+}
+
 fn status_text(status: &NamesStatus) -> String {
     let mut text = format!(
         "Ledger {}\n  {}\nThis computer is a {}.\n",
@@ -520,14 +617,7 @@ fn status_text(status: &NamesStatus) -> String {
         let _ = writeln!(text, "  {} {link}, {head}", witness.fingerprint);
     }
     if let Some(role) = &status.witness {
-        let _ = match &role.code {
-            None => writeln!(
-                text,
-                "The witness here votes. {} operations wait, {} others are connected.",
-                role.waiting, role.guests
-            ),
-            Some(code) => writeln!(text, "THE WITNESS HERE DOES NOT VOTE: {code}"),
-        };
+        text += &voting_text(role, status);
         if role.evidence > 0 {
             let _ = writeln!(
                 text,
@@ -693,6 +783,7 @@ fn contacts_text(list: &ContactList) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_names::WitnessState;
 
     fn fresh(standing: &str, verified_as_of: Option<u64>) -> Freshness {
         Freshness {
@@ -715,6 +806,60 @@ mod tests {
         assert!(fresh_text(&fresh("behind", Some(0))).contains("BEHIND by 3"));
         assert!(fresh_text(&fresh("unconfirmed", Some(0))).contains("NOT CONFIRMED SINCE"));
         assert!(fresh_text(&fresh("unconfirmed", None)).contains("NOT CONFIRMED by"));
+    }
+
+    #[test]
+    fn a_silent_witness_says_what_it_waits_for() {
+        let mut role = WitnessRole {
+            running: true,
+            code: None,
+            last_epoch: 165,
+            silent_until: Some(165),
+            silent_for: Some(silence::WINDOW.to_owned()),
+            waiting: 0,
+            guests: 2,
+            evidence: 0,
+            evidence_files: 0,
+            newest_evidence: None,
+        };
+        let witness = WitnessState {
+            node: tur_network::NodeSecret::from_seed([1; 32]).node_id(),
+            fingerprint: String::new(),
+            this: false,
+            contact: None,
+            connected: false,
+            last_head: None,
+        };
+        let mut status = NamesStatus {
+            ledger: "0".repeat(64).parse().expect("an identifier"),
+            note: String::new(),
+            role: "witness".to_owned(),
+            epoch_ms: 2_000,
+            epoch: 100,
+            quorum: 3,
+            freshness: fresh("unconfirmed", None),
+            halted: false,
+            saved: true,
+            witnesses: vec![witness; 4],
+            tracked: 0,
+            witness: Some(role.clone()),
+        };
+        let text = status_text(&status);
+        assert!(text.contains("SILENT"), "{text}");
+        assert!(text.contains("epoch 165 is over, in about 132 seconds"));
+        assert!(text.contains("3 other witnesses have to say"));
+
+        role.silent_for = Some(silence::STATEMENTS.to_owned());
+        status.epoch = 170;
+        let text = voting_text(&role, &status);
+        assert!(text.contains("Epoch 165 is over. It waits until 3 other"));
+        role.silent_until = None;
+        assert!(voting_text(&role, &status).starts_with("The witness here votes. 0 "));
+        role.code = Some("X".to_owned());
+        assert_eq!(
+            voting_text(&role, &status),
+            "THE WITNESS HERE DOES NOT VOTE: X\n"
+        );
     }
 
     #[test]

@@ -28,7 +28,13 @@
 //! A last line without a line end was being written when the computer stopped.
 //! Nothing that depends on it was sent, so it is cut off. Any other damage is
 //! reported. A follower then begins anew and fetches everything again. A
-//! witness does not start: without its votes it could contradict itself.
+//! witness with damaged blocks does not start.
+//!
+//! `votes.json` is what says that a witness goes on and does not begin. If it
+//! is missing or cannot be read, the witness is one that lost its store, no
+//! matter what else is there ([`tur_names::witness::Store`]). So nobody writes
+//! it before the witness itself does, but for the command `names witness-init`,
+//! with which a person says that the node has never voted.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -132,32 +138,52 @@ impl Store {
         self.directory.join(part.as_str()).join(file)
     }
 
-    /// Reads what was stored. That the blocks are valid is checked by whoever
-    /// uses them.
+    /// Reads the blocks that were stored. That they are valid is checked by
+    /// whoever uses them. The votes are those of a new witness: the real ones
+    /// are read with [`Store::load_votes`].
     ///
     /// # Errors
     ///
-    /// [`NetworkCode::StateUnreadable`] if a file is damaged, and if the
-    /// witness has blocks and no votes.
+    /// [`NetworkCode::StateUnreadable`] if a file is damaged.
     pub fn load(&self, part: Part) -> Result<Saved, NetworkError> {
         let finals = read_finals(&self.path(part, FINALS_FILE))?;
         let open: Option<Vec<CertifiedBlock>> = read_document(&self.path(part, OPEN_FILE))?;
-        let votes = match part {
-            Part::Follower => VoteRecord::default(),
-            Part::Witness => {
-                let path = self.path(part, VOTES_FILE);
-                match read_document::<VoteRecord>(&path)? {
-                    Some(votes) => votes,
-                    None if finals.is_empty() && open.is_none() => VoteRecord::default(),
-                    None => return Err(unreadable(&path, "it is missing")),
-                }
-            }
-        };
         Ok(Saved {
             finals,
             open: open.unwrap_or_default(),
-            votes,
+            votes: VoteRecord::default(),
         })
+    }
+
+    /// Reads what the witness must not forget. `None` means that there is no
+    /// record, so that nobody knows whether it has voted.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateUnreadable`] if the file is damaged. Then nobody
+    /// knows it either.
+    pub fn load_votes(&self) -> Result<Option<VoteRecord>, NetworkError> {
+        read_document(&self.path(Part::Witness, VOTES_FILE))
+    }
+
+    /// Something that a witness of this ledger has left here, if there is
+    /// anything: votes, blocks, a proof against another one, or a part of a
+    /// file.
+    ///
+    /// # Errors
+    ///
+    /// [`NetworkCode::StateUnreadable`].
+    pub fn trace_of_witness(&self) -> Result<Option<PathBuf>, NetworkError> {
+        for name in [Part::Witness.as_str(), EVIDENCE_DIRECTORY] {
+            let directory = self.directory.join(name);
+            let mut entries =
+                fs::read_dir(&directory).map_err(|error| unreadable(&directory, error))?;
+            if let Some(entry) = entries.next() {
+                let entry = entry.map_err(|error| unreadable(&directory, error))?;
+                return Ok(Some(entry.path()));
+            }
+        }
+        Ok(None)
     }
 
     /// Writes what has to be stored, and returns when the disk has it.
@@ -387,14 +413,24 @@ mod tests {
             epoch,
             notarized_height: 3,
             halted: false,
+            silent: false,
         }
+    }
+
+    /// Everything of the witness.
+    fn witness(store: &Store) -> Saved {
+        let mut saved = store.load(Part::Witness).expect("read");
+        saved.votes = store.load_votes().expect("read").unwrap_or_default();
+        saved
     }
 
     #[test]
     fn what_a_witness_saved_comes_back() {
         let scratch = Scratch::new("names-store");
         let store = Store::open(scratch.path(), &genesis()).expect("opened");
-        assert_eq!(store.load(Part::Witness), Ok(Saved::default()));
+        assert_eq!(witness(&store), Saved::default());
+        assert_eq!(store.load_votes(), Ok(None));
+        assert_eq!(store.trace_of_witness(), Ok(None));
         let mut saved = Saved::default();
         for stored in [
             Stored::Votes(votes(4)),
@@ -407,14 +443,15 @@ mod tests {
             store.keep(Part::Witness, &stored).expect("kept");
             saved.store(stored);
             let again = Store::open(scratch.path(), &genesis()).expect("opened");
-            assert_eq!(again.load(Part::Witness), Ok(saved.clone()));
+            assert_eq!(witness(&again), saved);
+            assert!(again.trace_of_witness().expect("read").is_some());
         }
         // The follower has files of its own.
         assert_eq!(store.load(Part::Follower), Ok(Saved::default()));
         store
             .rewrite(Part::Witness, &[block(1)], &[])
             .expect("written");
-        let read = store.load(Part::Witness).expect("read");
+        let read = witness(&store);
         assert_eq!(read.finals, vec![block(1)]);
         assert_eq!(read.open, Vec::new());
         assert_eq!(read.votes, votes(5));
@@ -483,7 +520,7 @@ mod tests {
         ] {
             store.keep(Part::Witness, &stored).expect("kept");
         }
-        for file in [FINALS_FILE, OPEN_FILE, VOTES_FILE] {
+        for file in [FINALS_FILE, OPEN_FILE] {
             let path = store.path(Part::Witness, file);
             let good = fs::read(&path).expect("read");
             for bad in [&b"nonsense\n"[..], &b"{}\n"[..], &b"\xff\xfe\n"[..]] {
@@ -494,10 +531,17 @@ mod tests {
             fs::write(&path, good).expect("written");
         }
         assert!(store.load(Part::Witness).is_ok());
-        // Blocks and no votes: a witness would forget what it has signed.
-        fs::remove_file(store.path(Part::Witness, VOTES_FILE)).expect("removed");
-        let error = store.load(Part::Witness).expect_err("incomplete");
+        // The votes on their own, because without them the blocks are still
+        // good.
+        assert_eq!(store.load_votes(), Ok(Some(votes(2))));
+        let path = store.path(Part::Witness, VOTES_FILE);
+        fs::write(&path, "nonsense\n").expect("written");
+        let error = store.load_votes().expect_err("damaged");
         assert_eq!(error.code, NetworkCode::StateUnreadable);
+        fs::remove_file(&path).expect("removed");
+        assert_eq!(store.load_votes(), Ok(None));
+        let blocks = store.load(Part::Witness).expect("read");
+        assert_eq!(blocks.finals, vec![block(1)]);
     }
 
     #[test]

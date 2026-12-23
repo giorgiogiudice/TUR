@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0
 
-//! The command line: `run` is the daemon, everything else asks a running one.
+//! The command line: `run` is the daemon, and `names witness-init` prepares a
+//! witness while no daemon runs. Everything else asks a running one.
 //!
 //! The exit code is 0 if it was done, 1 if it was not, and 2 for a command
 //! line that cannot be understood.
@@ -23,7 +24,7 @@ use tur_network::{ContentId, NetworkCode};
 use crate::cli_names;
 pub use crate::cli_names::{
     ContactAddArgs, ContactCommand, ContactRemoveArgs, HistoryArgs, NameArgs, NamesCommand,
-    NamesStateCommand, OffersArgs, StateExportArgs, SubmitArgs, WaitArgs,
+    NamesStateCommand, OffersArgs, StateExportArgs, SubmitArgs, WaitArgs, WitnessInitArgs,
 };
 use crate::client::Client;
 use crate::config::{Config, DEFAULT_MAX_STALE, NamesConfig, default_control, default_state_dir};
@@ -45,7 +46,7 @@ pub(crate) const POLL: Duration = Duration::from_millis(300);
     name = "tur-networkd",
     version,
     about = "TUR Network: connects this computer with the nodes it trusts. \"run\" is the daemon; \
-             the other commands ask a daemon that is running."
+             the other commands ask a daemon that is running, except \"names witness-init\"."
 )]
 pub struct Cli {
     /// What to do.
@@ -193,7 +194,8 @@ pub struct RunArgs {
     #[arg(long, value_name = "GENESIS_FILE")]
     pub names_ledger: Option<PathBuf>,
     /// Be a witness of the ledger, and let every node connect for that. This
-    /// node has to be in the genesis document
+    /// node has to be in the genesis document. Without a record of its votes it
+    /// is silent at first; see "names witness-init"
     #[arg(long, requires = "names_ledger")]
     pub names_witness: bool,
     /// The address of a witness, NODE@ADDRESS, to add to those that are saved.
@@ -503,6 +505,13 @@ where
 }
 
 fn execute(cli: Cli) -> Result<(), Failure> {
+    // Needs no socket, so it does not matter whether there is a place for one.
+    if let Command::Names {
+        command: NamesCommand::WitnessInit(arguments),
+    } = cli.command
+    {
+        return cli_names::witness_init(arguments, &mut std::io::stdout().lock());
+    }
     let control = cli
         .control
         .or_else(|| default_control(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))
@@ -520,18 +529,22 @@ fn execute(cli: Cli) -> Result<(), Failure> {
     ask(cli.command, &control, &mut client, &mut stdout)
 }
 
-fn run_daemon(arguments: RunArgs, control: PathBuf) -> Result<(), Failure> {
+/// The state directory that was given, or the usual one.
+pub(crate) fn state_directory(given: Option<PathBuf>) -> Result<PathBuf, Failure> {
     let state_home = std::env::var_os("XDG_STATE_HOME");
     let home = std::env::var_os("HOME");
-    let state_dir = arguments
-        .state_dir
+    given
         .or_else(|| default_state_dir(state_home.as_deref(), home.as_deref()))
         .ok_or_else(|| {
             Failure::new(
                 ShellCode::Internal,
                 "there is no state directory; use --state-dir",
             )
-        })?;
+        })
+}
+
+fn run_daemon(arguments: RunArgs, control: PathBuf) -> Result<(), Failure> {
+    let state_dir = state_directory(arguments.state_dir)?;
     let mut config = Config::new(state_dir, control);
     config.bind = arguments.bind;
     config.gateway = arguments.gateway;
@@ -1349,6 +1362,39 @@ mod tests {
     }
 
     #[test]
+    fn whoever_makes_a_witness_is_told_what_they_say_by_it() {
+        let cli = Cli::try_parse_from([
+            "tur-networkd",
+            "names",
+            "witness-init",
+            "--names-ledger",
+            "/g.json",
+            "--state-dir",
+            "/s",
+        ])
+        .expect("understood");
+        let Command::Names {
+            command: NamesCommand::WitnessInit(arguments),
+        } = cli.command
+        else {
+            panic!("another command");
+        };
+        assert_eq!(arguments.names_ledger, PathBuf::from("/g.json"));
+        assert_eq!(arguments.state_dir, Some(PathBuf::from("/s")));
+        assert!(!arguments.allow_root);
+
+        let help = Cli::try_parse_from(["tur-networkd", "names", "witness-init", "--help"])
+            .expect_err("no command")
+            .to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help.contains("this node has never voted on this ledger"),
+            "{help}"
+        );
+        assert!(help.contains("can vote twice"), "{help}");
+    }
+
+    #[test]
     fn wrong_command_lines_are_refused() {
         for arguments in [
             vec!["tur-networkd"],
@@ -1363,6 +1409,7 @@ mod tests {
             vec!["tur-networkd", "run", "--names-contact", "x"],
             vec!["tur-networkd", "run", "--names-max-stale", "5"],
             vec!["tur-networkd", "names", "contact"],
+            vec!["tur-networkd", "names", "witness-init"],
             vec!["tur-networkd", "names", "state", "export"],
             vec!["tur-networkd", "names", "resolve"],
             vec!["tur-networkd", "site", "publish", "/a"],

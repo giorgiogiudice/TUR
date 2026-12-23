@@ -55,7 +55,7 @@ use crate::address;
 use crate::control;
 use crate::control_names::{
     ContactList, Decision, LastHead, NamesStatus, SavedState, Submission, TrackedList, WitnessRole,
-    WitnessState,
+    WitnessState, silence,
 };
 use crate::control_server::Reply;
 use crate::errors::{Failure, ShellCode};
@@ -162,6 +162,8 @@ pub(super) struct Actor {
     witness: Option<Witness>,
     /// The daemon was started as a witness, also if that has stopped since.
     was_witness: bool,
+    /// The log says that the witness is silent.
+    said_silent: bool,
     max_stale_ms: u64,
     events: mpsc::Sender<LinkEvent>,
     logger: Logger,
@@ -214,6 +216,7 @@ impl Actor {
             contacts: parts.contacts,
             follower: parts.follower,
             was_witness: parts.witness.is_some(),
+            said_silent: false,
             witness: parts.witness,
             max_stale_ms: parts.max_stale_ms,
             events: parts.events,
@@ -260,6 +263,7 @@ impl Actor {
         block_in_place(|| {
             // The first event tells the engines what time it is.
             self.step(Happened::Tick);
+            self.note_silence();
             for operation in submitted {
                 self.submit(operation);
             }
@@ -281,6 +285,7 @@ impl Actor {
     fn tick(&mut self) {
         while self.tasks.try_join_next().is_some() {}
         self.step(Happened::Tick);
+        self.note_silence();
         if self.blocks_unsaved {
             let chain = self.follower.chain();
             let blocks = chain.open_blocks();
@@ -291,6 +296,31 @@ impl Actor {
             self.save_submitted();
         }
         self.dial();
+    }
+
+    /// Writes to the log when the witness is silent, and when it is not any
+    /// more.
+    fn note_silence(&mut self) {
+        // One that stopped has said why, and does not vote now either.
+        let votes = match &self.witness {
+            Some(witness) if !witness.votes().halted => witness.votes(),
+            _ => return,
+        };
+        if votes.silent == self.said_silent {
+            return;
+        }
+        self.said_silent = votes.silent;
+        if votes.silent {
+            let fields = [
+                ("reason", Field::Text("no record of its votes")),
+                ("until_epoch", Field::Number(votes.epoch)),
+                ("epoch", Field::Number(self.genesis.epoch_at(now_ms()))),
+            ];
+            self.logger
+                .write(Level::Warning, "names_witness_silent", &fields);
+        } else {
+            self.logger.write(Level::Info, "names_witness_votes", &[]);
+        }
     }
 
     /// Hands something to the engines and carries out what they answer,
@@ -1007,10 +1037,18 @@ impl Actor {
             Some(_) if votes.halted => Some(halted().code.as_str().to_owned()),
             Some(_) => None,
         };
+        let silent = code.is_none() && votes.silent;
+        let waits_for = if self.genesis.epoch_at(now_ms()) > votes.epoch {
+            silence::STATEMENTS
+        } else {
+            silence::WINDOW
+        };
         WitnessRole {
             running: code.is_none(),
             code,
             last_epoch: votes.epoch,
+            silent_until: silent.then_some(votes.epoch),
+            silent_for: silent.then(|| waits_for.to_owned()),
             waiting: self
                 .witness
                 .as_ref()

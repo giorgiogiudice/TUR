@@ -212,12 +212,19 @@ pub struct LastHead {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WitnessRole {
-    /// It votes. If not, it could not write to the disk, or it is halted.
+    /// It takes part. If not, it could not write to the disk, or it is halted.
     pub running: bool,
     /// The code of the reason why it does not.
     pub code: Option<String>,
-    /// The last epoch it voted in, or in which it was started.
+    /// The last epoch it voted in, or in which it was started, or in which it
+    /// will not vote because it is silent.
     pub last_epoch: u64,
+    /// If it is silent, the epoch until which it is so in any case, that one
+    /// included. It takes part and does not vote, because it was started without
+    /// a record of its votes and may have voted before.
+    pub silent_until: Option<u64>,
+    /// What a silent witness waits for: one of [`silence`].
+    pub silent_for: Option<String>,
     /// How many operations wait for a block.
     pub waiting: u64,
     /// How many nodes that are not witnesses are connected.
@@ -229,6 +236,15 @@ pub struct WitnessRole {
     pub evidence_files: u64,
     /// The file with the proof for the latest epoch.
     pub newest_evidence: Option<String>,
+}
+
+/// What a silent witness waits for.
+pub mod silence {
+    /// That the epochs are over in which it may have voted before.
+    pub const WINDOW: &str = "window";
+    /// They are over. That enough other witnesses say how far they are, and
+    /// that it has all they have.
+    pub const STATEMENTS: &str = "statements";
 }
 
 /// A key in every form in which people see it.

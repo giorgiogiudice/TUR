@@ -55,7 +55,8 @@ pub struct NamesConfig {
     /// The file with the genesis document.
     pub ledger: PathBuf,
     /// Whether to be a witness. The key of this node has to be in the genesis
-    /// document.
+    /// document. Without a record of its votes it is silent at first, unless
+    /// [`crate::names::init_witness`] was used before its first start.
     pub witness: bool,
     /// Addresses of witnesses to add to those that are saved, in the form of
     /// [`crate::names::contacts::Contact`].

@@ -49,7 +49,7 @@ pub enum ShellCode {
     NamesLedgerUnusable,
     /// The daemon was to be a witness and its key is not one.
     NamesNotAWitness,
-    /// What a witness must not forget is damaged or missing.
+    /// The blocks a witness has stored are damaged.
     NamesStateDamaged,
     /// A text is not the address of a witness.
     NamesContactInvalid,
@@ -69,13 +69,15 @@ pub enum ShellCode {
     NamesVersionMissing,
     /// The witness could not write to the disk and stopped.
     NamesWitnessStopped,
+    /// There is something in the store of a witness of this ledger already.
+    NamesWitnessExists,
     /// Something that cannot happen did.
     Internal,
 }
 
 impl ShellCode {
     /// Every code, in the order of the declaration.
-    pub const ALL: [ShellCode; 26] = [
+    pub const ALL: [ShellCode; 27] = [
         ShellCode::AlreadyRunning,
         ShellCode::RunningAsRoot,
         ShellCode::IdentityMismatch,
@@ -101,6 +103,7 @@ impl ShellCode {
         ShellCode::NamesSiteMissing,
         ShellCode::NamesVersionMissing,
         ShellCode::NamesWitnessStopped,
+        ShellCode::NamesWitnessExists,
         ShellCode::Internal,
     ];
 
@@ -133,6 +136,7 @@ impl ShellCode {
             ShellCode::NamesSiteMissing => "TUR-NETWORK-NAMES-011",
             ShellCode::NamesVersionMissing => "TUR-NETWORK-NAMES-012",
             ShellCode::NamesWitnessStopped => "TUR-NETWORK-NAMES-013",
+            ShellCode::NamesWitnessExists => "TUR-NETWORK-NAMES-014",
         }
     }
 
@@ -190,13 +194,14 @@ impl ShellCode {
             }
             ShellCode::NamesNotAWitness => {
                 "This computer is not a witness of this ledger: its node is not in the \
-                 genesis document. Start it without --names-witness. Nothing was started."
+                 genesis document. It can follow the ledger without --names-witness. \
+                 Nothing was started or changed."
             }
             ShellCode::NamesStateDamaged => {
-                "What this witness has to remember is damaged, so it does not vote: it \
-                 could contradict itself. Nothing was started. Do not restore an old copy \
-                 and do not begin with an empty directory; start without --names-witness, \
-                 and tell whoever runs the ledger."
+                "What this witness has stored is damaged. Nothing was started. Never \
+                 restore an old copy. You can delete the directory \"witness\" of this \
+                 ledger and start again: the witness is then silent until it can vote \
+                 without contradicting itself. Do not use \"names witness-init\" for that."
             }
             ShellCode::NamesContactInvalid => {
                 "This is not the address of a witness. It has the form NODE@ADDRESS, such \
@@ -229,6 +234,11 @@ impl ShellCode {
                 "The witness on this computer could not save what it has to remember, so it \
                  stopped voting. Make sure that there is room on the disk and start the \
                  daemon again."
+            }
+            ShellCode::NamesWitnessExists => {
+                "This node was started as a witness of this ledger before, or was made ready \
+                 for it. Nothing was changed. Start it as it is: if something is missing, it \
+                 is silent until it can vote without contradicting itself."
             }
             ShellCode::Internal => "Something went wrong inside TUR Network. This is a bug.",
         }

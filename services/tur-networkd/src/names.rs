@@ -15,6 +15,10 @@
 //! **witness**, if its node is one in the genesis document. Then everybody may
 //! connect, within the limits in [`link`].
 //!
+//! A witness without a record of its votes is silent for a while, because
+//! nobody can know whether it has voted before. Only a person can know that it
+//! has not, and says so with [`init_witness`].
+//!
 //! # Apart from the core
 //!
 //! One task ([`actor`]) owns both engines and is the only one that hands them
@@ -38,21 +42,24 @@
 //! [`Follower`]: tur_names::Follower
 //! [`Witness`]: tur_names::Witness
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Duration, timeout};
 use tur_names::codes::NamesCode;
 use tur_names::op::Target;
-use tur_names::witness::Saved;
-use tur_names::{Follower, Genesis, Name, SignedOperation, Witness};
-use tur_network::{NetworkError, NodeSecret};
+use tur_names::witness::{Saved, Store as Origin, Stored, VoteRecord};
+use tur_names::{Follower, Genesis, LedgerId, Name, SignedOperation, Witness};
+use tur_network::{NetworkError, NodeId, NodeSecret};
 
 use crate::config::{Config, NamesConfig};
 use crate::control_names::{
     AddContact, AskHistory, AskOffers, AskOperation, AskState, NameOnly, RemoveContact, SubmitName,
 };
 use crate::control_server::Reply;
+use crate::core_glue;
 use crate::errors::{Failure, ShellCode};
 use crate::gateway::Browsable;
 use crate::log::{Field, Level, Logger, now_ms};
@@ -207,6 +214,63 @@ impl Names {
     }
 }
 
+/// What [`init_witness`] has made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WitnessMade {
+    /// The ledger.
+    pub ledger: LedgerId,
+    /// This node, which is a witness of it.
+    pub node: NodeId,
+    /// The state directory.
+    pub state_dir: PathBuf,
+}
+
+/// Makes this node ready to vote on a ledger **on which it has never voted**,
+/// from its first start on. The daemon must not run.
+///
+/// It writes an empty record of votes. That it never voted is what the person
+/// says who asks for this, and nothing here can check it. If it is not true,
+/// the witness can vote a second time in the same epoch. All that is checked is
+/// that no trace of a witness of this ledger is here.
+///
+/// # Errors
+///
+/// [`ShellCode::NamesLedgerUnusable`]; [`ShellCode::NamesNotAWitness`];
+/// [`ShellCode::AlreadyRunning`]; [`ShellCode::NamesWitnessExists`]; those of
+/// the core for the key and the state directory.
+pub fn init_witness(state_dir: &Path, ledger: &Path) -> Result<WitnessMade, Failure> {
+    // Before the lock, which would create a directory that is not there.
+    let node = core_glue::load_identity(state_dir)?.node.node_id();
+    let genesis = read_genesis(ledger)?;
+    if !genesis.is_witness(&node) {
+        return Err(ShellCode::NamesNotAWitness.into());
+    }
+    let _lock = core_glue::lock_state(state_dir)?;
+    let store = Store::open(state_dir, &genesis)?;
+    if let Some(trace) = store.trace_of_witness()? {
+        let failure = Failure::new(ShellCode::NamesWitnessExists, trace.display());
+        return Err(failure);
+    }
+    store.keep(Part::Witness, &Stored::Votes(VoteRecord::default()))?;
+    Ok(WitnessMade {
+        ledger: genesis.ledger(),
+        node,
+        state_dir: state_dir.to_path_buf(),
+    })
+}
+
+fn read_genesis(file: &Path) -> Result<Genesis, Failure> {
+    let unusable = |detail: String| {
+        Failure::new(
+            ShellCode::NamesLedgerUnusable,
+            format!("{}: {detail}", file.display()),
+        )
+    };
+    let text = std::fs::read_to_string(file).map_err(|error| unusable(error.to_string()))?;
+    Genesis::parse(&text).map_err(|error| unusable(error.to_string()))
+}
+
 /// Reads the genesis document and everything that was saved. Returns the way
 /// to the actor, and the actor's work, which has to be spawned.
 ///
@@ -228,16 +292,7 @@ pub fn start(
     blobs: Blobs,
     logger: Logger,
 ) -> Result<(Names, impl Future<Output = ()> + Send + 'static + use<>), Failure> {
-    let unusable = |detail: String| {
-        Failure::new(
-            ShellCode::NamesLedgerUnusable,
-            format!("{}: {detail}", names.ledger.display()),
-        )
-    };
-    let text =
-        std::fs::read_to_string(&names.ledger).map_err(|error| unusable(error.to_string()))?;
-    let genesis = Genesis::parse(&text).map_err(|error| unusable(error.to_string()))?;
-    let genesis = Arc::new(genesis);
+    let genesis = Arc::new(read_genesis(&names.ledger)?);
     let me = secret.node_id();
     if names.witness && !genesis.is_witness(&me) {
         return Err(ShellCode::NamesNotAWitness.into());
@@ -252,7 +307,7 @@ pub fn start(
     }
     let follower = open_follower(&store, &genesis, logger)?;
     let witness = if names.witness {
-        Some(open_witness(&store, &genesis, secret)?)
+        Some(open_witness(&store, &genesis, secret, logger)?)
     } else {
         None
     };
@@ -363,26 +418,48 @@ fn open_follower(
     Ok(build(&Saved::default())?)
 }
 
-/// The witness with what it had, or a new one.
+/// The witness with what it had. If there is no record of its votes that can be
+/// read, it may have voted and nobody knows, so it is one with a new store and
+/// begins silent.
 ///
-/// It never votes in the epoch in which it is started. Before the restart it
-/// may have voted in it, and if what it wrote down about that was lost with a
-/// disk that did not keep its word, this is what still keeps it from voting
-/// twice.
+/// With a record, it never votes in the epoch in which it is started. Before
+/// the restart it may have voted in it, and if what it wrote down about that was
+/// lost with a disk that did not keep its word, this is what still keeps it from
+/// voting twice.
 fn open_witness(
     store: &Store,
     genesis: &Arc<Genesis>,
     secret: NodeSecret,
+    logger: Logger,
 ) -> Result<Witness, Failure> {
-    let damaged = |detail: String| Failure::new(ShellCode::NamesStateDamaged, detail);
+    let refused = |detail: String| Failure::new(ShellCode::NamesStateDamaged, detail);
     let mut saved = store
         .load(Part::Witness)
-        .map_err(|error| damaged(error.to_string()))?;
-    saved.votes.epoch = saved.votes.epoch.max(genesis.epoch_at(now_ms()));
-    let votes = tur_names::witness::Stored::Votes(saved.votes);
-    store.keep(Part::Witness, &votes)?;
-    let witness = Witness::new(secret, Arc::clone(genesis), &saved)
-        .map_err(|error| damaged(error.to_string()))?;
+        .map_err(|error| refused(error.to_string()))?;
+    let votes = store.load_votes().unwrap_or_else(|error| {
+        damaged(logger, "votes", &error);
+        None
+    });
+    let origin = match votes {
+        Some(votes) => {
+            saved.votes = votes;
+            saved.votes.epoch = votes.epoch.max(genesis.epoch_at(now_ms()));
+            store.keep(Part::Witness, &Stored::Votes(saved.votes))?;
+            Origin::Restored
+        }
+        // No record is written here. If the daemon ended before the witness
+        // has begun its silence, the record would look like one of a witness
+        // that knows what it did. The witness has it written with its first
+        // event.
+        None => Origin::New,
+    };
+    let witness = Witness::new(secret, Arc::clone(genesis), &saved, origin).map_err(|error| {
+        // Deleting the store, as the other code advises, would not help.
+        if error.code == NamesCode::LedgerHalted {
+            return Failure::from(error);
+        }
+        refused(error.to_string())
+    })?;
     let chain = witness.chain();
     if chain.finals().len() != saved.finals.len() {
         store.rewrite(Part::Witness, chain.finals(), &chain.open_blocks())?;
@@ -393,7 +470,8 @@ fn open_witness(
 #[cfg(test)]
 mod tests {
     use tur_names::block::GenesisBody;
-    use tur_names::witness::{Stored, VoteRecord};
+    use tur_names::witness::{Action, Event};
+    use tur_network::identity::{self, KEY_FILE};
 
     use super::*;
     use crate::testing::Scratch;
@@ -419,28 +497,127 @@ mod tests {
         Arc::new(Genesis::create(body).expect("a genesis document"))
     }
 
+    fn directory(scratch: &Scratch, genesis: &Genesis) -> PathBuf {
+        let names = scratch.path().join(store::NAMES_DIRECTORY);
+        names.join(genesis.ledger().to_string())
+    }
+
     #[test]
     fn a_witness_never_votes_in_the_epoch_it_starts_in() {
         let scratch = Scratch::new("names-witness");
         let genesis = genesis();
         let store = Store::open(scratch.path(), &genesis).expect("opened");
+        let logger = Logger::new(false);
+        store
+            .keep(Part::Witness, &Stored::Votes(VoteRecord::default()))
+            .expect("kept");
         let before = genesis.epoch_at(now_ms());
-        let witness = open_witness(&store, &genesis, secret(1)).expect("started");
+        let witness = open_witness(&store, &genesis, secret(1), logger).expect("started");
         assert!(witness.votes().epoch >= before);
-        let kept = store.load(Part::Witness).expect("read");
-        assert_eq!(kept.votes, witness.votes());
+        assert!(!witness.votes().silent);
+        assert_eq!(store.load_votes(), Ok(Some(witness.votes())));
 
         // A record that is further on is never set back.
         let later = VoteRecord {
             epoch: u64::MAX / 2,
             notarized_height: 7,
             halted: false,
+            silent: false,
         };
         store
             .keep(Part::Witness, &Stored::Votes(later))
             .expect("kept");
-        let witness = open_witness(&store, &genesis, secret(1)).expect("started");
+        let witness = open_witness(&store, &genesis, secret(1), logger).expect("started");
         assert_eq!(witness.votes(), later);
+    }
+
+    #[test]
+    fn a_witness_without_a_record_of_its_votes_is_silent() {
+        let scratch = Scratch::new("names-silent");
+        let genesis = genesis();
+        let store = Store::open(scratch.path(), &genesis).expect("opened");
+        let logger = Logger::new(false);
+        let open = || open_witness(&store, &genesis, secret(1), logger).expect("started");
+        assert!(open().votes().silent);
+        // Nothing is written before the witness has begun, so a start that ended
+        // too early looks like none.
+        assert_eq!(store.load_votes(), Ok(None));
+        assert!(open().votes().silent);
+        // Blocks do not say what it has voted for, and neither does a file that
+        // cannot be read.
+        store.rewrite(Part::Witness, &[], &[]).expect("written");
+        assert!(open().votes().silent);
+        let votes = directory(&scratch, &genesis)
+            .join("witness")
+            .join("votes.json");
+        std::fs::write(votes, "nonsense\n").expect("written");
+
+        let mut witness = open();
+        assert!(witness.votes().silent);
+        for action in witness.handle(Event::Tick, now_ms()) {
+            if let Action::Persist(stored) = action {
+                store.keep(Part::Witness, &stored).expect("kept");
+            }
+        }
+        // From now on the silence is in the record, and a restart does not end
+        // it.
+        let kept = store.load_votes().expect("read").expect("a record");
+        assert!(kept.silent && kept.epoch > genesis.epoch_at(now_ms()));
+        assert_eq!(open().votes(), kept);
+    }
+
+    #[test]
+    fn only_a_witness_without_any_trace_is_made() {
+        let scratch = Scratch::new("names-init");
+        let genesis = genesis();
+        let ledger = scratch.path().join("ledger.json");
+        std::fs::write(&ledger, genesis.text()).expect("written");
+        let key = scratch.path().join(KEY_FILE);
+        identity::write_new(&key, &secret(1)).expect("written");
+        let init = || init_witness(scratch.path(), &ledger);
+        let refused = |code: ShellCode| {
+            let failure = init().expect_err("refused");
+            assert_eq!(failure.code, code.as_str());
+        };
+
+        let lock = core_glue::lock_state(scratch.path()).expect("locked");
+        refused(ShellCode::AlreadyRunning);
+        drop(lock);
+        let made = init().expect("made");
+        assert_eq!(made.node, secret(1).node_id());
+        assert_eq!(made.ledger, genesis.ledger());
+        let open = || Store::open(scratch.path(), &genesis).expect("opened");
+        assert_eq!(open().load_votes(), Ok(Some(VoteRecord::default())));
+        let logger = Logger::new(false);
+        let witness = open_witness(&open(), &genesis, secret(1), logger).expect("started");
+        assert!(!witness.votes().silent);
+
+        let directory = directory(&scratch, &genesis);
+        let clear = || {
+            for part in ["witness", "evidence"] {
+                std::fs::remove_dir_all(directory.join(part)).expect("removed");
+            }
+            open();
+        };
+        for file in [
+            "witness/votes.json",
+            "witness/finals.jsonl",
+            "witness/open.json",
+            "evidence/1.json",
+        ] {
+            clear();
+            // Damaged or not makes no difference.
+            std::fs::write(directory.join(file), "x").expect("written");
+            refused(ShellCode::NamesWitnessExists);
+        }
+        clear();
+        init().expect("made");
+
+        clear();
+        std::fs::remove_file(&key).expect("removed");
+        identity::write_new(&key, &secret(3)).expect("written");
+        refused(ShellCode::NamesNotAWitness);
+        assert_eq!(open().trace_of_witness(), Ok(None));
     }
 
     #[test]
@@ -448,16 +625,13 @@ mod tests {
         let scratch = Scratch::new("names-damage");
         let genesis = genesis();
         let store = Store::open(scratch.path(), &genesis).expect("opened");
-        let directory = scratch
-            .path()
-            .join(store::NAMES_DIRECTORY)
-            .join(genesis.ledger().to_string());
+        let directory = directory(&scratch, &genesis);
         let logger = Logger::new(false);
         for part in ["witness", "follower"] {
             let file = directory.join(part).join("finals.jsonl");
             std::fs::write(file, "nonsense\n").expect("written");
         }
-        let Err(failure) = open_witness(&store, &genesis, secret(1)) else {
+        let Err(failure) = open_witness(&store, &genesis, secret(1), logger) else {
             panic!("a damaged store of a witness was opened");
         };
         assert_eq!(failure.code, ShellCode::NamesStateDamaged.as_str());
