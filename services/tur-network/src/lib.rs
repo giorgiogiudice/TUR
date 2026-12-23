@@ -17,6 +17,10 @@
 //! * [`envelope`]: the one signed container for every signed statement.
 //! * [`record`]: address records, grants and revocations.
 //! * [`trust`]: the trust list.
+//! * [`pairing`]: invitations, tickets and the two sides of pairing.
+//! * [`wire`]: frames, protocol names and the opening exchange.
+//! * [`admission`]: who may open which protocol, and how often strangers may
+//!   try to pair.
 //! * [`files`]: how state files are read and written.
 //! * [`codes`]: the `TUR-NETWORK-*` error-code registry.
 //!
@@ -81,13 +85,16 @@ macro_rules! string_enum {
     };
 }
 
+pub mod admission;
 pub mod codes;
 pub mod encoding;
 pub mod envelope;
 pub mod files;
 pub mod identity;
+pub mod pairing;
 pub mod record;
 pub mod trust;
+pub mod wire;
 
 #[cfg(test)]
 mod testing;
