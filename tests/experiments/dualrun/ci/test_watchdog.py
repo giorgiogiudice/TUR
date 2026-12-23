@@ -295,5 +295,51 @@ class Medium(unittest.TestCase):
         self.assertIsNotNone(medium.same(self.FULL, accepted["iso_sha256"])[0])
 
 
+class Silence(unittest.TestCase):
+    """No agent is not a stall (report 5.26, gap 4): positive evidence, or "running, agent silent"."""
+
+    SAME = {"0": [{"pc": "fffff80000001000", "hlt": 1}] * 2,
+            "1": [{"pc": "fffff80000002000", "hlt": 0}, {"pc": "fffff80000002010", "hlt": 0}]}
+
+    @staticmethod
+    def looks(*screens, text="", every=30):
+        return [{"t": n * every, "screen": s, "text": text} for n, s in enumerate(screens)]
+
+    def state(self, *args, **kwargs):
+        return watchdog.judge_silence(*args, **kwargs)["state"]
+
+    def test_run_51222898415(self):
+        # state-after-fast-b: the hashes, times and register positions of its evidence.
+        looks = [{"t": t, "screen": s, "text": "ae ies"} for t, s in (
+            (86.1, "ca77e194"), (109.8, "ca77e194"), (142.5, "4f608ad8"), (178.0, "942e0b66"), (210.8, "942e0b66"),
+            (246.2, "c16a5927"), (248.9, "c16a5927"))]
+        cpus = {"0": [{"pc": "fffff80788168cae", "hlt": 0}, {"pc": "fffff807884a950f", "hlt": 1}],
+                "1": [{"pc": "fffff807884a950f", "hlt": 1}] * 2}
+        said = watchdog.judge_silence(looks, cpus)
+        self.assertEqual(said["state"], watchdog.SILENT)
+        self.assertEqual((said["evidence"]["screen_unchanged"], said["evidence"]["processors_moved"]), (False, True))
+        self.assertEqual(self.state(looks, self.SAME), watchdog.SILENT)          # the clock went on: no stall
+
+    def test_a_stall_needs_the_screen_and_one_thing_more(self):
+        frozen = self.looks(*["a"] * 7)
+        self.assertEqual(self.state(frozen, self.SAME), watchdog.STALLED)
+        self.assertEqual(self.state(frozen), watchdog.SILENT)                    # no processor was read
+        self.assertEqual(self.state(frozen, {"0": [{"pc": "10", "hlt": 0}]}), watchdog.SILENT)
+        self.assertEqual(self.state(frozen, {"0": [{"pc": "1000", "hlt": 0}, {"pc": "9000", "hlt": 0}]}), watchdog.SILENT)
+        for text in ('BdsDxe: starting Boot00D0 "Fedora" from HD(1,GPT', "Windows Resume Loader"):
+            self.assertEqual(self.state(self.looks(*["a"] * 7, text=text)), watchdog.STALLED, text)
+        self.assertEqual(self.state(self.looks("b", *["a"] * 3), self.SAME), watchdog.SILENT)     # 60 s are too few
+        self.assertEqual(self.state(self.looks(*["a"] * 6, None), self.SAME), watchdog.SILENT)    # a look that failed
+        self.assertEqual(self.state([], self.SAME), watchdog.SILENT)
+        self.assertEqual(self.state(frozen, self.SAME, alive=False), watchdog.ENDED)
+
+    def test_the_firmwares_line_must_be_on_the_screen_that_stayed(self):
+        looks = self.looks("fw", *["desk"] * 6)
+        looks[0]["text"] = 'BdsDxe: loading Boot0003 "Windows Boot Manager"'
+        self.assertIsNone(watchdog.judge_silence(looks)["evidence"]["boot_screen"])
+        self.assertEqual(watchdog.judge_silence([dict(looks[1], text="9:41 PM"), *looks[2:-1], dict(looks[-1], text="9:44")])
+                         ["evidence"]["clock_read"], ["9:41", "9:44"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

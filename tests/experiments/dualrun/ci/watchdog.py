@@ -272,6 +272,70 @@ def allocated(paths: list) -> int | None:
     return total
 
 
+# -- no agent: a stalled start, or a running Windows whose agent is silent? (report 5.26, gap 4) --------------
+
+STALLED = "stalled"
+SILENT = "running, agent silent"
+ENDED = "QEMU ended"
+STALL_WINDOW_S = 90          # the screen must have been the same for this long: a clock on it would have moved
+SAME_PLACE_BYTES = 256       # two program counters this close are the same loop
+_CLOCK = re.compile(r"\b([01]?\d|2[0-3]):[0-5]\d\b")
+_FIRMWARE_SCREEN = re.compile(r"bdsdxe|tianocore|start boot option", re.I)
+
+
+def processors_moved(vcpus: dict | None) -> bool | None:
+    """From the two register samples of ci/stallcpu.py: did any virtual processor change place, or go between
+    halted and running? None when no processor has two readings. A loop of a few instructions is no movement."""
+    known = False
+    for positions in (vcpus or {}).values():
+        if len(positions) < 2:
+            continue
+        first, last = positions[0], positions[-1]
+        try:
+            distance = abs(int(first["pc"], 16) - int(last["pc"], 16))
+        except (KeyError, TypeError, ValueError):
+            continue
+        known = True
+        if distance > SAME_PLACE_BYTES or first.get("hlt") != last.get("hlt"):
+            return True
+    return False if known else None
+
+
+def judge_silence(screens: list[dict], vcpus: dict | None = None, alive: bool = True) -> dict:
+    """What a start without an answer from TUR's agent is: {"state", "evidence"}.
+
+    `screens`: every look at the screen, {"t", "screen" (pixel hash), "text"}. A stall needs positive evidence: the
+    screen unchanged over the last STALL_WINDOW_S, AND the processors in the same places in both samples, or the
+    screen still the firmware's or a boot or recovery screen. Anything less is a running Windows whose agent is
+    silent (run 51222898415: its desktop's clock went on for four minutes while the agent said nothing); what was
+    missing is in the evidence."""
+    if not alive:
+        return {"state": ENDED, "evidence": {}}
+    seen = sorted((s for s in screens if isinstance(s.get("t"), (int, float))), key=lambda s: s["t"])
+    window = _window(seen, STALL_WINDOW_S) if seen else None
+    unchanged = None
+    if window and len(window) > 1 and all(s.get("screen") for s in window):
+        unchanged = len({s["screen"][:16] for s in window}) == 1
+    # The firmware's lines may have been read on an earlier look at the very same picture.
+    texts = [str(s.get("text") or "") for s in seen if s.get("screen") and s["screen"][:16] == str(
+        seen[-1].get("screen") or "")[:16]] if seen else []
+    texts = texts or [str(seen[-1].get("text") or "")] if seen else []
+    boot_screen = next((name for name in map(classify, texts) if name in (
+        "firmware-no-boot", "stop-error", "resume-failed", "recovery")), None) or (
+        "firmware" if any(firmware_lines(t) or _FIRMWARE_SCREEN.search(t) for t in texts) else None)
+    clocks = []
+    for s in seen:
+        found = _CLOCK.search(str(s.get("text") or ""))
+        if found and (not clocks or clocks[-1] != found.group(0)):
+            clocks.append(found.group(0))
+    moved = processors_moved(vcpus)
+    evidence = {"screen_unchanged": unchanged, "window_s": round(seen[-1]["t"] - window[0]["t"], 1) if window else None,
+                "looks": len(seen), "processors_moved": moved, "boot_screen": boot_screen,
+                "clock_read": clocks[-6:] or None}
+    stalled = unchanged is True and (moved is False or boot_screen is not None)
+    return {"state": STALLED if stalled else SILENT, "evidence": evidence}
+
+
 class EarlyScreens:
     """The first EARLY_FOR_S seconds of a start, seen every EARLY_EVERY_S seconds: the screen's hash, the
     text read from it and whether that text is a repair or recovery screen (REPAIR_SCREENS), appended to
