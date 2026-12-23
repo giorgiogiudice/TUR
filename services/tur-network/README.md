@@ -11,6 +11,11 @@ and writing its state files, site packages and stored
 blobs: time, random bytes and everything that happens on the network are passed
 in. `src/node.rs` is the place to begin.
 
+**Proven by** `exp-network` run 51228353618 at commit 7007a04: 214 tests, 43 of
+them with whole nodes on a simulated network, Clippy clean. That run was red for
+formatting only, which commit ede4121 repaired; the core's own checks have not been
+run again since. The daemon's run 51234066928 compiled this state.
+
 ## What is implemented
 
 - The identity of a node (Ed25519), and signed statements.

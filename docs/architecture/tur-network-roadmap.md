@@ -1,18 +1,20 @@
 <!-- SPDX-License-Identifier: LicenseRef-TUR-Noncommercial-1.0.0 -->
 # TUR Network: roadmap
 
-**Status, 23 December 2026:** a plan. Step 0 is written. Step 1 is
-implemented and tested on a simulated network (run 51214114849, commit
-`2b914c3`; code at `57fd819` of `feat/tur-network`). Everything after it is
-being written or not started. No dates are given, and none should be read
-into the order.
+**Status, 23 December 2026:** steps 0, 1 and 4 are done at the levels CI can
+reach; step 3 is done except for a unit that starts the daemon; step 2 is done for
+three of its four weaknesses; of step 5 the gateway exists. Everything ran on
+single CI runners. Nothing has run between two real computers. Code: `f56ae4f` of
+`feat/tur-networkd`. Everything after that is a plan, in the order of section 7.
+No dates are given, and none should be read into the order.
 
 - Design: [tur-network.md](tur-network.md)
 - Proposed decision: [ADR-0030](../adr/0030-tur-network.md)
 - What exists in the project: [assessment](../reports/tur-network-assessment.md)
 - Evidence for the choices: [technology evaluation](../reports/tur-network-technology-evaluation.md)
 - What can go wrong: [threat model](tur-network-threat-model.md)
-- Hypotheses N1 to N6 and their kill criteria: [frontier.md](../frontier.md)
+- Hypotheses N1 to N7, their kill criteria and what came out: [frontier.md](../frontier.md)
+- Names, a separate proposal: [tur-names.md](tur-names.md)
 
 This is deliverable D of the owner's brief. It also holds the component
 dependency map that the brief's phase 0 asks for (section 2).
@@ -37,7 +39,7 @@ and a lower level is never described as a higher one.
 | Level | What ran | What it can show |
 |---|---|---|
 | E1 | Whole nodes in one process, on a simulated network, on one CI runner | That the rules of the protocol fit together |
-| E2 | Several processes on the loopback interface of one CI runner | That the protocol survives a real transport and real encryption |
+| E2 | Several daemons on the loopback interface of one CI runner. So far they shared one test process | That the protocol survives a real transport and real encryption |
 | E3 | Processes in network namespaces with simulated routers, on one CI runner | That the transport gets through the kinds of router that were simulated |
 | E4 | The owner's computers on different real networks | That it works on those networks, operated by one person |
 | E5 | Computers operated by different people | Independent operation. The brief's success criteria ask for this level |
@@ -63,20 +65,23 @@ nothing already measured.
 
 ```mermaid
 flowchart TB
-    S0["Step 0<br/>Assessment, evaluation,<br/>threat model, decision record"]
+    S0["Step 0<br/>Assessment, evaluation,<br/>threat model, decision record<br/>done"]
     S1["Step 1<br/>Protocol core<br/>implemented, simulated network"]
-    S2["Step 2<br/>Repair the four weaknesses"]
-    S3["Step 3<br/>Real transport, daemon,<br/>control socket"]
-    S4["Step 4<br/>Content, sites, hosting, audits"]
-    S5["Step 5<br/>In the system: unit, gateway,<br/>Settings page, tools for P@x"]
+    S2["Step 2<br/>Repair the four weaknesses<br/>three of four done"]
+    S3["Step 3<br/>Real transport, daemon,<br/>control socket<br/>done on one runner, no unit"]
+    S4["Step 4<br/>Content, sites, hosting, audits<br/>done on one runner"]
+    S5["Step 5<br/>In the system: unit,<br/>Settings page, tools for P@x<br/>the gateway is done"]
     S6["Step 6<br/>A person's identity, recovery,<br/>encrypted storage"]
     S7["Step 7<br/>Sync of shared data"]
     S8["Step 8<br/>Compute"]
     S9["Step 9<br/>AI: whole requests to a trusted peer"]
     S10["Step 10<br/>SDK and a complete application"]
     S11["Step 11<br/>Public participation<br/>not planned in ADR-0030"]
+    S12["Step 12<br/>Discovery on the local network"]
+    S13["Step 13<br/>Names over the daemon<br/>proposed in ADR-0031"]
 
     ADR{{"ADR-0030 accepted"}}
+    ADRN{{"ADR-0031 accepted,<br/>suffix and witnesses decided"}}
     OSB["An operating-system sandbox:<br/>seccomp, Landlock, cgroup limits<br/>does not exist in the project"]
     MACH["Real machines on real networks<br/>the project has none"]
 
@@ -97,6 +102,10 @@ flowchart TB
     S6 --> S10
     S7 --> S10
     S8 --> S10
+    S3 --> S12
+    S12 --> S5
+    S4 --> S13
+    ADRN --> S13
     S6 --> S11
     S8 --> S11
     MACH -. "needed for evidence E4 and E5" .-> S3
@@ -104,8 +113,9 @@ flowchart TB
     MACH -.-> S11
 ```
 
-Three things outside the steps decide the pace: the decision record, the
-operating-system sandbox, and machines.
+Three things outside the steps decide the pace: the decision records, the
+operating-system sandbox, and machines. **Machines are now the first of them:** what
+CI can show about steps 1 to 4 it has shown.
 
 ---
 
@@ -131,27 +141,27 @@ operating-system sandbox, and machines.
 |---|---|
 | **Objective** | Identity, pairing, trust, admission, messages and reconnection as a deterministic state machine with no sockets |
 | **Depends on** | Nothing in the project beyond `tur-core` |
-| **Tasks** | Done at `57fd819`: the modules of [tur-network.md](tur-network.md), section 4; the offline command line; the simulator. Open: a CI run of the tree as committed, because the first run ended red by design before the lockfile and formatting were committed |
+| **Tasks** | Done: the modules of [tur-network.md](tur-network.md), section 4; the offline command line; the simulator. Open: one run of the core's own checks that is green as committed. The last one (51228353618) wanted formatting only, and that patch is committed |
 | **Risks** | A simulation shows that rules fit together and nothing more. The crash that repeats a message is known and no test exercises it |
-| **Testing** | E1: 93 unit tests, 6 of the command line, 11 with whole nodes, 3 against the schema |
+| **Testing** | E1: 113 tests in the first run; 214 now, with everything of steps 2 and 4: 158 unit, 10 command line, 43 with whole nodes, 3 schema |
 | **Success** | Hypothesis N1: three nodes pair by ticket, exchange messages exactly once, and carry on after one leaves and returns. Recorded as "supported on a simulated network only" |
 | **Kill or pivot** | N1: "A message lost or delivered twice, or a node that nobody admitted being served". It was entered after the run, so it describes; it did not predict |
 | **Complexity** | medium: one component, no new dependency, but a protocol of our own |
-| **State** | Implemented and tested at E1 (run 51214114849, commit `2b914c3`) |
+| **State** | **Done at E1** (runs 51214114849 at `2b914c3`, 51228353618 at `7007a04`) |
 
 ### Step 2. Repair the four weaknesses
 
 | | |
 |---|---|
 | **Objective** | Close what the threat model found in the committed core before it is used between computers |
-| **Depends on** | Step 1; the owner's answer to questions 4 and 10 of the design |
-| **Tasks** | W1: an own-node pairing gives nothing until the person has confirmed the six digits on the inviting node; later, a commitment so that the digits cannot be matched by trying keys. W2: send the existing signed revocation to the person's own nodes, and honour one received from an own node. W3: a rate limit for trusted peers, for each peer and in total. W4: waiting messages encrypted on disk, once a key can be kept where other programs cannot read it. Also: a test that crashes a node between handing over a message and recording it |
+| **Depends on** | Step 1 |
+| **Tasks** | W1: pairing gives nothing until the inviter's person has compared six digits and confirmed, for every role: **done**. A commitment, so that the digits cannot be matched by trying keys: open. W2: signed revocations go to the person's own nodes, wait for those that are away, and are honoured only from an own node: **done**. W3: budgets for trusted peers: **done**, for each peer; there is no budget for all together. W4: waiting messages encrypted on disk, once a key can be kept where other programs cannot read it: **open**. A test that crashes a node between handing over a message and recording it: open |
 | **Risks** | W1 changes the pairing protocol, so `tur/pair/1` may become `tur/pair/2`. Nothing is released, so no node depends on the old one. W2 without a person's signed list of nodes trusts any own node to revoke, which is the right rule only while own nodes are few |
-| **Testing** | E1: new tests on the simulated network for each: a stolen ticket for an own node receives no address record before confirmation; a revocation on one node closes the peer on the others; a flooding trusted peer is slowed and others are not |
+| **Testing** | E1: seven tests of pairing, five of revocation, four of budgets. E2: `a_person_decides_who_is_trusted`, `a_revocation_reaches_the_persons_other_computer`. E3: a confirmed and a rejected pairing |
 | **Success** | The four rows of the threat model's section 4 that describe W1 to W4 can be rewritten without the fault |
 | **Kill or pivot** | If confirmation before trust cannot be done without a second trip between the people, keep the present form for `peer` pairings and require it for `own-node` only |
 | **Complexity** | W1 medium: a protocol change with a new state. W2 small: the format exists. W3 small: the limiter exists. W4 medium: it waits for key storage |
-| **State** | Not started |
+| **State** | **Three of four done** (runs 51228353618, 51234066928, 51234890429). A message `waiting` was added to `tur/pair/1`; nothing is released, so the number stayed. What the code taught: a stolen own node can revoke the others first, and only step 6 can prevent that |
 
 ### Step 3. A real transport, the daemon and the control socket
 
@@ -159,13 +169,13 @@ operating-system sandbox, and machines.
 |---|---|
 | **Objective** | The same behaviour as step 1 over real, encrypted, authenticated connections; a first interface for programs |
 | **Depends on** | Steps 1 and 2 (W1 and W2 before any use between real computers) |
-| **Tasks** | `tur-networkd` around the core with iroh 1.7.0, minimal features, nothing from its maker's servers. The control socket with JSON lines. A user unit that exists only when switched on. A relay of our own for tests. Every crate and licence of the tree stated in the pull request, as Cargo reports them in CI. A watch on the transport's advisories, by hand. Limits on connections and streams in the shell, which the core's contract leaves to it |
-| **Risks** | The first asynchronous runtime and about 228 crates on a person's computer. The transport's maker is one company without an audit. A feature that contacts the maker's servers by default would break ADR-0030, decision 1. The seam between core and shell: a wrong identity reported once makes every check worthless. The daemon runs with all the person's rights |
-| **Testing** | E2 (N2): three daemons on loopback, every contact recorded. E3 (N3): network namespaces with routers that keep port numbers and routers that randomise them, a relay of our own, three runs. No E4 or E5 without machines |
+| **Tasks** | Done: `tur-networkd` around the core with iroh 1.7.0, minimal features, nothing from its maker's servers; the control socket with JSON lines and a command line for it; a relay of our own for tests; limits on connections and streams; the crates and licences of the tree as Cargo reports them (242 packages, all accepted by the project's list). Open: a user unit that exists only when switched on (moved to step 5); a watch on the transport's advisories; settings that can change while the daemon runs; downloads that go on after a restart |
+| **Risks** | The first asynchronous runtime and 242 packages on a person's computer. The transport's maker is one company without an audit. The seam between core and shell: a wrong identity reported once makes every check worthless. The daemon runs with all the person's rights and does one thing at a time. If both nodes of a pair move at once and share no relay, they do not find each other |
+| **Testing** | E2 (N2): seven scenarios with whole daemons in one process, and one with a relay. E3 (N3): three runs with four routers and a relay of our own. No E4 or E5 without machines |
 | **Success** | N2: three daemons do what N1 does "over real QUIC connections, each side authenticated by its node key, with no relay and no discovery service". N3: a direct path through port-keeping routers, relay fallback through randomising ones, a direct connection that survives the relay stopping, reconnection after a restart without anybody doing anything |
 | **Kill or pivot** | N2: "It needs any server outside the three processes". N3: "No direct path in the port-preserving case in 3 of 3 runs: the choice of transport is reopened. Any contact with a server the test did not start makes the result void". Also the five conditions of the evaluation's section 3.2. The pivot is quinn alone with our own relay, for local networks and relayed connections |
 | **Complexity** | large: the project's first daemon, first asynchronous code on a person's computer, first network test with more than one process |
-| **State** | Being written. Nothing committed at `57fd819` |
+| **State** | **Done at E2 and E3.** N2 held in a narrower form than written; N3 held; neither kill criterion was met ([outcomes](../frontier.md#what-came-out-23-december-2026)). The transport stays |
 
 ### Step 4. Content, sites, hosting and audits
 
@@ -173,27 +183,27 @@ operating-system sandbox, and machines.
 |---|---|
 | **Objective** | A site published on one node is held by others and can be fetched and checked from its identifier alone |
 | **Depends on** | Step 1 for the formats; step 3 to move real bytes |
-| **Tasks** | Chunks and manifests with SHA-256 and an algorithm byte. Site keys and the chain of numbered, signed records. A store on disk with pinning and collection. Fetching from several holders with every chunk checked. Hosting off until switched on, with a quota in code. Audits, and the count of copies by failure domain. The portable site package. The abilities `blob-fetch` and `blob-store` put to use |
-| **Risks** | Until step 6 a host can read what it holds: private data belongs on own nodes only. An audit cannot show that hosts are independent or that content will be there tomorrow. Parsers for content from other nodes are new attack surface and need fuzzing. Equivocation is noticed only by a node that sees both records |
-| **Testing** | E1 for formats, chains and the counting rule under injected faults (N5). E2 and E3 for one publisher, three hosts and one reader with the publisher stopped (N4) |
+| **Tasks** | Done: everything listed here before, that is, chunks and manifests with SHA-256 and an algorithm byte; site keys and the chain of numbered, signed records; a store with pinning and collection; fetching from several holders with every chunk checked; hosting off until switched on, with quotas; audits, and the number of hosts that answered by failure domain; the portable package; withdrawal. Open: fuzzing the parsers |
+| **Risks** | Until step 6 a host can read what it holds: private data belongs on own nodes only. An audit cannot show that hosts are independent or that content will be there tomorrow. Parsers for content from other nodes are new attack surface and are not fuzzed. A stolen site key is final. That there is no newer version rests on a host's word |
+| **Testing** | E1: fifteen scenarios with whole nodes, faults included (N5). E2: nine with daemons, among them one publisher, three hosts and one reader with the publisher stopped (N4). E3: one site fetched directly and through a relay, once |
 | **Success** | N4: fetched and verified "from its identifier alone, by a node that never met the publisher, after the publisher has left". N5: the number of copies shown "is never higher than the number of hosts that passed an audit within the freshness window, with hosts in one failure domain counted once" |
 | **Kill or pivot** | N4: "Any step has to trust a host's word instead of a signature or a hash". N5: "One counter-example". Pivot for the hash: files above 1 GiB, or audits so frequent that a whole chunk for each answer is noticed, bring the second algorithm forward (evaluation, section 0.3) |
 | **Complexity** | large: four new formats, a store, and the first quota in the pillar |
-| **State** | Being written. Nothing committed at `57fd819` |
+| **State** | **Done at E1 and E2, in part at E3.** N4 and N5 held on one runner. No counter-example is not a proof |
 
 ### Step 5. In the system
 
 | | |
 |---|---|
 | **Objective** | A person can switch it on, pair, and open a site in a browser, on an installed TUR |
-| **Depends on** | ADR-0030 accepted; steps 3 and 4; the desktop programs being in the image at all, which they are not today |
-| **Tasks** | The component in the image (`image/programs.tsv`, the container ignore file, the `COPY`). The user unit, not enabled. The loopback gateway at `http://<site id>.localhost:<port>/` with strict `Host` checking, static sites only. A Settings page, never called "Devices", with a permanent address (question 11). `org.tur.Network1` when the page needs it. Read-only tools for P@x, and its route to a per-user daemon (question 9). A check in the image tests that a fresh system contacts nothing |
+| **Depends on** | ADR-0030 accepted; steps 3 and 4 (done on one runner); the desktop programs being in the image at all, which they are not today |
+| **Tasks** | Done: the loopback gateway at `http://<site id>.localhost:<port>/` with exact `Host` checking, static sites only. Open: a user unit, not enabled; the components in the image (`image/programs.tsv`, the container ignore file, the `COPY`); a Settings page, never called "Devices", with a permanent address (question 11); who may read the gateway (question 10); a real browser in a test; `org.tur.Network1` when the page needs it; read-only tools for P@x, and its route to a per-user daemon (question 9); a check in the image tests that a fresh system contacts nothing |
 | **Risks** | The gateway is a web server on a person's computer: DNS rebinding and one site reading another are the classic faults, hence one origin for each site. A page that makes pairing look casual teaches people to admit anybody. The first network-facing TUR program in the image |
 | **Testing** | Unit and scenario tests for the gateway (a wrong `Host` header is refused). The image's own boot test, with a check that the unit is not running and no socket is open. Reference pictures for the page, as for the other Settings pages |
 | **Success** | On a booted image: participation off, nothing listening. Switched on by the person: pairing with a second instance and opening a site through the gateway |
 | **Kill or pivot** | A fresh image makes any contact, or listens on anything, with participation off: the component leaves the image until that is fixed. No trusted way to confirm exists and the page is the only guard: pairing stays in the command line as well |
 | **Complexity** | large: touches the image, the desktop and P@x for the first time, each under its own rules |
-| **State** | Not started. Blocked on the decision record |
+| **State** | **The gateway is done at E2 and E3**, with an HTTP client and no browser. The rest is not started and blocked on the decision record |
 
 ### Step 6. A person's identity, recovery, and encrypted storage
 
@@ -284,6 +294,34 @@ evaluation's part 2 D says what to expect.
 | **Complexity** | research |
 | **State** | Not planned in ADR-0030. Addendum milestone 8, the marketplace, is part of this question |
 
+### Step 12. Discovery on the local network
+
+| | |
+|---|---|
+| **Objective** | Two paired computers in one house find each other after both have moved, with no server and no new ticket |
+| **Depends on** | Step 3 |
+| **Tasks** | Announcements on the local network (mDNS) behind the setting `lan_discovery`, which exists and has no effect today. An announcement is a hint; the key has to match. What it tells strangers on the same network is written on the switch. For nodes that are not in one place: a rendezvous of one's own beside the relay, later |
+| **Risks** | Whoever is on the network learns that a node is there, and its permanent identifier. Another crate in the daemon |
+| **Testing** | E3: two nodes in one simulated house that both get new addresses. A forged announcement changes nothing. With the setting off, not one packet |
+| **Success** | The case that is known not to work today, both nodes moved and no common relay, works inside one network |
+| **Kill or pivot** | To be entered before measuring. If announcements cannot be made without telling every network the permanent identifier: only on networks the person has named |
+| **Complexity** | small to medium: a crate exists, the question is what it reveals |
+| **State** | Not started |
+
+### Step 13. Names over the daemon
+
+| | |
+|---|---|
+| **Objective** | A name that means the same for everybody who follows one ledger opens a site, and can be handed to somebody else |
+| **Depends on** | ADR-0031 accepted; the owner's decisions on the suffix, on squatting and on the witnesses ([tur-names.md](tur-names.md), section 11); a lawyer's view before a ledger that is not a test; N7 held; step 4 |
+| **Tasks** | First the core of the ledger alone, compiled and tested (N7). Then a protocol of its own in the daemon, so that a follower reaches a witness without being a paired peer; being a witness as a role that is off by default; the gateway resolving a name through the node's own verified copy. Then the change of the witness set, designed and simulated before any witness matters |
+| **Risks** | The first part of the pillar that serves strangers. Everything in the name section of the [threat model](tur-network-threat-model.md), 4.2. A name that looks like a real one of the DNS |
+| **Testing** | E1: the owner's demonstration and adversarial schedules. E2: four witness daemons and three followers |
+| **Success** | N7, then the same at E2. "Independently operated" is E5 and needs four operators |
+| **Kill or pivot** | N7: "Any counter-example in the safety test, or any step that needs trust in a single witness's word". Pivot, if no policy against squatting or no witnesses can be found: local names, and claims in the DNS that are checked again and again |
+| **Complexity** | large for the ledger. research for who the witnesses are and how they change |
+| **State** | First version of the core **written, not compiled** (branch `feat/tur-names`, commit `6d0fc94`). No transport, no gateway |
+
 ---
 
 ## 4. How this maps to the brief
@@ -293,20 +331,25 @@ evaluation's part 2 D says what to expect.
 | Phase | The brief asks for | Step | What is covered, and what is not |
 |---|---|---|---|
 | 0 | Assessment, target architecture, dependency map, technology comparison, threat model, roadmap, decisions; no rewrite | 0 | Covered by the six documents. Nothing in the existing project was changed |
-| 1 | Node identities, secure connections, discovery, node management, diagnostics, recovery, a minimal developer interface; three to ten computers; different networks | 1, 2, 3 | Identity, pairing, admission, messages and recovery: implemented at E1. Secure connections, discovery beyond exchanged addresses, the interface: being written. **The success criterion asks for three independently operated computers: E5, which the project cannot produce** |
-| 2 | Content addressing, chunking, verification, encrypted transfers, replication, retrieval, availability monitoring, sync | 4, and 6 for encryption at rest | Being written. Encrypted transfer comes with the transport of step 3. Sync is step 7 |
+| 1 | Node identities, secure connections, discovery, node management, diagnostics, recovery, a minimal developer interface; three to ten computers; different networks | 1, 2, 3 | Identity, pairing, admission, messages, recovery, encrypted connections, a control socket: done at E1 to E3. Discovery beyond exchanged addresses: step 12. Diagnostics: codes and events, no page. **The success criterion asks for three independently operated computers: E5, which the project cannot produce** |
+| 2 | Content addressing, chunking, verification, encrypted transfers, replication, retrieval, availability monitoring, sync | 4, and 6 for encryption at rest | Done at E1 and E2: chunking, verification, encrypted transfer, copies, retrieval, audits. Encryption at rest: step 6. Sync: step 7 |
 | 3 | A sync framework, offline operation, conflict resolution, an application on three computers | 7 | Designed |
 | 4 | Sandboxed deterministic WebAssembly on the processor; manifests, limits, scheduling, verification, permission | 8 | Designed. "Worker registration" and "scheduling" are among trusted peers, not a public pool |
-| 5 | SDK, application permissions, interfaces, documentation, examples | 10 | Designed. The control socket of step 3 is the first part |
+| 5 | SDK, application permissions, interfaces, documentation, examples | 10 | Designed. The control socket of step 3 exists and is the first part |
 | 6 | Local intelligence in node management; policy-driven scheduling; distributed inference experiments | 9, and P@x's tools in step 5 | Designed. P@x explains and diagnoses; it does not decide. Inference is a whole request to one peer |
 | 7 | Infrastructure for large scale | 11 | Not planned in ADR-0030 |
 
-### 4.2 The addendum's milestones
+### 4.2 The third brief: names
+
+The owner's third brief ("TUR domains") is mapped item by item in
+[tur-names.md](tur-names.md), section 10. It is step 13.
+
+### 4.3 The addendum's milestones
 
 | Milestone | The addendum asks for | Step | What is covered, and what is not |
 |---|---|---|---|
-| 1 | A static site published from a person's computer, fetched by another, with an authenticated identity and address | 4, and the gateway of step 5 | Being written. The other user is a paired peer, not anybody |
-| 2 | The site on three independent machines; publisher disconnected; still reachable | 4 | Being written; N4 at E2 and E3. "Independent machines" is E5 |
+| 1 | A static site published from a person's computer, fetched by another, with an authenticated identity and address | 4, and the gateway of step 5 | Done at E2, and E3 for the transfer. The other user is a paired peer, not anybody. No browser was used in a test |
+| 2 | The site on three independent machines; publisher disconnected; still reachable | 4 | Done at E1 and E2 with three hosts and the publisher gone (N4). "Independent machines" is E5 |
 | 3 | Encrypted personal files held by others; only authorised identities decrypt; rotation and recovery | 6 | Designed |
 | 4 | A sandboxed task run by another machine with a verifiable result | 8 | Designed. "Verifiable" means confirmed by replication, not proved |
 | 5 | A participant's GPU answers another's approved inference task | 9 | Designed, in the reduced form of a whole request inside a trusted group. No CI runner has a GPU |
@@ -339,8 +382,8 @@ What stays "not run" whatever CI does:
 
 What is needed from the owner, in the order it becomes useful:
 
-1. **A decision on ADR-0030**, and on questions 4 and 10 of the design,
-   before any daemon is used between real computers.
+1. **A decision on ADR-0030**, and on question 3 of the design: when the daemon
+   is used between real computers.
 2. **Three computers on three different networks** for step 3: for
    example a home connection, a second home or office connection, and a
    mobile connection, because mobile networks often share one address
@@ -348,7 +391,7 @@ What is needed from the owner, in the order it becomes useful:
 3. **One machine with a public address** to run a relay of our own, and
    the decision who operates it.
 4. **One computer operated by another person**, for the first E5 result
-   and for stage 2. Before that: the repairs of step 2, and a view on the
+   and for stage 2. Before that: an outside review, and a view on the
    legal questions for hosting another person's data.
 5. **A computer with a GPU** on the network, for step 9.
 6. **A way to record hand-run evidence.** A report under `docs/reports/`
@@ -356,8 +399,8 @@ What is needed from the owner, in the order it becomes useful:
    described by their owner, and the label "hand-run, operated by one
    person" or "operated by N people". Never mixed with CI results.
 
-Until item 2 exists, the honest summary of the whole pillar is: it works on
-simulated networks.
+Until item 2 exists, the honest summary of the whole pillar is: it works on one
+machine, over real connections and through simulated routers.
 
 ---
 
@@ -370,7 +413,8 @@ opened in a browser on any of them while the publishing computer is off.
 
 It needs steps 1 to 4 and, from step 5, the loopback gateway alone: no
 Settings page, no D-Bus, no P@x tools. Everything is done in the command
-line.
+line. **All of its parts exist since 23 December 2026, and each was tested on one
+runner. What is missing is three real computers.**
 
 Why this and not less:
 
@@ -393,8 +437,8 @@ Why this and not more:
 - **It is the addendum's milestones 1 and 2 and the brief's phases 1 and
   2**, in the form "one person's machines". What it does not meet is the
   word "independent" in their success criteria.
-- **It can be shown at E3 in CI and at E4 with three computers of the
-  owner**, which is the most the project can reach soon.
+- **It can be shown at E4 with three computers of the owner**, which is the most
+  the project can reach soon. At E2 and E3 its parts have been shown.
 
 What it is not: a way to publish to the public. Nobody who is not paired
 can fetch anything.
@@ -403,16 +447,28 @@ can fetch anything.
 
 ## 7. Order of work, and what stops it
 
-1. A CI run of the core as committed (step 1).
-2. The owner's decision on ADR-0030 and on questions 4 and 10.
-3. Step 2 for W1 and W2, and step 3 at E2 (N2). Stop and reconsider the
-   transport if N2's criterion is met.
-4. Step 3 at E3 (N3). Reopen the transport if N3's criterion is met.
-5. Step 4 at E1, E2 and E3 (N5, N4).
-6. The gateway. Then "my computers" at E3, and at E4 when the machines
-   exist.
-7. Only then: step 5 in full, step 6, and the rest in the order of the
-   dependency map.
+**Done on 23 December 2026:** the core (N1), three of the four repairs, the daemon
+at E2 and E3 (N2, N3), sites and copies (N4, N5), the gateway. No kill criterion was
+met. The order from here:
+
+1. **A green run of the core as committed** (step 1). Small, and it closes a gap in
+   the evidence.
+2. **The owner's decision on ADR-0030.** Everything below depends on it.
+3. **"My computers" on real machines** (E4): three computers of the owner on three
+   networks, a relay they run, and a report for each hand-run test. First because it
+   can still refute the choice of transport, which everything else stands on. If two
+   ordinary home networks do not connect directly or through that relay, the
+   transport is reopened, as for N3.
+4. **Encryption of what is stored, and a person's identity** (step 6). Before it,
+   nobody should keep another person's private data. The commitment in the pairing
+   digits goes with it, while nothing is released.
+5. **Discovery on the local network** (step 12). Step 3 of this list will show how
+   often it is missed.
+6. **Packaging** (step 5): the unit, the image, the page, a real browser in a test.
+7. **Names over the daemon** (step 13), if ADR-0031 is accepted. The ledger's core is
+   compiled and tested on its own before, which needs none of the above; nothing
+   above waits for it.
+8. Only then sync, compute, AI and the SDK, in the order of the dependency map.
 
 Across all steps, three things end the work or change its course whatever
 the step:

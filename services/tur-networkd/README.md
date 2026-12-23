@@ -11,9 +11,14 @@ The transport is [iroh](https://github.com/n0-computer/iroh) 1.7.0: QUIC
 connections that are dialled by Ed25519 key. The key is that of the node, so
 the identity iroh proves is the node identifier.
 
-Status: written without a compiler (ADR-0005); CI is the first to build it. The
-transport and messages have passed there. Sites, hosting, the confirmed pairing
-and the gateway are newer, and have not been built yet.
+Status: an experiment, not in the image. It is written without a compiler
+(ADR-0005) and built by CI only. **Proven by** `exp-network` run 51234066928 at
+commit f56ae4f: green as committed, 90 tests (73 unit, 7 with whole daemons on
+loopback, 1 with a relay, 9 with sites and the gateway). The simulated routers of
+`tests/nat`: runs 51225103517, 51227722689 and 51234890429; the last two held in
+full, the first failed one check because of a packet of the harness. All of it on
+single CI machines, never between two real computers, and the gateway never with a
+browser.
 
 ## What it never does
 
