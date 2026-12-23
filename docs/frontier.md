@@ -57,7 +57,7 @@ turns one computer's failure into everyone's fix.
 | N4 | **A site outlives its publisher.** A site published on one node and held by three hosts is fetched and verified from its identifier alone, by a node that never met the publisher, after the publisher has left. | One publisher, three hosts, one reader; the publisher is stopped before the reader starts. | Any step has to trust a host's word instead of a signature or a hash | **Held on one runner**: on the simulated network (run 51222103905, again 51228353618) and with five daemons on loopback in one process (runs 51232858259, 51234066928). In the daemons' test the reader was running before the publisher stopped; its fetch began after. [Outcome](#what-came-out-23-december-2026) |
 | N5 | **Verified, not requested.** The number of copies shown to a person is never higher than the number of hosts that passed an audit within the freshness window, with hosts in one failure domain counted once. | Injected faults: a host that deletes, a host that returns wrong bytes, two hosts that share a failure-domain label. | One counter-example | **No counter-example found** in the scenarios with injected faults, on the simulated network only (run 51228353618). The number is now called "answered", because an audit does not verify a copy. [Outcome](#what-came-out-23-december-2026) |
 | N6 | **Real homes.** How often do two nodes in real home networks reach each other directly? | Nodes in many real home and mobile networks; the share of pairs with a direct path, and of what is relayed. | To be written, with the number of networks, before the first measurement | Planned; the project has no machines for it yet |
-| N7 | **A name can change hands without an administrator.** On a ledger kept by four witnesses, of which one is faulty, a name is registered and transferred in two phases; the credentials of the old owner and of their administrators stop working; the content stays reachable; the new owner publishes a new version; and every follower reads the same history. Under any order of messages, no two honest witnesses ever hold conflicting blocks as final, and no follower ever reports an owner that was never final. | The owner's demonstration (section H of the third brief) with four witnesses, one of them faulty, and followers that are not witnesses. Then adversarial schedules from fixed seeds: messages late, lost and out of order, partitions, crashes and restarts, and one witness that contradicts itself, votes for everything, withholds or serves forgeries. All on a simulated network. | Any counter-example in the safety test, or any step that needs trust in a single witness's word | Open (`exp-network`). **Hypothesis, experiment and kill criterion written on 23 December 2026, before any run.** The code is written and has not been compiled; what it would not show is [below](#names-the-hypothesis-n7) |
+| N7 | **A name can change hands without an administrator.** On a ledger kept by four witnesses, of which one is faulty, a name is registered and transferred in two phases; the credentials of the old owner and of their administrators stop working; the content stays reachable; the new owner publishes a new version; and every follower reads the same history. Under any order of messages, no two honest witnesses ever hold conflicting blocks as final, and no follower ever reports an owner that was never final. | The owner's demonstration (section H of the third brief) with four witnesses, one of them faulty, and followers that are not witnesses. Then adversarial schedules from fixed seeds: messages late, lost and out of order, partitions, crashes and restarts, and one witness that contradicts itself, votes for everything, withholds or serves forgeries. All on a simulated network. | Any counter-example in the safety test, or any step that needs trust in a single witness's word | **Held in a narrow form** (`exp-network`). Hypothesis, experiment and kill criterion were written on 23 December 2026, before any run. Simulated, as the experiment asks: no counter-example in 300 schedules, and the demonstration passed (run 51245346235, commit 12aedd4). Beyond the experiment: the demonstration with whole daemons on loopback, in one process (run 51249210086, commit a0d2296). The schedules contained no transfers, and no step of the demonstration had every kind of faulty witness. [Outcome](#what-came-out-of-n7-23-december-2026) |
 
 ## Next in line
 
@@ -232,6 +232,9 @@ first. The design is a small ledger kept by a fixed group of witnesses, in
 [naming evaluation](reports/tur-names-evaluation.md). The consensus rules are
 published ones (Streamlet, 2020). No technique in it is new.
 
+The next two paragraphs were written before any run and stand as they were. One
+statement in them is out of date: a transport carries the ledger now, on one machine.
+
 **What a successful run would show.** That the rules of the ledger and of the names
 fit together, with one faulty witness of four, in the schedules that were tried.
 **What it would not show.** That four independent operators exist or would behave;
@@ -240,3 +243,45 @@ larger number of schedules would not find a fault. Nor does it touch the problem
 that are not technical: more than a third of the witnesses, here two, can keep any
 operation out and leave no evidence; names that cost nothing are taken by scripts;
 and a name that looks like a real one of the DNS is a different name.
+
+#### What came out of N7, 23 December 2026
+
+**Held, in a narrower form than the hypothesis is written. Neither kill criterion was
+met.** Runs: 51245346235 at commit `12aedd4` for everything simulated, and 51249210086 at
+`a0d2296` for whole daemons. Three runs before were red, two of them for a wrong
+expectation or preparation in a test, one for a line of style in a test. In none did the
+safety test fail. The seeds are fixed, so the four runs of it are one search, repeated on
+code that changed, and not four.
+
+**The kill criteria.**
+
+| Criterion | What ran | Met? |
+|---|---|---|
+| Any counter-example in the safety test | 300 schedules: 75 seeds in each of four groups; late, lost and overtaking messages, partitions, crashes in the middle of an action, restarts. In five of six one witness of four proposed two blocks, voted for all, withheld, served nothing or served forgeries. After each: do all honest nodes, the follower included, have the same final blocks and the same state where both have one? | **No.** None was found |
+| Any step that needs trust in a single witness's word | Forged blocks and a lying witness against a follower; and reading the code for where a witness's word is used. A follower uses it as a hint to ask and for nothing else. How fresh an answer is needs signed statements of two thirds | **No.** None was found. The reading was done by the project itself |
+
+What *is* trusted: whoever wrote the ledger's first document, and that at most one of four
+witnesses is dishonest.
+
+**The experiment as it was written, and what was carried out.**
+
+| Written | Carried out? |
+|---|---|
+| The demonstration with four witnesses and followers that are not witnesses, simulated | **Yes**, each step, for two names, with four honest witnesses |
+| "One of them faulty" | **In part.** Registration, transfer and a new target ran with one witness down all the time, and with one that makes two blocks. Dead credentials and the shared history were not checked in those runs. The demonstration never ran with a witness that votes for everything, withholds or serves forgeries |
+| Adversarial schedules with those faults | **Yes. But the operations in them are announcements only,** not registrations or transfers. So "no follower ever reports an owner that was never final" was tested through equal states, never with owners that change in such a schedule |
+| "The content stays reachable" | In the simulation there is no content, only the pointer to a site. With daemons the bytes were served |
+| "The new owner publishes a new version" | Bob publishes **a separate site** and points the name at it. The old site's key is not handed over |
+
+**Beyond the experiment.** The same story with whole daemons over QUIC, with four
+witnesses, and with one of them never started, and there with dead credentials and one
+history of three followers. Also: two of four witnesses away, restarts, a follower that is
+cut off, a stranger, a flood. All of it in one process on one machine. No daemon lied.
+
+**What it does not show.** Everything the paragraph above lists, except that a transport
+exists. Nor recovery, sub-names or changed keys with daemons, usual epochs of two
+seconds, or clocks that disagree.
+
+**What would make it stronger, next:** transfers and recoveries inside the schedules, other
+seeds in every run, and the router experiment
+([roadmap](architecture/tur-network-roadmap.md), step 13).
