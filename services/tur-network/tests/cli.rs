@@ -149,6 +149,8 @@ fn an_invitation_gives_a_ticket_once() {
     let ticket = text(&created, "ticket");
     assert!(ticket.starts_with("tur-pair:"));
     assert_eq!(text(&created, "role"), "peer");
+    // The person is asked unless they say otherwise.
+    assert_eq!(created["confirm"], Value::Bool(true));
     let file = scratch.state().join("invitations.json");
     assert_eq!(mode(&file), 0o600);
 
@@ -178,6 +180,9 @@ fn an_invitation_gives_a_ticket_once() {
     let invitations = stored["invitations"].as_array().expect("a list");
     assert_eq!(invitations.len(), 2);
     assert_eq!(text(&invitations[1], "label"), "laptop");
+    assert_eq!(invitations[1]["confirm"], Value::Bool(true));
+    let unattended = scratch.json(&["invite", "create", "--role", "peer", "--no-confirm"]);
+    assert_eq!(unattended["confirm"], Value::Bool(false));
 
     let damaged = &ticket[..ticket.len() - 1];
     scratch.refused(&["ticket", "inspect", damaged], "TUR-NETWORK-PAIR-006");

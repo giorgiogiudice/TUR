@@ -8,7 +8,7 @@ mod support;
 
 use support::Network;
 use tur_network::codes::NetworkCode;
-use tur_network::pairing::PairRequest;
+use tur_network::pairing::{PairRequest, Ticket};
 use tur_network::record::AddrHint;
 use tur_network::trust::Role;
 use tur_network::wire::{OpenReply, Protocol, encode_body};
@@ -407,6 +407,213 @@ fn a_stranger_who_guesses_is_stopped_and_disturbs_nobody() {
     assert_eq!(network.trust(late, a), None);
     let expired = refusals(network.notices(late), a, NetworkCode::InvitationExpired);
     assert_eq!(expired, 1);
+}
+
+/// Nodes A and B. A has invited B as a node of its own and has to confirm it;
+/// B has used the ticket, which is returned as well.
+fn waiting_pair() -> (Network, NodeId, NodeId, Ticket) {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = network.add(2, true);
+    let ticket = network.invite_with(a, Role::OwnNode, true);
+    let join = Command::Join {
+        ticket: ticket.clone(),
+        role: Role::OwnNode,
+    };
+    network.command(b, join);
+    (network, a, b, ticket)
+}
+
+/// How often a node said that a pairing with this peer failed, for any
+/// reason.
+fn failures(network: &Network, id: NodeId, other: NodeId) -> usize {
+    network
+        .notices(id)
+        .iter()
+        .filter(|notice| matches!(notice, Notice::PairingFailed { peer, .. } if *peer == other))
+        .count()
+}
+
+fn nobody_is_trusted(network: &Network, one: NodeId, other: NodeId) {
+    assert_eq!(network.trust(one, other), None);
+    assert_eq!(network.trust(other, one), None);
+}
+
+#[test]
+fn a_confirmed_pairing_makes_both_trust_with_the_same_code() {
+    let (mut network, a, b, _) = waiting_pair();
+    let on_a = network.waiting(a, b);
+    let on_b = network.waiting(b, a);
+    assert_eq!(on_a.len(), 1);
+    assert_eq!(on_b.len(), 1);
+    assert_eq!((on_a[0].0.as_str(), on_a[0].1), ("node 2", Role::OwnNode));
+    assert_eq!((on_b[0].0.as_str(), on_b[0].1), ("node 1", Role::OwnNode));
+    assert_eq!(on_a[0].2, on_b[0].2);
+
+    // Until A's person has said yes, B is nobody.
+    network.advance(60);
+    nobody_is_trusted(&network, a, b);
+    assert!(network.is_connected(a, b));
+    let refused = encode_body(&OpenReply::refused()).expect("encoded");
+    for (index, &protocol) in Protocol::all().iter().enumerate() {
+        if protocol != Protocol::Pair {
+            let stream = 1_000_000 + index as u64;
+            let actions = network.inject(a, opened(stream, b, protocol));
+            assert_eq!(frames(&actions), vec![refused.clone()], "{protocol}");
+        }
+    }
+
+    network.command(a, Command::ConfirmPairing { peer: b });
+    for (node, peer) in [(a, b), (b, a)] {
+        let entry = network.trust(node, peer).expect("trusted");
+        assert_eq!(entry.role, Role::OwnNode);
+        let short_code = on_a[0].2.clone();
+        let paired = network.notices(node).iter().any(|notice| {
+            matches!(notice, Notice::Paired { short_code: code, .. } if *code == short_code)
+        });
+        assert!(paired);
+        assert_eq!(network.waiting(node, peer).len(), 1);
+    }
+    network.send(a, b, "message 1");
+    assert_eq!(network.delivered(b), numbered(1));
+    // There is nothing left to confirm.
+    network.command(a, Command::ConfirmPairing { peer: b });
+    let expected = Notice::CommandRefused {
+        code: NetworkCode::PairingUnknown,
+    };
+    assert_eq!(network.notices(a).last(), Some(&expected));
+}
+
+#[test]
+fn a_rejected_pairing_trusts_nobody_and_spends_the_ticket() {
+    let (mut network, a, b, ticket) = waiting_pair();
+    network.command(a, Command::RejectPairing { peer: b });
+    nobody_is_trusted(&network, a, b);
+    assert!(!network.is_connected(a, b));
+    let rejected = refusals(network.notices(a), b, NetworkCode::PairingRejected);
+    assert_eq!(rejected, 1);
+    // B learns that it was refused, and not why.
+    let refused = refusals(network.notices(b), a, NetworkCode::PairRefused);
+    assert_eq!(refused, 1);
+
+    // The same ticket is of no use again, to nobody.
+    let c = network.add(3, true);
+    for node in [b, c] {
+        let join = Command::Join {
+            ticket: ticket.clone(),
+            role: Role::OwnNode,
+        };
+        network.command(node, join);
+    }
+    network.advance(700);
+    nobody_is_trusted(&network, a, b);
+    nobody_is_trusted(&network, a, c);
+    assert_eq!(network.waiting(a, b).len(), 1);
+    assert!(network.waiting(a, c).is_empty());
+}
+
+#[test]
+fn a_thief_who_joins_first_can_be_rejected_and_the_rightful_joiner_needs_a_new_ticket() {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = network.add(2, true);
+    let thief = network.add(66, true);
+    let role = Role::OwnNode;
+    let ticket = network.invite_with(a, role, true);
+    // Both have the ticket, and the thief is faster.
+    for node in [thief, b] {
+        let ticket = ticket.clone();
+        network.command(node, Command::Join { ticket, role });
+    }
+
+    // A's person expects the digits that B shows. B shows none, and the name
+    // is not B's.
+    let on_a = network.waiting(a, thief);
+    assert_eq!(on_a.len(), 1);
+    assert_eq!(on_a[0].0, "node 66");
+    assert!(network.waiting(a, b).is_empty());
+    assert!(network.waiting(b, a).is_empty());
+
+    network.command(a, Command::RejectPairing { peer: thief });
+    network.advance(700);
+    nobody_is_trusted(&network, a, thief);
+    // The ticket is spent, so B did not get in with it either.
+    nobody_is_trusted(&network, a, b);
+    assert_eq!(failures(&network, b, a), 1);
+
+    let ticket = network.invite_with(a, role, true);
+    network.command(b, Command::Join { ticket, role });
+    let digits = |shown: Vec<(String, Role, String)>| shown.last().map(|one| one.2.clone());
+    let on_a = digits(network.waiting(a, b));
+    assert!(on_a.is_some());
+    assert_eq!(on_a, digits(network.waiting(b, a)));
+    network.command(a, Command::ConfirmPairing { peer: b });
+    assert!(network.trust(a, b).is_some());
+    assert!(network.trust(b, a).is_some());
+    assert_eq!(network.trust(a, thief), None);
+}
+
+#[test]
+fn a_pairing_nobody_confirms_ends_after_ten_minutes() {
+    let (mut network, a, b, _) = waiting_pair();
+    network.advance(599);
+    assert_eq!(failures(&network, a, b), 0);
+    assert_eq!(failures(&network, b, a), 0);
+    network.advance(2);
+    for (node, peer) in [(a, b), (b, a)] {
+        let code = NetworkCode::PairingUnconfirmed;
+        assert_eq!(refusals(network.notices(node), peer, code), 1);
+        assert_eq!(failures(&network, node, peer), 1);
+    }
+    network.command(a, Command::ConfirmPairing { peer: b });
+    nobody_is_trusted(&network, a, b);
+    assert!(!network.is_connected(a, b));
+}
+
+#[test]
+fn a_restart_of_the_inviter_ends_a_pairing_that_waits() {
+    let (mut network, a, b, _) = waiting_pair();
+    network.restart(a);
+    network.command(a, Command::ConfirmPairing { peer: b });
+    let expected = Notice::CommandRefused {
+        code: NetworkCode::PairingUnknown,
+    };
+    assert_eq!(network.notices(a).last(), Some(&expected));
+    network.advance(700);
+    nobody_is_trusted(&network, a, b);
+    // B asked again and again and was not heard.
+    assert_eq!(network.waiting(a, b).len(), 1);
+    assert_eq!(failures(&network, b, a), 1);
+}
+
+#[test]
+fn a_joiner_that_loses_its_connection_goes_on_waiting() {
+    let (mut network, a, b, _) = waiting_pair();
+    network.cut(a, b);
+    network.advance(5);
+    // Confirmed while B is away: trusted only once it is back.
+    network.command(a, Command::ConfirmPairing { peer: b });
+    nobody_is_trusted(&network, a, b);
+    network.restore(a, b);
+    network.advance(120);
+    assert!(network.trust(a, b).is_some());
+    assert!(network.trust(b, a).is_some());
+    // Nobody was asked twice.
+    assert_eq!(network.waiting(a, b).len(), 1);
+    assert_eq!(network.waiting(b, a).len(), 1);
+}
+
+#[test]
+fn an_invitation_without_confirmation_pairs_at_once() {
+    let mut network = Network::new();
+    let a = network.add(1, true);
+    let b = network.add(2, true);
+    let codes = network.pair(a, Role::Peer, b, Role::Peer);
+    assert_eq!(codes.0, codes.1);
+    assert!(network.waiting(a, b).is_empty());
+    assert!(network.waiting(b, a).is_empty());
+    assert!(network.trust(a, b).is_some());
+    assert!(network.trust(b, a).is_some());
 }
 
 #[test]

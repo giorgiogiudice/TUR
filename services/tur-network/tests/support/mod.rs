@@ -287,8 +287,15 @@ impl Network {
         self.command(id, Command::SetAddresses { hints });
     }
 
-    /// Creates an invitation that is open for ten minutes.
+    /// Creates an invitation that is open for ten minutes. Whoever uses it
+    /// first is trusted at once.
     pub fn invite(&mut self, id: NodeId, role: Role) -> Ticket {
+        self.invite_with(id, role, false)
+    }
+
+    /// Creates an invitation that is open for ten minutes. With `confirm` the
+    /// person at the node has to confirm the pairing.
+    pub fn invite_with(&mut self, id: NodeId, role: Role, confirm: bool) -> Ticket {
         self.counter += 1;
         let mut secret = [0u8; 16];
         secret[..4].copy_from_slice(&self.counter.to_be_bytes());
@@ -297,6 +304,7 @@ impl Network {
             role,
             abilities: vec![Ability::Connect, Ability::Message],
             label: None,
+            confirm,
             lifetime: 600,
         };
         self.command(id, command);
@@ -335,6 +343,23 @@ impl Network {
                 _ => None,
             });
         found.expect("the nodes are paired")
+    }
+
+    /// What a node shows of a pairing with another one that waits to be
+    /// confirmed: the name of the other node, what it will be, and the digits.
+    pub fn waiting(&self, id: NodeId, other: NodeId) -> Vec<(String, Role, String)> {
+        self.notices(id)
+            .iter()
+            .filter_map(|notice| match notice {
+                Notice::PairingWaiting {
+                    peer,
+                    label,
+                    role,
+                    short_code,
+                } if *peer == other => Some((label.clone(), *role, short_code.clone())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Sends a message.

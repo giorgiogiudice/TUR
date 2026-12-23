@@ -46,6 +46,16 @@
 //! So the computers of one person help each other to find that person's
 //! peers, and nobody else learns who those peers are.
 //!
+//! # A pairing waits for the person
+//!
+//! A node that presents a valid ticket is not trusted for that alone, unless
+//! the invitation says so. Both sides say [`Notice::PairingWaiting`] with the
+//! same six digits, and the person at the inviting node answers with
+//! [`Command::ConfirmPairing`] or [`Command::RejectPairing`]. Until then the
+//! other node is nobody: its connection stays open for the pairing protocol,
+//! and every other protocol is refused to it. [`crate::pairing`] says how it
+//! ends.
+//!
 //! # While participation is switched off
 //!
 //! The node makes no connection and sends nothing. A connection or stream it
@@ -74,7 +84,8 @@ use crate::hosting::Replication;
 use crate::identity::{NodeId, NodeSecret};
 use crate::message::{Ack, Inbox, Message, Outbox, RESEND_BACKOFF};
 use crate::pairing::{
-    Invitation, Inviter, Joiner, PairOutcome, PairReply, PairRequest, PairSecret, Ticket,
+    Invitation, Inviter, Joiner, PairOutcome, PairReply, PairRequest, PairSecret, PendingPairing,
+    Proved, Ticket, WaitingPeer,
 };
 use crate::record::{Ability, AddrHint, AddressBook, AddressRecord, validate_hints};
 use crate::settings::Settings;
@@ -304,12 +315,34 @@ pub enum Command {
         abilities: Vec<Ability>,
         /// The name to use for the other node, instead of the one it gives.
         label: Option<String>,
+        /// Whether the person here has to confirm the pairing before the
+        /// other node is trusted ([`Notice::PairingWaiting`]). Without it,
+        /// whoever presents the ticket first is trusted at once; that is only
+        /// for set-ups that nobody attends.
+        confirm: bool,
         /// How long the invitation is open, in seconds; at most
         /// [`MAX_INVITATION_LIFETIME`].
         lifetime: u64,
     },
+    /// The person compared the six digits, and the other node is to be
+    /// trusted. Answered with [`Notice::Paired`]. If the other node is not
+    /// connected at the moment, it is trusted as soon as it is back; if it
+    /// does not come back in time, the answer is [`Notice::PairingFailed`] and
+    /// nobody was trusted.
+    ConfirmPairing {
+        /// The node.
+        peer: NodeId,
+    },
+    /// The person does not want the pairing that waits. Answered with
+    /// [`Notice::PairingFailed`]. The ticket cannot be used again.
+    RejectPairing {
+        /// The node.
+        peer: NodeId,
+    },
     /// Use a ticket another person gave. Answered with [`Notice::Paired`] or
-    /// [`Notice::PairingFailed`], at the latest when the ticket expires.
+    /// [`Notice::PairingFailed`], at the latest when the ticket expires. If
+    /// the other person has to confirm it, [`Notice::PairingWaiting`] comes
+    /// first.
     Join {
         /// The ticket.
         ticket: Ticket,
@@ -451,6 +484,22 @@ pub enum Notice {
         /// The ticket for the other person.
         ticket: Ticket,
     },
+    /// A pairing waits until the person at the inviting node has confirmed
+    /// it. Both nodes say this, and nobody is trusted yet. The person at the
+    /// joining node reads the digits out; the one at the inviting node
+    /// compares them and answers with [`Command::ConfirmPairing`] or
+    /// [`Command::RejectPairing`]. A name or digits that nobody expects mean
+    /// that somebody else has used the ticket.
+    PairingWaiting {
+        /// The other node.
+        peer: NodeId,
+        /// The name it will have here.
+        label: String,
+        /// What it will be here.
+        role: Role,
+        /// Six digits, the same on both sides.
+        short_code: String,
+    },
     /// Two nodes trust each other now.
     Paired {
         /// The other node.
@@ -588,6 +637,16 @@ struct Stream {
     phase: Phase,
 }
 
+/// A pairing that waits for the person here. In memory only.
+#[derive(Debug, Clone)]
+struct Pending {
+    pairing: PendingPairing,
+    /// The stream the final answer goes to. None while the joiner is away.
+    stream: Option<u64>,
+    /// The person has confirmed it while the joiner was away.
+    confirmed: bool,
+}
+
 /// A node of TUR Network.
 #[derive(Debug)]
 pub struct Node {
@@ -596,6 +655,9 @@ pub struct Node {
     state: NodeState,
     sessions: BTreeMap<NodeId, Session>,
     joins: BTreeMap<NodeId, Joiner>,
+    /// The nodes that wait here to be confirmed. There are at most as many as
+    /// this person created invitations.
+    pending: BTreeMap<NodeId, Pending>,
     streams: BTreeMap<u64, Stream>,
     /// Streams that were asked for and are not open yet, by their token.
     opening: BTreeMap<u64, (NodeId, Protocol)>,
@@ -624,6 +686,7 @@ impl Node {
             state,
             sessions: BTreeMap::new(),
             joins: BTreeMap::new(),
+            pending: BTreeMap::new(),
             streams: BTreeMap::new(),
             opening: BTreeMap::new(),
             next_token: 0,
@@ -693,6 +756,8 @@ impl Node {
                     per_peer_bytes,
                 } => self.set_hosting(enabled, quota_bytes, per_peer_bytes, now_ms, out),
                 Command::CreateInvitation { .. }
+                | Command::ConfirmPairing { .. }
+                | Command::RejectPairing { .. }
                 | Command::Join { .. }
                 | Command::SendMessage { .. }
                 | Command::PublishedSite { .. }
@@ -744,6 +809,7 @@ impl Node {
             }
             Event::Frame { stream, body } => self.frame(stream, &body, now_ms, out),
             Event::StreamClosed { stream } => {
+                self.pending_stream_closed(stream);
                 if let Some(entry) = self.streams.remove(&stream)
                     && entry.ours
                 {
@@ -763,6 +829,7 @@ impl Node {
                 role,
                 abilities,
                 label,
+                confirm,
                 lifetime,
             } => {
                 let now = now_ms / 1000;
@@ -773,10 +840,13 @@ impl Node {
                     role,
                     abilities,
                     label,
+                    confirm,
                     hints: self.own_hints.clone().unwrap_or_default(),
                 };
                 self.create_invitation(invitation, out)
             }
+            Command::ConfirmPairing { peer } => self.confirm_pairing(peer, now_ms, out),
+            Command::RejectPairing { peer } => self.reject_pairing(peer, now_ms, out),
             Command::Join { ticket, role } => self.join(ticket, role, now_ms, out),
             Command::SendMessage { id, to, body } => self.send_message(id, to, body, now_ms, out),
             Command::RevokePeer { peer } => {
@@ -842,6 +912,9 @@ impl Node {
         if self.state.trust.active(&peer).is_none() {
             self.check_room()?;
         }
+        // The stream on which an earlier ticket of this node waits is no use
+        // for this one.
+        self.close_own_streams(&peer, Protocol::Pair, out);
         self.joins.insert(peer, joiner);
         // The person is waiting, so an earlier failure does not count.
         let session = self.sessions.entry(peer).or_default();
@@ -913,6 +986,7 @@ impl Node {
             return;
         }
         // First of all nothing more goes to it or comes from it.
+        self.end_pending(peer, NetworkCode::PeerRevoked, out);
         self.close_peer(peer, now_ms, out);
         self.joins.remove(&peer);
         out.push(Action::Persist(StateFile::Trust));
@@ -933,6 +1007,10 @@ impl Node {
     }
 
     fn switch_off(&mut self, now_ms: u64, out: &mut Vec<Action>) {
+        let waiting: Vec<NodeId> = self.pending.keys().copied().collect();
+        for peer in waiting {
+            self.end_pending(peer, NetworkCode::NodeDisabled, out);
+        }
         let peers: Vec<NodeId> = self.sessions.keys().copied().collect();
         for peer in peers {
             self.close_peer(peer, now_ms, out);
@@ -974,6 +1052,7 @@ impl Node {
         }
         self.renew_own_record(now_ms);
         self.expire_joins(now, out);
+        self.expire_pending(now, out);
         self.close_unwanted(now_ms, out);
         self.sites_tick(random, now_ms, out);
         for peer in self.wanted_peers(now) {
@@ -1031,18 +1110,28 @@ impl Node {
     }
 
     fn expire_joins(&mut self, now: u64, out: &mut Vec<Action>) {
-        let expired: Vec<NodeId> = self
+        let expired: Vec<(NodeId, NetworkCode)> = self
             .joins
             .iter()
-            .filter(|(_, joiner)| joiner.is_expired(now))
+            .filter_map(|(peer, joiner)| joiner.expiry(now).map(|code| (*peer, code)))
+            .collect();
+        for (peer, code) in expired {
+            self.joins.remove(&peer);
+            self.close_own_streams(&peer, Protocol::Pair, out);
+            out.push(Action::Notify(Notice::PairingFailed { peer, code }));
+        }
+    }
+
+    /// Ends the pairings that nobody has confirmed in time.
+    fn expire_pending(&mut self, now: u64, out: &mut Vec<Action>) {
+        let expired: Vec<NodeId> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.pairing.is_over(now))
             .map(|(peer, _)| *peer)
             .collect();
         for peer in expired {
-            self.joins.remove(&peer);
-            out.push(Action::Notify(Notice::PairingFailed {
-                peer,
-                code: NetworkCode::InvitationExpired,
-            }));
+            self.end_pending(peer, NetworkCode::PairingUnconfirmed, out);
         }
     }
 
@@ -1095,8 +1184,12 @@ impl Node {
         }
     }
 
-    /// Whether an invitation is open that this node could use.
+    /// Whether a pairing with this node waits here, or an invitation is open
+    /// that it could use.
     fn can_pair_with(&self, peer: &NodeId, now: u64) -> bool {
+        if self.pending.contains_key(peer) {
+            return true;
+        }
         self.state.invitations.is_open(now)
             && (self.state.trust.active(peer).is_some() || self.has_room())
     }
@@ -1179,7 +1272,26 @@ impl Node {
 
     fn forget_streams(&mut self, peer: &NodeId) {
         self.streams.retain(|_, entry| entry.remote != *peer);
+        if let Some(pending) = self.pending.get_mut(peer) {
+            pending.stream = None;
+        }
         self.opening.retain(|_, (remote, _)| *remote != *peer);
+    }
+
+    /// Closes the streams of this protocol that this node opened, or asked to
+    /// have opened, with a node.
+    fn close_own_streams(&mut self, peer: &NodeId, protocol: Protocol, out: &mut Vec<Action>) {
+        let streams: Vec<u64> = self
+            .streams
+            .iter()
+            .filter(|(_, entry)| entry.ours && entry.remote == *peer && entry.protocol == protocol)
+            .map(|(stream, _)| *stream)
+            .collect();
+        for stream in streams {
+            self.finish_stream(stream, out);
+        }
+        self.opening
+            .retain(|_, (remote, wanted)| *remote != *peer || *wanted != protocol);
     }
 
     // ----- Streams ------------------------------------------------------
@@ -1369,6 +1481,7 @@ impl Node {
         };
         if let Err(error) = result {
             self.streams.remove(&stream);
+            self.pending_stream_closed(stream);
             out.push(Action::CloseStream { stream });
             out.push(Action::Notify(Notice::Refused {
                 peer,
@@ -1442,10 +1555,7 @@ impl Node {
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
         let Some(joiner) = self.joins.get_mut(&peer) else {
-            return Err(NetworkError::new(
-                NetworkCode::InvitationExpired,
-                "the ticket expired in the meantime",
-            ));
+            return Err(ticket_expired());
         };
         let request = joiner.request(&peer, &self.label)?;
         send(stream, &request, out);
@@ -1462,6 +1572,10 @@ impl Node {
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
         let request: PairRequest = decode_body(body)?;
+        if self.pending.contains_key(&peer) {
+            self.pair_again(stream, peer, &request, now_ms, out);
+            return Ok(());
+        }
         let own = self.id();
         let now = now_ms / 1000;
         let answer = self
@@ -1470,12 +1584,22 @@ impl Node {
             .answer(&own, &peer, &request, &self.label, now);
         out.push(Action::Persist(StateFile::Invitations));
         match answer.outcome {
-            Ok(outcome) => {
+            Ok(Proved::Trusted(outcome)) => {
                 self.state.trust.add(outcome.entry.clone())?;
                 out.push(Action::Persist(StateFile::Trust));
                 send(stream, &answer.reply, out);
                 self.finish_stream(stream, out);
                 self.paired(outcome, now_ms, out);
+            }
+            Ok(Proved::Waiting(pairing)) => {
+                send(stream, &answer.reply, out);
+                out.push(waiting_notice(pairing.shown()));
+                let pending = Pending {
+                    pairing,
+                    stream: Some(stream),
+                    confirmed: false,
+                };
+                self.pending.insert(peer, pending);
             }
             Err(error) => {
                 send(stream, &answer.reply, out);
@@ -1489,6 +1613,118 @@ impl Node {
         Ok(())
     }
 
+    /// A node whose pairing waits here is back after its connection or its
+    /// stream was lost.
+    fn pair_again(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        request: &PairRequest,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(pending) = self.pending.get_mut(&peer) else {
+            return;
+        };
+        if !pending.pairing.is_repeated_by(request) {
+            // It has the ticket of another invitation, perhaps. One pairing
+            // at a time, or the person could confirm what they did not see.
+            // The other invitation stays as it is.
+            send(stream, &PairReply::refused(), out);
+            self.finish_stream(stream, out);
+            out.push(Action::Notify(Notice::Refused {
+                peer,
+                code: NetworkCode::ProofInvalid,
+            }));
+            return;
+        }
+        let earlier = pending.stream.replace(stream);
+        let confirmed = pending.confirmed;
+        let waiting = pending.pairing.waiting_reply();
+        if let Some(earlier) = earlier.filter(|earlier| *earlier != stream) {
+            self.finish_stream(earlier, out);
+        }
+        if confirmed {
+            if let Err(error) = self.confirm_pairing(peer, now_ms, out) {
+                self.end_pending(peer, error.code, out);
+            }
+        } else {
+            send(stream, &waiting, out);
+        }
+    }
+
+    fn pending_stream_closed(&mut self, stream: u64) {
+        for pending in self.pending.values_mut() {
+            if pending.stream == Some(stream) {
+                pending.stream = None;
+            }
+        }
+    }
+
+    /// The person has compared the digits.
+    fn confirm_pairing(
+        &mut self,
+        peer: NodeId,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let now = now_ms / 1000;
+        if self.pending.contains_key(&peer) && self.state.trust.active(&peer).is_none() {
+            self.check_room()?;
+        }
+        let Some(pending) = self.pending.get_mut(&peer) else {
+            return Err(no_pairing(&peer));
+        };
+        if pending.pairing.is_over(now) {
+            self.end_pending(peer, NetworkCode::PairingUnconfirmed, out);
+            return Ok(());
+        }
+        let Some(stream) = pending.stream else {
+            pending.confirmed = true;
+            return Ok(());
+        };
+        let (outcome, accept) = pending.pairing.clone().confirm(now);
+        self.state.trust.add(outcome.entry.clone())?;
+        self.pending.remove(&peer);
+        // Trusted here first, so that the other node never trusts one that
+        // does not trust it.
+        out.push(Action::Persist(StateFile::Trust));
+        send(stream, &accept, out);
+        self.finish_stream(stream, out);
+        self.paired(outcome, now_ms, out);
+        Ok(())
+    }
+
+    /// The person does not want this node.
+    fn reject_pairing(
+        &mut self,
+        peer: NodeId,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        if !self.end_pending(peer, NetworkCode::PairingRejected, out) {
+            return Err(no_pairing(&peer));
+        }
+        if self.check_connection(&peer, now_ms / 1000).is_err() {
+            self.close_peer(peer, now_ms, out);
+        }
+        Ok(())
+    }
+
+    /// Ends a pairing that waits here, without trust. Returns whether there
+    /// was one.
+    fn end_pending(&mut self, peer: NodeId, code: NetworkCode, out: &mut Vec<Action>) -> bool {
+        let Some(pending) = self.pending.remove(&peer) else {
+            return false;
+        };
+        if let Some(stream) = pending.stream {
+            send(stream, &PairReply::refused(), out);
+            self.finish_stream(stream, out);
+        }
+        out.push(Action::Notify(Notice::PairingFailed { peer, code }));
+        true
+    }
+
     /// This node uses a ticket, and the inviter has answered.
     fn pair_reply(
         &mut self,
@@ -1499,11 +1735,11 @@ impl Node {
         out: &mut Vec<Action>,
     ) -> Result<(), NetworkError> {
         let reply: PairReply = decode_body(body)?;
+        if matches!(reply, PairReply::Waiting { .. }) {
+            return self.pair_waiting(stream, peer, &reply, now_ms, out);
+        }
         let Some(joiner) = self.joins.remove(&peer) else {
-            return Err(NetworkError::new(
-                NetworkCode::InvitationExpired,
-                "the ticket expired in the meantime",
-            ));
+            return Err(ticket_expired());
         };
         match joiner.finish(&peer, &reply, now_ms / 1000) {
             Ok(outcome) => {
@@ -1514,6 +1750,26 @@ impl Node {
                 self.finish_stream(stream, out);
                 self.paired(outcome, now_ms, out);
             }
+            Err(error) => self.end_join(stream, peer, error.code, now_ms, out),
+        }
+        Ok(())
+    }
+
+    /// This node uses a ticket, and the inviter's person is being asked.
+    fn pair_waiting(
+        &mut self,
+        stream: u64,
+        peer: NodeId,
+        reply: &PairReply,
+        now_ms: u64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), NetworkError> {
+        let Some(joiner) = self.joins.get_mut(&peer) else {
+            return Err(ticket_expired());
+        };
+        match joiner.wait(&peer, reply, now_ms / 1000) {
+            Ok(Some(shown)) => out.push(waiting_notice(shown)),
+            Ok(None) => {}
             Err(error) => self.end_join(stream, peer, error.code, now_ms, out),
         }
         Ok(())
@@ -1728,6 +1984,29 @@ fn refuse_command(code: NetworkCode, out: &mut Vec<Action>) {
     out.push(Action::Notify(Notice::CommandRefused { code }));
 }
 
+fn waiting_notice(shown: WaitingPeer) -> Action {
+    Action::Notify(Notice::PairingWaiting {
+        peer: shown.peer,
+        label: shown.label,
+        role: shown.role,
+        short_code: shown.short_code,
+    })
+}
+
+fn ticket_expired() -> NetworkError {
+    NetworkError::new(
+        NetworkCode::InvitationExpired,
+        "the ticket expired in the meantime",
+    )
+}
+
+fn no_pairing(peer: &NodeId) -> NetworkError {
+    NetworkError::new(
+        NetworkCode::PairingUnknown,
+        format!("no pairing with node {peer} waits to be confirmed"),
+    )
+}
+
 fn answer_ping(stream: u64, body: &[u8], out: &mut Vec<Action>) -> Result<(), NetworkError> {
     let ping: Ping = decode_body(body)?;
     send(stream, &ping, out);
@@ -1904,6 +2183,7 @@ mod tests {
             role: Role::Peer,
             abilities: vec![Ability::Connect],
             label: None,
+            confirm: true,
             lifetime: 600,
         };
         assert_eq!(

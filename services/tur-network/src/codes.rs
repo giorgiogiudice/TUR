@@ -103,6 +103,12 @@ string_enum! {
         AcceptInvalid => "TUR-NETWORK-PAIR-008",
         /// The connected node is not the one named in the ticket.
         WrongInviter => "TUR-NETWORK-PAIR-009",
+        /// The person here rejected a pairing.
+        PairingRejected => "TUR-NETWORK-PAIR-010",
+        /// Nobody confirmed a pairing in time.
+        PairingUnconfirmed => "TUR-NETWORK-PAIR-011",
+        /// No pairing with this node waits to be confirmed.
+        PairingUnknown => "TUR-NETWORK-PAIR-012",
         /// A frame has no content.
         FrameEmpty => "TUR-NETWORK-WIRE-001",
         /// A frame is larger than the limit.
@@ -512,10 +518,11 @@ impl NetworkCode {
                 code: self,
                 title: "Invitation already used",
                 severity: Severity::Notice,
-                detection: "A node presented itself after the invitation had been accepted once.",
+                detection: "A node presented itself after the invitation had been spent.",
                 user_message: "The invitation has already been used.",
-                technical_explanation: "An invitation is good for one node. It is spent when the \
-                                        first valid proof is accepted.",
+                technical_explanation: "An invitation is good for one node. The first valid proof \
+                                        spends it, whether or not the pairing is confirmed \
+                                        after that.",
                 recovery_action: "Create a new invitation for each node.",
             },
             NetworkCode::InvitationVoid => CodeEntry {
@@ -565,7 +572,8 @@ impl NetworkCode {
                 user_message: "The other node did not accept the pairing.",
                 technical_explanation: "Every refused pairing sends this one code, so that a \
                                         stranger cannot learn whether an invitation exists or why \
-                                        the attempt failed.",
+                                        the attempt failed. It is also sent when the person there \
+                                        rejects the pairing or does not confirm it in time.",
                 recovery_action: "Ask for a new ticket and try again.",
             },
             NetworkCode::AcceptInvalid => CodeEntry {
@@ -592,6 +600,48 @@ impl NetworkCode {
                                         transport proves the key of the other side. They must be \
                                         equal.",
                 recovery_action: "Ask the person for a new ticket and try again.",
+            },
+            NetworkCode::PairingRejected => CodeEntry {
+                code: self,
+                title: "Pairing rejected",
+                severity: Severity::Notice,
+                detection: "The person at the inviting node rejected the pairing that waited to be \
+                            confirmed.",
+                user_message: "You rejected the pairing. The other computer is not trusted.",
+                technical_explanation: "The invitation was spent when the other node proved that \
+                                        it had the ticket, so the ticket cannot be used again by \
+                                        anybody. The other node is told only that the pairing was \
+                                        refused.",
+                recovery_action: "If somebody else was meant to pair, create a new invitation and \
+                                  give them the new ticket. If you did not expect the node you \
+                                  rejected, somebody else has seen the ticket.",
+            },
+            NetworkCode::PairingUnconfirmed => CodeEntry {
+                code: self,
+                title: "Pairing not confirmed in time",
+                severity: Severity::Notice,
+                detection: "A pairing waited to be confirmed until the invitation expired, or for \
+                            ten minutes.",
+                user_message: "The pairing was not confirmed in time. Neither computer trusts the \
+                               other.",
+                technical_explanation: "The inviting node trusts nobody until its person has \
+                                        compared the six digits and confirmed. The invitation was \
+                                        spent when the pairing began to wait.",
+                recovery_action: "Create a new invitation, and confirm the pairing when both \
+                                  computers show the same six digits.",
+            },
+            NetworkCode::PairingUnknown => CodeEntry {
+                code: self,
+                title: "No pairing to confirm",
+                severity: Severity::Notice,
+                detection: "A pairing was to be confirmed or rejected, and none with this node \
+                            waits.",
+                user_message: "No pairing with this computer is waiting for you.",
+                technical_explanation: "A pairing waits in memory only. It ends when it is \
+                                        confirmed, rejected or out of time, and when this node \
+                                        stops or is switched off.",
+                recovery_action: "If the other computer is not in the list of trusted nodes, \
+                                  create a new invitation.",
             },
             NetworkCode::FrameEmpty => CodeEntry {
                 code: self,

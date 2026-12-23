@@ -6,8 +6,8 @@
 //! else. There is no transport yet, so no command contacts another computer:
 //!
 //! * `identity init`, `identity show`: the key pair of this node.
-//! * `invite create --role own-node|peer [--label <name>] [--minutes <n>]`:
-//!   an invitation, and its ticket, which is printed once.
+//! * `invite create --role own-node|peer [--label <name>] [--minutes <n>]
+//!   [--no-confirm]`: an invitation, and its ticket, which is printed once.
 //! * `ticket inspect <ticket>`: who made a ticket and until when it is valid.
 //! * `trust list`, `trust revoke <node>`: the trust list.
 //! * `trust set <node> [--abilities <a,b>] [--domain <text>]`: what a trusted
@@ -160,6 +160,10 @@ pub struct InviteArgs {
         value_parser = clap::value_parser!(u64).range(1..=1440)
     )]
     pub minutes: u64,
+    /// Trust whoever uses the ticket first, at once, without asking anybody
+    /// here to compare the six digits. For set-ups that nobody attends
+    #[arg(long)]
+    pub no_confirm: bool,
 }
 
 /// A role on the command line.
@@ -292,6 +296,7 @@ struct InvitationReport {
     kind: &'static str,
     ticket: String,
     role: Role,
+    confirm: bool,
     expires_at: u64,
 }
 
@@ -541,11 +546,13 @@ fn invite_create(
         role: args.role.role(),
         abilities: vec![Ability::Connect, Ability::Message],
         label: args.label.clone(),
+        confirm: !args.no_confirm,
         // Only a running node knows its addresses.
         hints: Vec::new(),
     };
     let ticket = invitation.ticket().to_text()?;
     let role = invitation.role;
+    let confirm = invitation.confirm;
     let expires_at = invitation.expires_at;
     invitations.prune(now);
     invitations.add(invitation)?;
@@ -559,15 +566,22 @@ fn invite_create(
                 kind: "invitation",
                 ticket,
                 role,
+                confirm,
                 expires_at,
             },
         );
     }
+    let next = if confirm {
+        "Before the other node is trusted, compare the six digits that both computers\nshow, and \
+         confirm them here."
+    } else {
+        "Whoever uses it first is trusted at once."
+    };
     emit(
         out,
         &format!(
             "{ticket}\n\nThis ticket is valid for {} min and for one node. Give it only to the \
-             person\nit is for: whoever has it can pair. It is not shown again.\n",
+             person\nit is for. It is not shown again. {next}\n",
             args.minutes
         ),
     )
